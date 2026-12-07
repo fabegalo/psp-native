@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "audit_date": "2026-12-07",
+  "dependencies": [],
+  "references": [
+    {
+      "name": "PSPRecomp",
+      "url": "https://github.com/jessicanataliagta/PSPRecomp.git",
+      "revision": "f6e7d415c7f447b934cc3865a31eb725f353d659",
+      "license_observed": "MIT root framework; profiles require separate review",
+      "role": "AOT core candidate; integration pending A1 approval",
+      "integrated": false
+    },
+    {
+      "name": "psprecomp",
+      "url": "https://github.com/sp00nznet/psprecomp.git",
+      "revision": "14749c1f9a94cecf55070d676ce80bc61cf49a5f",
+      "license_observed": "MIT",
+      "role": "Independent AOT, VFPU, HLE and GE comparison",
+      "integrated": false
+    },
+    {
+      "name": "PSPSDK",
+      "url": "https://github.com/pspdev/pspsdk.git",
+      "revision": "36472d406d8428c71247bfeb037b994c0c094750",
+      "license_observed": "BSD-style three-clause root notice; per-file review required",
+      "role": "ABI, NIDs, PRX and independently built homebrew reference",
+      "integrated": false
+    },
+    {
+      "name": "PPSSPP",
+      "url": "https://github.com/hrydgard/ppsspp.git",
+      "revision": "f724f8626abc2885891fb7e373f70a0e41577be0",
+      "license_observed": "GPL v2 text plus third-party notices",
+      "role": "Technical reference only; no source reuse or runtime integration approved",
+      "integrated": false
+    },
+    {
+      "name": "pspautotests",
+      "requested_url": "https://github.com/pspdev/pspautotests",
+      "requested_url_status": "GitHub 404 at audit time",
+      "url": "https://github.com/hrydgard/pspautotests.git",
+      "revision": "e614d1e058b931a2a728923e71456ddf37449516",
+      "license_observed": "Unresolved root placeholder; no permissive grant established",
+      "role": "Test-contract reference; corpus redistribution not approved",
+      "integrated": false
+    }
+  ]
+}

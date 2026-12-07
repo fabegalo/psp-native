@@ -1,0 +1,85 @@
+# Reference audit
+
+Audit date: 2026-12-07. This is a source/documentation audit, not independent execution
+or a complete correctness/security/license certification. Revisions are pinned in
+[deps.lock.json](../deps.lock.json). Upstream claims are distinguished from inspected behavior.
+
+## Comparison
+
+| Reference | Architecture and translation | Runtime, services and output | Integration assessment |
+| --- | --- | --- | --- |
+| [PPSSPP](https://github.com/hrydgard/ppsspp/tree/f724f8626abc2885891fb7e373f70a0e41577be0) | Integrated emulator with MIPS interpreter/JIT infrastructure, Allegrex/VFPU semantics and multiple GPU implementations; not an offline AOT executor. | Broad kernel/NID HLE, module lifecycle, GE/display, audio, storage and input. MediaEngine.cpp uses FFmpeg APIs; that class is not proof of executing the physical ME CPU. | Technical oracle only. Its GPL code cannot become BSD-only project code by translation or renaming. Per-file permissive material would need its own verified provenance. |
+| [jessicanataliagta/PSPRecomp](https://github.com/jessicanataliagta/PSPRecomp/tree/f6e7d415c7f447b934cc3865a31eb725f353d659) | MIT C++20 core; ELF32/PRX loading and relocations, decoder/analyzer, C++ AOT, address dispatch, GPR/FPR/VFPU state and prefix helpers. | Core has import registration and memory, but its architecture assigns HLE, scheduling integration, renderer/audio/input and native replacements to title profiles. First advertised profile: GTA Vice City Stories. | Recommended candidate for a core evaluation, not an approved or complete generic PSP runtime. Do not import the VCS profile, its generated proprietary corpus, game addresses or replacements. |
+| [sp00nznet/psprecomp](https://github.com/sp00nznet/psprecomp/tree/14749c1f9a94cecf55070d676ce80bc61cf49a5f) | MIT C11 toolkit, Allegrex-to-C emitter, container reader, VFPU helpers, address dispatch and a runtime consumed by per-game hosts. | Includes partial HLE, software GE rasterizer and opt-in cooperative host threads. README reports WTF microgame progression, but this audit did not reproduce it. Source discards audio output; module startup contains title-proven fixed addresses; unknown operations may continue. | Useful independent reference and possible source of individually reviewed MIT components. Adopting the runtime unchanged would violate requested generic execution, fidelity and explicit-failure contracts. |
+| [PSPSDK](https://github.com/pspdev/pspsdk/tree/36472d406d8428c71247bfeb037b994c0c094750) | SDK targeting real PSP, not a PC runtime or recompiler. Headers, import stubs, PRX startup/linking and samples document ABI and API surfaces. | GU emits GE commands on PSP; API declarations are not host implementations. Useful for independently built homebrews and hardware observations. | Root BSD-style three-clause license is permissive; inspect every imported file and tool dependency rather than assuming the whole development toolchain has that license. |
+| [Requested pspdev/pspautotests](https://github.com/pspdev/pspautotests) | Requested URL returned GitHub 404. | Public working upstream found at [hrydgard/pspautotests](https://github.com/hrydgard/pspautotests/tree/e614d1e058b931a2a728923e71456ddf37449516): PSP test sources, executables and expected output. | Root LICENSE.txt is only an unfinished placeholder, not a permissive grant. No corpus is vendored. Individual test rights and assets need resolution before redistribution. |
+
+## Concrete findings affecting the design
+
+1. **Continuing past unsupported CPU operations is unsafe.** In sp00nznet's
+   [src/traps.c](https://github.com/sp00nznet/psprecomp/blob/14749c1f9a94cecf55070d676ce80bc61cf49a5f/src/traps.c),
+   psp_syscall and psp_unimplemented print bounded diagnostics, increment counters
+   and return. The emitter calls them for untranslated operations. These paths
+   would need real dispatch or an explicit stop; a counter is not implementation.
+2. **Audio blocks are not audible sound.** Its
+   [src/hle/misc.c](https://github.com/sp00nznet/psprecomp/blob/14749c1f9a94cecf55070d676ce80bc61cf49a5f/src/hle/misc.c)
+   output routine increments a counter without consuming the sample buffer.
+   The same file has successful no-op callbacks/power services. Its
+   [src/module.c](https://github.com/sp00nznet/psprecomp/blob/14749c1f9a94cecf55070d676ce80bc61cf49a5f/src/module.c)
+   uses fixed startup stack/TCB/reentrancy addresses justified by one title.
+3. **Partial GE must not masquerade as fidelity.** Its
+   [src/hle/ge.c](https://github.com/sp00nznet/psprecomp/blob/14749c1f9a94cecf55070d676ce80bc61cf49a5f/src/hle/ge.c)
+   documents missing near-plane clipping, drops affected primitives and tracks
+   unknown commands. An initial rasterizer cannot inherit a fidelity claim from
+   drawing a scene. Effects, list synchronization, callbacks and memory visibility
+   require independent coverage.
+4. **The C++20 core needs generalization, not a title host transplant.** Jessica's
+   [architecture](https://github.com/jessicanataliagta/PSPRecomp/blob/f6e7d415c7f447b934cc3865a31eb725f353d659/docs/ARCHITECTURE.md)
+   deliberately puts game integration in profiles. Its
+   [ELF loader](https://github.com/jessicanataliagta/PSPRecomp/blob/f6e7d415c7f447b934cc3865a31eb725f353d659/src/elf32.cpp)
+   rejects PBP/encrypted ~PSP inputs, so a generic content layer must prepare them
+   separately. Its [cache policy](https://github.com/jessicanataliagta/PSPRecomp/blob/f6e7d415c7f447b934cc3865a31eb725f353d659/include/psprecomp/codegen_policy.hpp)
+   treats CACHE as a no-op in coherent host memory. That is insufficient evidence
+   for original cache visibility or AOT invalidation of modified executable pages.
+5. **VFPU support is not VFPU equivalence.** Both candidates implement vector
+   operations/prefixes. Neither inspection nor decoder coverage establishes all
+   aliasing, prefix consumption, NaN/denormal, saturation, rounding, conversion,
+   matrix/transcendental and exception behavior on real Allegrex. Differential
+   tests must cover these before fidelity claims; avoid host fast-math assumptions.
+6. **The physical Media Engine is a separate CPU contract.** The
+   [hardware documentation](https://www.psdevwiki.com/psp/Media_Engine) describes a
+   second MIPS CPU with COP0/COP1 and VME interactions. Do not repeat the simplified
+   single-CPU description in sp00nznet's README or give the ME the main CPU's VFPU
+   automatically. A codec HLE service does not establish ME firmware execution.
+7. **Original VSH execution is now a documented reference path.** PPSSPP's
+   [XMB guide](https://www.ppsspp.org/docs/getting-started/how-to-run-the-xmb/)
+   describes launching user-supplied firmware and returning from supported content;
+   it labels the feature for 1.21/development builds. This is evidence that authentic
+   VSH plus selective HLE is a viable architecture to study, not proof of reset/IPL
+   boot or our own XMB→retail PSP game→HOME cycle. Its
+   [module loader](https://github.com/hrydgard/ppsspp/blob/f724f8626abc2885891fb7e373f70a0e41577be0/Core/HLE/sceKernelModule.cpp)
+   tracks VSH module startup and arguments across LoadExec resets. We must specify
+   equivalent observable contracts independently, without copying GPL code.
+8. **Codec licensing remains an integration decision.** PPSSPP's
+   [MediaEngine.cpp](https://github.com/hrydgard/ppsspp/blob/f724f8626abc2885891fb7e373f70a0e41577be0/Core/HW/MediaEngine.cpp)
+   uses libavcodec/libavformat. Neither AOT candidate supplies demonstrated generic
+   ATRAC/video/ME fidelity here. No FFmpeg build or other copyleft codec is selected
+   implicitly; exact configuration, license and distribution obligations require
+   review and explicit approval if outside the permissive policy.
+
+## Sibling architecture audit
+
+Read local AGENTS/README material from all six sibling projects. x360-native at
+05256ee660b7debaf2105f8a9d7b0dcca3752dcc defines the shared seven boundaries;
+ps2-native at 0ece34022f1d2801e7de1c3d34be8febbe0e5d6f and ps3-native at
+06d39c01657256432a6cc5c5cf68b579e2e70ae8 are not assumed to have identical internals.
+The applicable pattern is pinned upstream integration,
+shared runtime ownership, truthful gameplay evidence and approval of new internal
+architecture. xone-native explicitly permits a locally recreated system UI in its
+own project; that exception does not apply here. megadrive-native and snes-native
+require offline variants and explicit misses. snes-native's local checkout has no
+commit/remote yet, so its documents are context, not a pinned upstream dependency.
+
+No sibling runtime was executed or modified. No external reference code or binary
+has been copied into this repository. Build, gameplay, real GPU output, audible
+audio, controller operation, firmware boot and physical timing remain untested.

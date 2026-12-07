@@ -1,0 +1,30 @@
+# Third-party notices and dependency policy
+
+No third-party implementation, generated corpus, firmware or executable is currently
+included or linked. Own code and documentation use [BSD-3-Clause](LICENSE).
+External links and audited revisions do not constitute integrated dependencies.
+
+| Audit-only reference | Observed license / redistribution boundary |
+| --- | --- |
+| Jessica PSPRecomp root framework | MIT, Copyright 2026 PSPRecomp contributors. Root license and provenance policy inspected. Profiles and their dependencies require separate review; none are included. |
+| sp00nznet psprecomp | MIT, Copyright 2026 sp00nznet. Retain MIT notice for any future reviewed reuse; no code is included. |
+| PSPSDK | Root BSD-style three-clause notice, Copyright 2005 adresd, Marcus R. Brown, James Forshaw, John Kelley and Jesper Svennevid. File/toolchain-specific terms still require review. |
+| PPSSPP | GPL v2 text and additional notices, including PSPSDK terms. Technical reference only; no GPL source, linked runtime or adapted implementation is included. |
+| hrydgard pspautotests | Root LICENSE.txt contains an unfinished placeholder. No repository-wide permissive grant established; no code, binaries or test media are included. |
+
+See the immutable source links and findings in [the audit](docs/reference-audit.md).
+This is an engineering provenance assessment, not a complete legal determination.
+
+Before integration, record the immutable commit, URL, role, exact imported files,
+their license/notices, transitive dependency revisions/options, and any excluded
+components in deps.lock.json. Review full source provenance; a root MIT label does
+not automatically license every asset/profile/tool dependency. Keep original notices
+beside reused code and reproduce required binary notices. Any patch series records
+ordered patch SHA-256 and verified base/result hashes. Verify sources before building;
+do not track a mutable branch as a dependency version.
+
+Permissive licensing compatible with BSD-3-Clause is preferred. A copyleft dependency,
+including an FFmpeg configuration, requires a concrete license/distribution review
+and maintainer decision before integration. No code from PPSSPP is authorized by
+calling it a reference. Proprietary firmware, games, keys and derived translations
+remain local regardless of the recompiler's license.
