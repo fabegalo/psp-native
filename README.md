@@ -16,10 +16,15 @@ Research project targeting one integrated PSP runtime, generic offline Allegrex/
 AOT and the original firmware/XMB. Own code and documentation: BSD-3-Clause.
 Windows x64 is the first target; Linux x64 and macOS Apple Silicon follow.
 
-**Current status: reference audit and architectural proposals only.** No runtime,
-recompiler integration, launcher, build target, original firmware boot or gameplay
-has been implemented or validated in this repository. No models are certified.
-The implementation choices in the architecture document await maintainer approval.
+**Current status: early content and AOT tooling integration.** A C++20 CLI reads
+ISO9660/PBP containers without mounting or modifying them; the importer records
+source hashes and identifies a plain ELF entry when available. The approved MIT
+PSPRecomp core analyzes ELF/PRX modules and generates offline C++ for native compilation.
+Preparation produces a static library, not a runnable PSP session. PSP services,
+GE rendering, audio/input, firmware boot and gameplay are not implemented here yet.
+No models are certified. Architectural decisions A1–A3 were approved on 2026-12-07.
+Generated module compilation currently uses unoptimized diagnostic MSVC output
+(`/Od /Ob0`); optimized module builds and performance are not qualified.
 
 ## Required experience
 
@@ -64,11 +69,29 @@ The next is original XMB → prepared game → HOME → original XMB with persis
 ## Content and dependencies
 
 Supply your own authorized firmware and software locally. No firmware, games,
-keys, dumps, saves or proprietary translations are distributed. There are no
-integrated third-party dependencies yet. [deps.lock.json](deps.lock.json) records
-audited reference revisions separately from approved build dependencies.
+keys, dumps, saves or proprietary translations are distributed. The MIT PSPRecomp
+core is pinned with verified source and patch hashes. [deps.lock.json](deps.lock.json)
+separates integrated dependencies from audit-only references.
 PPSSPP is a technical reference, not the execution engine or an imported GPL runtime.
 
-There are no build/run commands yet because no executable exists. Approval of the
-concrete [architecture proposals](docs/architecture.md#decisions-awaiting-approval)
-precedes runtime integration; an empty CMake target would not establish functionality.
+## Build and prepare
+
+Requirements: Git, PowerShell 7, CMake 3.24+ and Visual Studio 2022 C++ Build Tools
+with the Windows SDK. No toolchain is installed automatically. In a developer shell:
+
+```powershell
+./scripts/bootstrap.ps1
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --parallel 3
+ctest --test-dir build -C Release --output-on-failure
+./scripts/import.ps1 -Source 'content/games/your-game.iso'
+./scripts/prepare.ps1 -Module '<ELF path reported by import>'
+```
+
+Put local games in `content/games`, optional homebrews in `content/homebrew` and
+firmware in `content/firmware`; bootstrap creates these ignored directories.
+Inspection/extraction are also available through `build/Release/psp-native.exe`.
+The importer currently accepts files, not directory trees. Encrypted/compressed
+entries and PSAR firmware extraction remain explicit unsupported preparation cases.
+No executable launches a PSP session yet. See the
+[approved architecture](docs/architecture.md#approved-decisions) and [acceptance criteria](docs/testing.md).

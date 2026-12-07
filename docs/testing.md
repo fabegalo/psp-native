@@ -1,8 +1,27 @@
 # Validation and acceptance
 
-Current evidence: source/documentation inspection only. No test, build or PSP session
-has run in this repository. The matrix below is an acceptance specification, not
-a record of passes. Hardware/software inputs have not been supplied for execution.
+Current evidence (2026-12-07): Windows x64 Release builds of the content CLI and
+approved upstream tools; bounded content regressions and upstream regressions;
+read-only inspection of the user's three game ISOs and two firmware PBPs; import
+and analysis of LEGO Batman's original plain ELF/PRX entry. No PSP game session,
+rendering, audio/input, original firmware execution or gameplay has been demonstrated.
+The acceptance matrices below remain requirements, not passes.
+
+## Observed integration evidence
+
+| Check | Actual result / limit |
+| --- | --- |
+| ISO content | Chains of Olympus, Ghost of Sparta and LEGO Batman were read without mounting or copying whole game trees. Their main EBOOTs are packaged; LEGO's BOOT.BIN is plain ELF. |
+| Real ELF analysis | LEGO module nu2api_psp: 183 imports; 70,376 relocations, zero invalid/unsupported relocations; 17,019 discovered function seeds. Analysis reports unsupported instruction occurrences too; these are not implemented merely because code generation exists. |
+| Offline AOT | The corrected emitter generated 216 C++ units and 183 import wrappers from that original module, then compiled all units into an unoptimized Windows x64 diagnostic static library. Its hashed receipt explicitly says runnable=false; this is not original-software execution or gameplay evidence. |
+| Shared blocker | Before the patch, generation repeated one direct-import call indefinitely. Same-unit/cross-unit ELF fixtures now require correct import handoff and termination within five seconds. |
+| VFPU compile blocker | The real module reached a register-255 static assertion. A second emitter patch preserves its synchronous interlock boundary and emits explicit stops for other reserved transfers; assertions remain intact. Native optimized compilation was interrupted after the failure; diagnostic modules use `/Od /Ob0`, without a performance claim. |
+| Unprepared-target blocker | Native compilation exposed references to units absent from the emitted corpus. Exact native target handoff replaces those references; independent J/JAL fixtures verify the target PC and absence of phantom unit symbols. No interpreter is introduced. |
+| Firmware inputs | Both supplied PBP packages declare UPDATER_VER 6.61; ordinary/Go inputs have different payloads and BOOTABLE metadata. PBP bounds and metadata were inspected; signatures, PSAR extraction, installed flash modules and boot were not validated. |
+| Persistence/output | No save/reload, HOME return, audio device playback, guest rendering or physical controller evidence yet. |
+
+Local source identities, module analysis, catalogs, translations and build receipts
+remain ignored. Metadata/version inspection does not establish firmware authenticity.
 
 ## Focused correctness checks
 
@@ -26,8 +45,9 @@ PPSSPP reference observations remain distinct from physical PSP observations.
 
 ## Real-software matrix
 
-Every row is **not run**. Titles/revisions, firmware and durations are chosen with
-the user's authorized local inputs; no compatibility is inherited from upstream.
+Every original-software execution scenario below is **not run**. Titles/revisions,
+firmware and durations use authorized local inputs; no compatibility is inherited
+from upstream or from successful import/compilation.
 
 | Scenario | Acceptance evidence |
 | --- | --- |

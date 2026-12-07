@@ -1,15 +1,86 @@
 {
   "schema_version": 1,
   "audit_date": "2026-12-07",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "name": "PSPRecomp",
+      "url": "https://github.com/jessicanataliagta/PSPRecomp.git",
+      "revision": "f6e7d415c7f447b934cc3865a31eb725f353d659",
+      "license": "MIT",
+      "role": "Approved A1 Allegrex/VFPU ELF/PRX and offline C++ AOT core; no title profiles",
+      "patches": [
+        {
+          "path": "patches/psprecomp/0001-terminate-import-block.patch",
+          "sha256": "4df4015ba264946e0c10eea827cb0b91f58d703cffd1c155d818e31bfe6834be",
+          "files": [
+            {
+              "path": "tools/codegen_main.cpp",
+              "before_sha256": "4ec34d8c832cef28122bbc524428d2409d04ddf6615a0bd7033f8904a88f7ee8",
+              "after_sha256": "18fc72c524ccb9df3135b1ddb7e20e83c6d4523aaf93818a6d75e5bcb7280262"
+            }
+          ]
+        },
+        {
+          "path": "patches/psprecomp/0002-vfpu-transfer-boundaries.patch",
+          "sha256": "a5602c8c0409bec599b2329988899e2b3c4a8ecac6e4b9aff2e8bc1487a16f9b",
+          "files": [
+            {
+              "path": "tools/codegen_main.cpp",
+              "before_sha256": "18fc72c524ccb9df3135b1ddb7e20e83c6d4523aaf93818a6d75e5bcb7280262",
+              "after_sha256": "ebe7e22c590ffe5b993167353c9637b10e7825ce221f15ebb1a1e51ad1837d4e"
+            }
+          ]
+        },
+        {
+          "path": "patches/psprecomp/0003-unprepared-target-handoff.patch",
+          "sha256": "a2dcff2296ca8fc5d5dea1841da975e09cc87a5fb0cc997a4b90c8ef0712336d",
+          "files": [
+            {
+              "path": "tools/codegen_main.cpp",
+              "before_sha256": "ebe7e22c590ffe5b993167353c9637b10e7825ce221f15ebb1a1e51ad1837d4e",
+              "after_sha256": "1ee4213cd485dea4b3b68e44e1902669ecc437fca87b0a9c804834fcd878cb06"
+            }
+          ]
+        }
+      ],
+      "source_sha256": {
+        "CMakeLists.txt": "524a14e1ea085db952d2bb1b2d15789ecfbf074ba9e39205394526da239ac1c6",
+        "LICENSE": "fae5df829cf209894cb5bc7b284f759266cc959a9fc06734b5186c72bbc8d70d",
+        "include/psprecomp/allegrex_context.hpp": "be9d83b759550608b756867882f3dff4975433ccd5bde1740a6efcf07b7fc867",
+        "include/psprecomp/codegen_policy.hpp": "56bef5b5aca276657ccc139b744a691cddd355fbbb87633026ff14f705bb12b5",
+        "include/psprecomp/common.hpp": "4db5bf85250af43014b322c4b4f6552c8095189b325d397aeab5556470596ff1",
+        "include/psprecomp/decoder.hpp": "24791c6e012464d5b1f7ed26ff715cc22c51e4b8e8ce3447ace4ae57cb6f1a92",
+        "include/psprecomp/deflate.hpp": "2e4cbb9fce4cdd32cdda09331e4b0094619f88100024d793ca9d6ffc50159c5f",
+        "include/psprecomp/elf32.hpp": "958870a314c2856b0920595af6fabea9a6ef50ce0691e53ba4ba4e35793dd21a",
+        "include/psprecomp/guest_memory.hpp": "76af744bb65e63367f453315dc9898aa255e258851055871addf4c5ef6164e6e",
+        "include/psprecomp/nid_registry.hpp": "3d72204ede4798d1ac7710d3b601d5a6aef7beede77be295251534e7e359ffa9",
+        "include/psprecomp/program_analysis.hpp": "d8c0dc190fb159bfd5229b261a79233513869101e1a0f015143bdebe9a915dd0",
+        "include/psprecomp/runtime.hpp": "2c03664dc8e14ae76edad1b3dd525d06b86b52e11e593aa9a2ae06ebf28ceae5",
+        "include/psprecomp/sha256.hpp": "27091cd20f10377bba571a609588e8ffb1f7a58671ec1610119bf80567321755",
+        "src/decoder.cpp": "9fb603a5798be2f88334cf2d9338d1d3a678f9560a1107465d85cea67d3d5845",
+        "src/deflate.cpp": "c95c569f0f56a339aca4ab18f80da1c3818c8745fb91f41be0368f1b60cba1a5",
+        "src/elf32.cpp": "7ef2970020938280d8037865f856d54057eb969da2e619f8992aaf5230ef36af",
+        "src/guest_memory.cpp": "f7051005f6ab9bae7e8c7ff8088373d5be610d0cc8c854a45b05c93d8db1e24f",
+        "src/nid_registry.cpp": "e2a46eb4b24c010e8d17ec64c3939396ea29a0d60feee2879322f2524956bcf6",
+        "src/program_analysis.cpp": "08cdf1da3adb3f5ccf7211e98cfcd21c77db23278bc37863fe85e50eabbb74b7",
+        "src/runtime.cpp": "659ebab5f47c130e087db520235ff7815aee281594d60d45208e6e6673527865",
+        "src/sha256.cpp": "9e6a495ecdd79cc380b9a028b0b5b35445a055351d535cde0155d274f49e5d27",
+        "tests/test_main.cpp": "843298d985a333d3308829ff6040ba6f693841ef74e3a35b4d3e1b0aab5c028d",
+        "tools/analyzer_main.cpp": "389b7a13f1c62784c0e8c12a4aed213e6446cb70861098e1b9ef0fd36c6da516",
+        "tools/codegen_main.cpp": "1ee4213cd485dea4b3b68e44e1902669ecc437fca87b0a9c804834fcd878cb06",
+        "tools/dump_function.cpp": "fe444745472037ad61dec2e4924822b8028168dd87b4c2210afe495fbb5c2eda"
+      },
+      "source_hash_mode": "UTF-8 text with CRLF normalized to LF; patch file hashes remain raw SHA-256"
+    }
+  ],
   "references": [
     {
       "name": "PSPRecomp",
       "url": "https://github.com/jessicanataliagta/PSPRecomp.git",
       "revision": "f6e7d415c7f447b934cc3865a31eb725f353d659",
       "license_observed": "MIT root framework; profiles require separate review",
-      "role": "AOT core candidate; integration pending A1 approval",
-      "integrated": false
+      "role": "Approved A1 core; integration and runtime compatibility remain under validation",
+      "integrated": true
     },
     {
       "name": "psprecomp",

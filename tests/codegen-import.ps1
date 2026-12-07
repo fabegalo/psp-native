@@ -1,0 +1,65 @@
+param([Parameter(Mandatory=$true)][string]$Codegen)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$root = Join-Path ([IO.Path]::GetTempPath()) ('psp-native-import-test-'+[guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $root | Out-Null
+try {
+    $bytes = [byte[]]::new(0x6A0)
+    function U16([int]$At,[uint16]$Value) { [Array]::Copy([BitConverter]::GetBytes($Value),0,$bytes,$At,2) }
+    function U32([int]$At,[uint32]$Value) { [Array]::Copy([BitConverter]::GetBytes($Value),0,$bytes,$At,4) }
+    function Text([int]$At,[string]$Value) { $encoded=[Text.Encoding]::UTF8.GetBytes($Value);[Array]::Copy($encoded,0,$bytes,$At,$encoded.Length) }
+    Text 0 ([string][char]0x7f+'ELF');$bytes[4]=1;$bytes[5]=1;$bytes[6]=1
+    U16 16 2;U16 18 8;U32 20 1;U32 24 0x08804000;U32 28 52;U32 32 0x600
+    U16 40 52;U16 42 32;U16 44 1;U16 46 40;U16 48 4;U16 50 3
+    U32 52 1;U32 56 0x100;U32 60 0x08804000;U32 64 0x08804000
+    U32 68 0x400;U32 72 0x400;U32 76 5;U32 80 16
+    U32 0x100 (0x0C000000 -bor ((0x08804200 -shr 2) -band 0x03FFFFFF))
+    U32 0x108 0x03E00008;U32 0x300 0x03E00008
+    Text 0x184 'import_test';U32 0x1AC 0x088040C0;U32 0x1B0 0x088040D4
+    U32 0x1C0 0x08804100;$bytes[0x1C8]=5;U16 0x1CA 1;U32 0x1CC 0x08804120;U32 0x1D0 0x08804200
+    Text 0x200 'sceCtrl';U32 0x220 0x1F803938
+    $names = "`0.text`0.rodata.sceModuleInfo`0.shstrtab`0"
+    Text 0x500 $names
+    U32 0x628 1;U32 0x62C 1;U32 0x630 6;U32 0x634 0x08804000;U32 0x638 0x100;U32 0x63C 16
+    U32 0x650 7;U32 0x654 1;U32 0x658 2;U32 0x65C 0x08804080;U32 0x660 0x180;U32 0x664 52
+    U32 0x678 29;U32 0x67C 3;U32 0x688 0x500;U32 0x68C $names.Length
+    $elf = Join-Path $root 'import.elf'
+    function Generate([string]$Name) {
+        [IO.File]::WriteAllBytes($elf,$bytes)
+        $generated = Join-Path $root $Name
+        $info = [Diagnostics.ProcessStartInfo]::new()
+        $info.FileName=$Codegen;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
+        foreach ($arg in @($elf,'--auto',$generated,'0x08804000','0x4000')) { $info.ArgumentList.Add($arg) }
+        $process = [Diagnostics.Process]::Start($info)
+        if (-not $process.WaitForExit(5000)) { $process.Kill($true);$process.WaitForExit();throw 'Code emission did not terminate' }
+        if ($process.ExitCode) { throw 'ELF fixture was rejected by codegen' }
+        return $generated
+    }
+    foreach ($target in @(0x08804200,0x08808200)) {
+        U32 0x100 (0x0C000000 -bor (($target -shr 2) -band 0x03FFFFFF))
+        U32 0x1D0 $target
+        $generated = Generate "import-$target"
+        $registry = Get-Content -LiteralPath (Join-Path $generated 'generated_registry.cpp') -Raw
+        $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+        $boundary = 'ctx.pc = 0x{0:X8}u;' -f $target
+        if (-not $registry.Contains('sceCtrl') -or -not $unit.Contains($boundary)) { throw 'Missing import dispatch boundary' }
+    }
+    foreach ($instruction in @(0x486000FF,0x486100FF,0x48E100FF)) {
+        U32 0x100 $instruction
+        $generated = Generate "vfpu-$instruction"
+        $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+        $expected = if ($instruction -eq 0x486000FF) { 'rt.memory().memory_barrier();' } else { 'reserved VFPU transfer register' }
+        if (-not $unit.Contains($expected) -or $unit.Contains('<255u>')) { throw 'Incorrect VFPU interlock or reserved-register lowering' }
+    }
+    foreach ($opcode in @(0x08000000,0x0C000000)) {
+        U32 0x100 ($opcode -bor ((0x0880C000 -shr 2) -band 0x03FFFFFF))
+        $generated = Generate "unprepared-$opcode"
+        $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+        if (-not $unit.Contains('ctx.pc = 0x0880C000u') -or $unit.Contains('&recomp_unit_0002')) { throw 'Unprepared target must use exact native lookup with its real PC' }
+    }
+    Write-Output 'Imports, VFPU transfers and explicit unprepared-target handoffs passed.'
+} finally {
+    $resolved = [IO.Path]::GetFullPath($root)
+    if (-not $resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($resolved) -notlike 'psp-native-import-test-*') { throw 'Unsafe fixture cleanup path' }
+    Remove-Item -LiteralPath $resolved -Recurse -Force
+}

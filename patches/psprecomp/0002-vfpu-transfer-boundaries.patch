@@ -1,0 +1,30 @@
+diff --git a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+index 0bb1c3d..cebd852 100644
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -434,11 +434,21 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
+         break;
+     }
+     case psprecomp::OpcodeKind::Mtv:
+-        out << "    ctx.set_vfpu_scalar_bits(" << (d.word & 0xFFu) << "u, " << reg(d.rt) << ");\n";
+-        break;
+-    case psprecomp::OpcodeKind::Mfv:
+-        out << "    ctx.set_gpr(" << d.rt << ", ctx.vfpu_scalar_bits(" << (d.word & 0xFFu) << "u));\n";
++    case psprecomp::OpcodeKind::Mfv: {
++        const auto scalar = d.word & 0xFFu;
++        if (d.kind == psprecomp::OpcodeKind::Mfv && d.rt == 0u && scalar == 255u) {
++            // VFPU operations complete synchronously here; preserve the CPU interlock boundary.
++            out << "    rt.memory().memory_barrier();\n";
++        } else if (scalar >= 144u) {
++            out << "    rt.unsupported(" << psprecomp::hex32(pc) << "u, "
++                << psprecomp::hex32(d.word) << "u, \"reserved VFPU transfer register\"); return;\n";
++        } else if (d.kind == psprecomp::OpcodeKind::Mtv) {
++            out << "    ctx.set_vfpu_scalar_bits(" << scalar << "u, " << reg(d.rt) << ");\n";
++        } else {
++            out << "    ctx.set_gpr(" << d.rt << ", ctx.vfpu_scalar_bits(" << scalar << "u));\n";
++        }
+         break;
++    }
+     case psprecomp::OpcodeKind::VmidT: {
+         const std::uint32_t size_code = ((d.word >> 7u) & 1u) | (((d.word >> 15u) & 1u) << 1u);
+         const std::uint32_t side = size_code + 1u;

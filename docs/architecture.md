@@ -1,7 +1,8 @@
 # Architecture
 
-Status: requirements accepted by the initial request; implementation proposals below
-await maintainer approval. There is no executable implementation yet.
+Status: requirements and A1–A3 approved by the maintainer on 2026-12-07. The pinned
+MIT core and generic content reader are being integrated. Original software
+execution, PSP services, GE rendering, audio/input and firmware boot remain unvalidated.
 
 ## Seven shared boundaries
 
@@ -81,18 +82,51 @@ are read-only; mutable flash uses a separately versioned local overlay. Reset an
 recovery must not erase saves. Suspend/resume needs device queues, pending DMA/IRQs,
 clocks and original power callbacks, not only serialized CPU registers.
 
-## Decisions awaiting approval
+## Approved decisions
 
-No existing implementation selects these choices. The seven boundaries, AOT-only
-requirement, target platforms and original XMB are already requested and do not
-need renewed approval. Approvals below authorize evaluation/integration, not a
-compatibility claim. No GPL licensing change is proposed.
+A1–A3 were explicitly approved in chat on 2026-12-07, including the recommended
+hybrid HLE scope, one machine process and software GE first. They authorize
+evaluation/integration, not a compatibility claim. No GPL licensing change is approved.
 
 | ID | Recommended proposal | Alternatives and tradeoffs | Shared-architecture impact |
 | --- | --- | --- | --- |
 | A1 | Evaluate Jessica PSPRecomp's MIT root core at the audited pin for Allegrex/VFPU, ELF/PRX and C++ AOT; provide generic module/service/device integration within the same runtime. Exclude every game profile and native game-function replacement. | sp00nznet has more generic HLE/GE code but requires C11 integration and removal of continue-on-error, title startup assumptions, incomplete output and GPU omissions. A fully independent lifter avoids adaptation but repeats substantial decoding/relocation work. Neither is turnkey. | One canonical machine; no second CPU/runtime to supplement a per-title host. Audit root/transitive file provenance before copying or linking. Cache/invalidation and timing gaps must be fixed in shared components. |
 | A2 | Hybrid authentic firmware: AOT original VSH and required original modules/resources; allow explicit faithful HLE for kernel/threads/NID linking, I/O, display/GE submission, controller and PCM services. Start original codec/ME modules through AOT where their contracts are implemented; otherwise report unsupported. | Original firmware services throughout require more privileged boot/hardware work before output. Broader HLE may bring games up faster but needs separately approved codec/ME/system contracts and must not hide missing devices. No permissive generic ATRAC/video solution is certified by this audit. | Shared service/memory/time ownership. ME mailbox, shared memory, DMA, IRQs, codec buffers and timing remain real contracts. Physical ME execution and codec HLE get distinct evidence labels. Original reset/IPL boot remains required and separate from direct VSH integration. |
 | A3 | One native machine process per session; offline preparation in a separate tool. Begin with a GE fidelity implementation and Windows host window/PCM/input adapters; add Native/Enhanced only over the same state after comparison. Select an owned software rasterizer first for deterministic GE validation, then a GPU acceleration implementation after its own concrete review. | A D3D12-first renderer better follows Windows performance goals but adds shader/coherence complexity before a reference output exists. Vulkan-first aids later hosts but adds deployment/driver work. Multiple machine processes complicate shared state and HOME lifecycle. | A software renderer is a functional graphics implementation, not real-GPU validation. The first audible/input/video milestone can use it, but GE fidelity needs features/tests and cannot inherit sp00nznet's dropped effects. No host graphics dependency is approved implicitly. |
+
+## Current implementation and remaining boundary
+
+`src/content.cpp` and the C++20 CLI perform bounded read-only ISO9660/PBP inspection
+and extraction. `scripts/import.ps1` holds originals read-only while hashing and
+building a local catalog; it extracts only a recognized plain entry, not whole
+game trees. `scripts/prepare.ps1` uses the locked root analyzer and automatic AOT
+generator, then compiles a generic module library with CMake. Its receipt is
+explicitly `runnable=false`; there is no prepared-session executor yet.
+
+The core is a sparse local dependency under `external/psprecomp`; bootstrap excludes
+profiles, checks its commit, applies only locked patches and verifies 25 source
+hashes. Source text hashes normalize CRLF to LF; patch hashes cover literal bytes.
+CMake independently rechecks the source and patch hashes before including the SDK.
+The import-boundary emitter correction is generic and versioned under patches/.
+The second ordered patch handles the VFPU interlock form and explicitly rejects
+other reserved transfer selectors. Neither patch relaxes the register assertions.
+The third patch sends targets absent from the prepared entry map through exact
+native lookup with their original PC; it never names a nonexistent C++ unit or
+falls back to interpreting instructions. An unresolved target remains an explicit
+runtime stop. These patches repair shared code generation, not game logic.
+Generated module libraries currently use diagnostic `/Od /Ob0` compilation on MSVC;
+optimized builds remain unqualified. Completed preparation transactions are preserved;
+`prepare.ps1 -Resume <local-cache-directory>` resumes only unfinished local work
+after checking its source identity. Tools are rebuilt incrementally before generation,
+and receipts record their hashes and reject changes to integration inputs mid-run.
+
+The first remaining execution boundary is a real shared runtime: model-correct
+allocation/thread startup, HLE imports and module lifecycle, guarded executable
+variants/cache invalidation, GE/display, audio/input and synchronized devices.
+The current upstream CACHE no-op is not approved fidelity and is not exercised by
+a published PSP session. Firmware PSAR/module preparation and ME/codec contracts
+remain additional implementation gaps. Neither compilation nor these documents
+implement any of those services.
 
 ## Implementation gates after approval
 

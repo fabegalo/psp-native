@@ -9,9 +9,10 @@ Preserve concurrent changes and originals. Work on main unless instructed otherw
 The initial request approves C++20/CMake, Windows x64 first, later Linux x64/macOS
 Apple Silicon, BSD-3-Clause own code, generic offline AOT, all five classic models,
 the original firmware/XMB and the seven logical boundaries in docs/architecture.md.
-It does not select an upstream recompiler, HLE coverage, GPU backend or process model.
-Present concrete alternatives and tradeoffs and wait for maintainer validation of
-those choices before integrating them. Record decisions in docs/architecture.md.
+On 2026-12-07 the maintainer approved A1–A3: the pinned Jessica PSPRecomp MIT root
+core without title profiles, authentic firmware plus explicit faithful HLE, one
+machine process and software GE first. Present alternatives and wait for validation
+before NEW architectural choices. Record decisions in docs/architecture.md.
 Do not request renewed approval for settled choices or routine fixes.
 
 ## Shared architecture
@@ -51,6 +52,7 @@ Validate untrusted file sizes, ranges, paths, hashes and module identities.
 Do not execute content-supplied scripts or expose user paths in public evidence.
 
 Reuse incremental builds and installed tools. Bound diagnostics to 1 GiB/200 files
+(required source translations and build products are separate from diagnostic dumps)
 unless the maintainer approves more. No blanket deletion, unsolicited installations,
 force-push, tags, releases or unrelated repository edits. Documentation-only changes
 need link/content/diff checks, not fabricated runtime tests or empty build targets.

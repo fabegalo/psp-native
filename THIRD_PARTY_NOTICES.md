@@ -1,12 +1,13 @@
 # Third-party notices and dependency policy
 
-No third-party implementation, generated corpus, firmware or executable is currently
-included or linked. Own code and documentation use [BSD-3-Clause](LICENSE).
-External links and audited revisions do not constitute integrated dependencies.
+Own code and documentation use [BSD-3-Clause](LICENSE). The approved MIT PSPRecomp
+root core is fetched locally by bootstrap and linked by the offline tools and
+prepared modules. Its notice is retained in [licenses/PSPRecomp-MIT.txt](licenses/PSPRecomp-MIT.txt).
+No game profile, firmware, proprietary generated corpus or executable is distributed.
 
-| Audit-only reference | Observed license / redistribution boundary |
+| Dependency or reference | Observed license / redistribution boundary |
 | --- | --- |
-| Jessica PSPRecomp root framework | MIT, Copyright 2026 PSPRecomp contributors. Root license and provenance policy inspected. Profiles and their dependencies require separate review; none are included. |
+| Jessica PSPRecomp root framework (integrated) | MIT, Copyright 2026 PSPRecomp contributors. Root license/provenance inspected; immutable source and the import-emission patch are locked. No profiles or their dependencies are included. |
 | sp00nznet psprecomp | MIT, Copyright 2026 sp00nznet. Retain MIT notice for any future reviewed reuse; no code is included. |
 | PSPSDK | Root BSD-style three-clause notice, Copyright 2005 adresd, Marcus R. Brown, James Forshaw, John Kelley and Jesper Svennevid. File/toolchain-specific terms still require review. |
 | PPSSPP | GPL v2 text and additional notices, including PSPSDK terms. Technical reference only; no GPL source, linked runtime or adapted implementation is included. |

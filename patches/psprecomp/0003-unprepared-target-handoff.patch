@@ -1,0 +1,15 @@
+diff --git a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+index cebd852..1300223 100644
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -856,8 +856,8 @@ std::string direct_unit_chain_expression(
+                 psprecomp::hex32(target) + "u>(ctx, &aot_mem)";
+         }
+     }
+-    return "rt.invoke_chained_direct<&" + generated_unit_cpp_name(unit) + ", " +
+-        std::to_string(unit) + "u>(ctx, &aot_mem)";
++    return "(ctx.pc = " + psprecomp::hex32(target) +
++        "u, rt.invoke_chained_call(ctx, &aot_mem))";
+ }
+ 
+ void emit_target(std::ostringstream &body, std::uint32_t target,

@@ -80,6 +80,30 @@ own project; that exception does not apply here. megadrive-native and snes-nativ
 require offline variants and explicit misses. snes-native's local checkout has no
 commit/remote yet, so its documents are context, not a pinned upstream dependency.
 
-No sibling runtime was executed or modified. No external reference code or binary
-has been copied into this repository. Build, gameplay, real GPU output, audible
-audio, controller operation, firmware boot and physical timing remain untested.
+No sibling runtime was executed or modified. After A1–A3 approval, the MIT root
+core was integrated through a sparse local checkout, pinned source hashes and a
+tracked patch; profiles remain excluded. No proprietary code or binaries are
+published. Original gameplay, GPU output, audible audio, controller operation,
+firmware boot and physical timing remain untested.
+
+The real LEGO Batman module exposed an infinite auto-emitter loop: a direct JAL
+to an import emitted a return but continued the generation loop at the same PC.
+The regression also exposed same-unit imports being treated as local code labels.
+The tracked patch terminates emission at the import boundary and prioritizes
+imports over local labels. Independent same-/cross-unit ELF fixtures cover the
+failure. This repairs shared code generation, not game logic or an HLE service.
+
+Native compilation then exposed MFV with destination zero and selector 255 being
+lowered to an invalid register template. PPSSPP's
+[technical interlock observation](https://github.com/hrydgard/ppsspp/blob/f724f8626abc2885891fb7e373f70a0e41577be0/Core/MIPS/ARM64/Arm64CompVFPU.cpp)
+was consulted without importing its code. The independent emitter patch preserves
+an ordering barrier for that form on the synchronous VFPU backend and emits explicit
+unsupported stops for other out-of-range transfers. Hardware pipeline/cycle behavior
+is still unvalidated. Fixtures cover the interlock and reserved read/write selectors;
+the static assertion was preserved rather than weakened.
+
+The original module also exposed direct chains naming units that were never emitted.
+The third patch uses an exact native lookup for targets absent from the prepared
+entry map, materializing the actual target PC first. Unknown targets remain explicit
+runtime failures. Independent J/JAL fixtures cover missing targets; no synthetic
+function, instruction interpreter or title-specific address replacement is added.
