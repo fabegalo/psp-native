@@ -1,3 +1,11 @@
+<div align="center">
+
+<img src="docs/assets/psp-native-banner.webp" alt="psp-native — PlayStation Portable native AOT and original XMB research concept artwork" width="100%" />
+
+</div>
+
+<sub>Concept artwork, not a screenshot from psp-native. The original XMB/VSH remains a research goal; see the actual implementation status below.</sub>
+
 # psp-native
 
 **Original PlayStation Portable software through static ahead-of-time recompilation.**

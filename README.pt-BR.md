@@ -1,3 +1,11 @@
+<div align="center">
+
+<img src="docs/assets/psp-native-banner.webp" alt="psp-native — arte conceitual do PlayStation Portable com AOT e XMB original" width="100%" />
+
+</div>
+
+<sub>Arte conceitual, não uma captura do psp-native. A XMB/VSH original continua sendo uma meta; veja o estado real da implementação abaixo.</sub>
+
 # psp-native
 
 **Software original do PlayStation Portable por recompilação estática antecipada.**
