@@ -80,15 +80,25 @@ int wmain(int argc, wchar_t** argv) {
             if(!matched)throw psprecomp::Error("Mounted disc does not contain the compiled original module");
         }
         storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,pspnative::memory_stick_root);
-        bool captured=false;
-        kernel.pump=[&]{window.pump();storage->pump();controller.pump();ge.pump();display.pump();if(!captured&&display.nonzero_frames>=30){captured=true;try{window.capture(pspnative::capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}}if(window.take_home()&&kernel.exit_callback)kernel.notify(kernel.exit_callback,0);if(window.closing()&&!kernel.exit_callback)machine.stop("Host requested session close");if(std::chrono::steady_clock::now()>=deadline)machine.stop("Session duration limit reached");};
+        bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        kernel.pump=[&]{
+            window.pump();storage->pump();controller.pump();ge.pump();display.pump();const auto now=std::chrono::steady_clock::now();
+            if(display.nonzero_frames>=30&&(!captured||now>=next_capture)){
+                captured=true;next_capture=now+std::chrono::seconds(15);
+                std::cout<<"Progress: pc="<<psprecomp::hex32(cpu.pc)<<" thread="<<psprecomp::runtime_thread_uid()<<" disc_bytes="<<storage->read_bytes<<" last_open="<<storage->last_open<<" display="<<display.presentations<<" buttons="<<controller.button_samples<<'\n';
+                try{window.capture(pspnative::capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}
+            }
+            if(window.take_home()&&kernel.exit_callback)kernel.notify(kernel.exit_callback,0);
+            if(window.closing()&&!kernel.exit_callback)machine.stop("Host requested session close");
+            if(now>=deadline)machine.stop("Session duration limit reached");
+        };
         deadline=std::chrono::steady_clock::now()+std::chrono::seconds(seconds);
         kernel.boot(image.runtime_entry(pspnative::module_load_base),argument);
         std::cout << "Executing original module " << info->name << " entry=" << psprecomp::hex32(image.runtime_entry(pspnative::module_load_base)) << '\n';
         auto capture=[&]{if(display.nonzero_frames)try{window.capture(pspnative::capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}};
         auto report=[&]{
         const auto audio_stats=audio.statistics();std::cout<<"Audio: submitted="<<audio_stats.submitted<<" played="<<audio_stats.played<<" nonzero="<<audio_stats.nonzero<<'\n';
-        std::cout<<"GE: commands="<<ge.commands<<" draws="<<ge.draws<<" clears="<<ge.clears<<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<" triangles="<<ge.triangles<<" culled="<<ge.culled_triangles<<" inputs="<<ge.fragment_inputs<<" colored_inputs="<<ge.colored_inputs<<"; display="<<display.presentations<<" colored="<<display.nonzero_frames<<"; controls="<<controller.reads<<" active="<<controller.active_samples<<'\n';
+        std::cout<<"GE: commands="<<ge.commands<<" draws="<<ge.draws<<" clears="<<ge.clears<<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<" triangles="<<ge.triangles<<" culled="<<ge.culled_triangles<<" inputs="<<ge.fragment_inputs<<" colored_inputs="<<ge.colored_inputs<<"; display="<<display.presentations<<" colored="<<display.nonzero_frames<<"; controls="<<controller.reads<<" active="<<controller.active_samples<<" buttons="<<controller.button_samples<<'\n';
         };
         try{machine.run(cpu.pc,100'000'000);}catch(...){capture();report();throw;}
         capture();report();

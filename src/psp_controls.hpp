@@ -7,7 +7,7 @@ class ControllerServices {
 public:
     ControllerServices(Kernel& kernel,HostWindow& window);
     void pump();
-    std::uint64_t reads{},active_samples{};
+    std::uint64_t reads{},active_samples{},button_samples{};
 private:
     struct Sample {unsigned timestamp{};ControllerState state;};
     Kernel& kernel_;

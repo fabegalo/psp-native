@@ -10,11 +10,11 @@ namespace {
 struct Transformed {
     std::array<float,4> position{},color{};
     std::array<float,3> secondary{};
-    float u{},v{},q{1};
+    float u{},v{},q{1},fog{255};
 };
 struct Screen {
     std::int64_t x{},y{};
-    float z{},invw{},u{},v{},q{};
+    float z{},invw{},u{},v{},q{},fog{255};
     std::array<float,4> color{};
     std::array<float,3> secondary{};
 };
@@ -26,7 +26,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
     const auto index_kind=(registers_[0x12]>>11)&3;
     if(index_kind==3)unsupported("Reserved GE index format");
     if(registers_[0x25]&1)unsupported("GE antialiased geometry requires implementation");
-    if(!through&&(registers_[0x1f]&1))unsupported("GE fog requires implementation");
+    const bool fogged=!through&&(registers_[0x1f]&1);
     const auto mapping=registers_[0xc0]&3,source=(registers_[0xc0]>>8)&3;
     if(!through&&textured&&mapping>1)unsupported("GE shade-mapped texture coordinates require implementation");
     const bool lighting=!through&&(registers_[0x17]&1);
@@ -40,6 +40,10 @@ void GeServices::geometry(unsigned type,unsigned count) {
         for(unsigned channel=0;channel<4;++channel)v.color[channel]=float((input.color>>(8*channel))&255);
         if(!through) {
             v.position=affine(108,affine(96,v.position));
+            if(fogged){
+                const float factor=(v.position[2]+value(0xcd))*value(0xce);
+                v.fog=std::signbit(factor)?0:(!std::isfinite(factor)||factor>=1)?255:std::floor(factor*256);
+            }
             const auto view=v.position;v.position={};
             for(unsigned row=0;row<4;++row)for(unsigned col=0;col<4;++col)v.position[row]+=matrices_[120+col*4+row]*view[col];
             if(textured){
@@ -82,6 +86,8 @@ void GeServices::geometry(unsigned type,unsigned count) {
                     const auto t=previous_distance/(previous_distance-next_distance);Transformed cut;
                     for(unsigned c=0;c<4;++c){cut.position[c]=previous.position[c]+(next.position[c]-previous.position[c])*t;cut.color[c]=previous.color[c]+(next.color[c]-previous.color[c])*t;}
                     for(unsigned c=0;c<3;++c)cut.secondary[c]=previous.secondary[c]+(next.secondary[c]-previous.secondary[c])*t;
+                    const int fog_weight=std::clamp(int(std::round(t*256)),0,256);
+                    cut.fog=float((int(previous.fog)*(256-fog_weight)+int(next.fog)*fog_weight)>>8);
                     cut.u=previous.u+(next.u-previous.u)*t;cut.v=previous.v+(next.v-previous.v)*t;cut.q=previous.q+(next.q-previous.q)*t;output.push_back(cut);
                 }
                 if(next_distance>=0)output.push_back(next);previous=next;previous_distance=next_distance;
@@ -91,7 +97,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
         if(polygon.size()<3)return;
         bool invalid_screen=false;
         auto screen=[&](const Transformed& v){
-            Screen out;out.color=v.color;out.secondary=v.secondary;out.invw=through?1.0f:1.0f/v.position[3];out.u=v.u*out.invw;out.v=v.v*out.invw;out.q=v.q*out.invw;
+            Screen out;out.color=v.color;out.secondary=v.secondary;out.fog=v.fog;out.invw=through?1.0f:1.0f/v.position[3];out.u=v.u*out.invw;out.v=v.v*out.invw;out.q=v.q*out.invw;
             float x=v.position[0],y=v.position[1];out.z=v.position[2];
             if(!through){x=x*out.invw*value(0x42)+value(0x45);y=y*out.invw*value(0x43)+value(0x46);out.z=out.z*out.invw*value(0x44)+value(0x47);}
             if(!std::isfinite(x)||!std::isfinite(y)||(!through&&(x<0||x>=4096||y<0||y>=4096||(!clipping&&(out.z<0||out.z>=65536))))){invalid_screen=true;return out;}
@@ -134,7 +140,8 @@ void GeServices::geometry(unsigned type,unsigned count) {
                     const auto multiplier=textured&&(registers_[0xc9]&0x10000)?2:1;
                     for(unsigned channel=0;channel<3;++channel){const auto secondary=(registers_[0x50]&1)?float(w0*a.secondary[channel]+w1*b.secondary[channel]+w2*c.secondary[channel]):v2.secondary[channel];result|=std::min(255u,((color>>(8*channel))&255)+unsigned(std::clamp(secondary,0.0f,255.0f))*multiplier)<<(8*channel);}color=result;
                 }
-                fragment(x,y,z,color);
+                const unsigned fog=fogged?unsigned(std::clamp(w0*a.fog+w1*b.fog+w2*c.fog,0.0,255.0)):255;
+                fragment(x,y,z,color,fog);
             }
         }
     };

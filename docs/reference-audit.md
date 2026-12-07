@@ -91,9 +91,12 @@ tracked patch; profiles remain excluded. No proprietary code or binaries are
 published. Native startup now exercises initial kernel, devices, GE initialization,
 display setup and audio queue submission. Nonblack framebuffer presentations are
 now measured; the original legal screen and later 3D DC intro were visually inspected.
-Guest-driven ATRAC produces nonzero PCM consumed by Windows playback. Sustained
-correctness and auditory quality remain unqualified. Original gameplay, input-driven
-progression, firmware boot and physical timing remain unqualified.
+Guest-driven ATRAC produces nonzero PCM consumed by Windows playback.
+The maintainer confirmed audible output and working controls; original button reads
+then advanced through the original menu, movie playback and chapter introduction.
+Playable-level interaction is still required.
+Sustained correctness and auditory quality remain unqualified. Original gameplay,
+firmware boot and physical timing remain unqualified.
 
 The real LEGO Batman module exposed an infinite auto-emitter loop: a direct JAL
 to an import emitted a return but continued the generation loop at the same PC.
@@ -153,3 +156,27 @@ references for carried attributes, clipping, material/light contracts and projec
 texture Q. No GPL renderer implementation or numerical lookup table is incorporated.
 Host reciprocal/rsqrt and floating-point interpolation remain fidelity limits;
 focused contract tests do not establish bit-exact GE behavior or gameplay.
+
+The [display-list control observations](https://www.ppsspp.org/docs/psp-hardware/gpu/display-lists/)
+also distinguish the two hardware CALL levels from firmware SIGNAL call stacks.
+The shared implementation restores the offset with each return, retains BASE,
+compares physical stall addresses and resets the offset when starting a new list.
+The regression uses nested lists with changed offsets and mixed address aliases;
+no original game display list is embedded in the test or replaced at runtime.
+
+ATRAC loop points are parsed from RIFF `smpl`, with `fact` sample offsets and
+decoder latency kept separate. The [sceAtrac contracts](https://www.ppsspp.org/docs/development/ppsspp-internals/atrac/)
+and pinned PSPSDK header inform return codes and refill/sample coordinates; only
+facts are used. Resident finite and streamed infinite loops are exercised with
+authorized original audio, including exact sample counts, refill rewinds and matching
+restart PCM. This is separate from the maintainer's confirmation of audible game output.
+
+MPEG integration uses the pinned PSPSDK import declarations and PSMF framing facts
+to execute guest refill callbacks and return decoded AVC pictures/ATRAC PCM through
+shared memory. Original-media service probes exercise ring wrap and blocking
+callbacks; no PPSSPP MPEG/HLE executor code is incorporated. The pinned
+[SAS technical reference](https://github.com/hrydgard/ppsspp/blob/f724f8626abc2885891fb7e373f70a0e41577be0/Core/HW/SasAudio.cpp)
+describes two-tap linear pitch interpolation and initial key-on delay. An independent
+streaming implementation keeps phase and adjacent samples in each runtime voice;
+no GPL mixer code or interpolation tables are incorporated. Physical PSP differential
+validation of startup timing and full envelope arithmetic is still required.

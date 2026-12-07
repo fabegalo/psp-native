@@ -19,5 +19,7 @@ private:
     void require_module(unsigned id);
     Atrac* find_atrac(unsigned id);
     bool audio_frame(Atrac& stream);
+    void restart_loop(Atrac& stream);
+    unsigned remaining(const Atrac& stream) const;
 };
 }

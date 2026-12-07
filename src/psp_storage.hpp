@@ -8,6 +8,8 @@ class StorageServices {
 public:
     StorageServices(Kernel& kernel,Content* content,std::filesystem::path memory_stick);
     void pump();
+    std::uint64_t read_bytes{};
+    std::string last_open;
 private:
     struct File {
         std::size_t entry{SIZE_MAX};std::uint64_t position{};

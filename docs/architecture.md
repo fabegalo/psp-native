@@ -2,7 +2,9 @@
 
 Status: requirements and A1–A4 approved by the maintainer on 2026-12-07. The pinned
 MIT AOT core and initial shared PSP services execute original module startup.
-Visible game rendering, audible game audio, input-driven progression, gameplay and
+Original legal/3D intro output and guest-driven nonzero ATRAC PCM are observed.
+The maintainer confirmed audible output; controller reads include active input.
+Sustained correctness, auditory quality, input-driven progression, gameplay and
 firmware boot remain unqualified; initial service coverage is specified below.
 
 ## Seven shared boundaries
@@ -162,11 +164,29 @@ remain unsupported. VFLUSH/VSYNC order the synchronous VFPU backend; VNOP consum
 prefixes. Hardware write-buffer latency and instruction-cache timing are unqualified.
 
 A4's replaceable LGPL ATRAC DLL and Windows Media Foundation decoder process real
-original media in separate codec checks. Initial ATRAC streaming, MPEG buffer/AU
-metadata and SAS PCM/VAG state are integrated with the shared runtime. MPEG packet
-callbacks/decode bridging, nonlinear SAS envelopes, pitch/noise/reverb and full GE
-3D/fragment rendering remain incomplete and stop explicitly when used. The software
-GE handles initialization, stalls, transfers, clears, 2D rectangles and initial
+original media in separate codec checks. ATRAC streaming, MPEG packet/AU decoding
+and SAS PCM/VAG state are integrated with the shared runtime.
+Forward RIFF sample loops support finite resident repetition and infinite/end-of-track
+streaming repetition through the guest buffer and refill offsets, without archiving
+the encoded song in a hidden host buffer. Decoder history is warmed on restart;
+resident and streamed original-media probes compare restarted PCM with the first pass.
+Tracks without loop metadata return the real no-loop error. Streamed internal loops
+with a tail still require the second-buffer contract and return that requirement.
+MPEG ring refills execute prepared guest callbacks, preserving GP and full context
+across blocking waits. Packet ownership and bounded video/audio assemblers feed
+guest ES buffers; H.264 pictures and ATRAC PCM return through the shared memory/cache
+contracts. Original-media probes exercise ring wrap, AVC/ATRAC decoding and cleanup;
+they do not establish playback by the original game's movie loop. MPEG PCM streams,
+YCbCr output and additional decode modes remain unsupported.
+SAS pitch uses a persistent 12-bit phase and two-tap linear interpolation across
+grains, pauses, loops and pitch changes. Initial key-on delay is modeled from
+reference observations; hardware timing and complete envelope arithmetic remain
+unqualified. Nonlinear/simple SAS envelopes, noise and reverb stop explicitly.
+Full GE 3D/fragment rendering remains incomplete.
+The software GE handles initialization, stalls, transfers, clears, 2D rectangles and
+list control with physical address/stall aliases, two hardware CALL levels and
+saved/restored return offsets (BASE persists). Deeper hardware CALLs are skipped
+as on the console; firmware SIGNAL extensions remain explicitly unsupported. It supports
 triangle/list/strip/fan drawing with world/view/projection, clipping, screen-space
 culling, projected texture-matrix coordinates with per-pixel Q division,
 perspective texture interpolation, direct/indexed swizzled textures,
@@ -176,8 +196,11 @@ masks against physical shared buffers. Four directional/point/spot lights implem
 material tracking, attenuation, diffuse/specular color and separate specular output.
 Eight-/sixteen-bit geometry indices preserve the vertex base and advance the index
 stream; skinning reads up to eight unnormalized u8/u16/float weights and transforms
-positions/normals through the shared bone matrices. Hardware reciprocal/rsqrt tables,
-full float24 matrix/plane arithmetic, morphing, patches, fog, antialiasing, compressed/mipmapped textures
+positions/normals through the shared bone matrices. Fog derives an eight-bit factor
+from view-space Z per vertex, clamps before screen-linear interpolation and blends
+RGB after fragment tests while retaining alpha. Through mode bypasses fog.
+Hardware reciprocal/rsqrt tables,
+full float24 matrix/plane arithmetic, morphing, patches, antialiasing, compressed/mipmapped textures
 and precise hardware arithmetic/timing remain unqualified or explicitly unsupported.
 This is not full graphics or gameplay qualification.
 

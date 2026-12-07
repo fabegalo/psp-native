@@ -10,8 +10,16 @@ class MpegServices {
 public:
     MpegServices(Kernel& kernel,UtilityModules& modules);
 private:
-    struct Ring {unsigned packets{},data{},callback{},argument{},read{},written{},buffered{},mpeg{};};
-    struct Context {unsigned address{},size{},ring{},stride{},pixel_format{3};std::map<unsigned,unsigned> streams;std::map<unsigned,unsigned> es;};
+    struct Ring {unsigned packets{},data{},callback{},argument{},gp{},read{},written{},buffered{},mpeg{};bool putting{};};
+    struct Queued {AvcUnit unit;unsigned packet_end{};};
+    struct Stream {unsigned type{},channel{},consumed{};std::deque<Queued> units;AvcAssembler avc;PsmfAudioAssembler atrac;};
+    struct Context {
+        unsigned address{},size{},ring{},stride{},pixel_format{3},parsed{},expected_packets{},audio_bytes{},audio_channels{};
+        bool eof{},flushed{},drained{};
+        std::map<unsigned,Stream> streams;std::map<unsigned,unsigned> es;
+        MpegDemux demux;std::unique_ptr<H264Decoder> video;std::deque<VideoFrame> pictures;
+        std::shared_ptr<void> audio;
+    };
     Kernel& kernel_;
     UtilityModules& modules_;
     bool initialized_{};
@@ -21,5 +29,10 @@ private:
     void require_ready(bool initialization=true);
     Context* context();
     void ring_state(unsigned address,const Ring& ring);
+    void put(unsigned ring,unsigned requested,unsigned total=0);
+    void parse(Context& context);
+    void release_packets(Context& context);
+    void get_au(unsigned type);
+    void write_picture(Context& context,unsigned output,unsigned stride,unsigned status);
 };
 }

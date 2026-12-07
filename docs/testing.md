@@ -6,9 +6,16 @@ read-only inspection of the user's three game ISOs and two firmware PBPs; import
 and native execution of LEGO Batman's original plain ELF/PRX startup through kernel,
 AV modules, audio-device reservation, controller configuration and GE initialization.
 Codec checks decoded original authorized ATRAC/PSMF media. The original copyright/
-legal screen and later original 3D DC intro scene were visually inspected in the
+legal screen, original 3D DC intro and animated original title screen were visually inspected in the
 software-rendered output. Guest-driven ATRAC now supplies nonzero PCM to Windows
-playback. Sustained correctness, auditory quality, input-driven progression, firmware execution and gameplay remain
+playback, and the maintainer confirmed audible game output. Active controls were
+read by original code, and the maintainer subsequently confirmed working controls.
+START reached a menu-effect SAS pitch request, which exposed the missing resampler.
+After the shared fix, the original New Game / Load Game / Options menu opened.
+New Game then exercised the original movie loop and advanced to the first chapter's
+3D introduction. Video images from both sequences were visually inspected.
+Character control inside a playable level remains under investigation. Sustained
+correctness, auditory quality, input-driven gameplay, firmware execution and gameplay remain
 unqualified.
 The acceptance matrices below remain requirements, not passes.
 
@@ -19,8 +26,12 @@ The acceptance matrices below remain requirements, not passes.
 | ISO content | Chains of Olympus, Ghost of Sparta and LEGO Batman were read without mounting or copying whole game trees. Their main EBOOTs are packaged; LEGO's BOOT.BIN is plain ELF. |
 | Real ELF analysis | LEGO module nu2api_psp: 183 imports; 70,376 relocations, zero invalid/unsupported relocations; 9,280 function seeds after executable-section refinement. Analysis reports unsupported instruction occurrences too; these are not implemented merely because code generation exists. |
 | Offline AOT | The initial corpus contained 216 units. Refining mixed code/data segments now produces 199 C++ units and 183 import wrappers from the same original module, compiled into an unoptimized Windows x64 diagnostic static library. The compiled-module receipt is not a gameplay certificate. |
-| Native startup | Original startup exercised memory/thread synchronization, AV modules, Memory Stick callbacks, async disc reads, GE lists and controller reads. The original legal screen and later 3D DC intro scene were visually inspected. One measured session presented 1,182 frames (926 colored) and submitted 520,064 PCM frames, with 519,808 consumed by Windows and 361,962 nonzero. The next explicit stop was four-weight vertex skinning. These counts do not qualify sustained correctness, auditory quality, input-driven progression or gameplay. This is direct game-module startup, not firmware boot. |
+| Native progression | Original startup exercised memory/thread synchronization, AV modules, Memory Stick callbacks, async disc reads, GE lists and controller reads. Legal/3D intro/title images and the original New Game menu were visually inspected. New Game executed the original MPEG refill/decode/drain/cleanup loop and advanced into the first chapter's 3D introduction. Playable-level interaction and sustained correctness remain unqualified. This is direct game-module startup, not firmware boot. |
 | Codec backends | A4-approved standalone ATRAC DLL decoded 65,536 samples/channel with nonzero PCM from original media; Windows Media Foundation decoded 32 original AVC frames. These were codec probes, not guest-produced playback or game rendering. |
+| ATRAC loop contracts | Original-media probes complete two exact-length resident finite / streamed infinite passes, match restart PCM, and require file-offset rewind through the guest ring. A nonlooping original track returns the real no-loop error. A two-frame decoder preroll is compared with sequential original decoding. Internal streaming loops with a tail still require second-buffer integration. |
+| MPEG HLE bridging | A separate service probe using original media produced 32 colored AVC pictures and 44 ATRAC frames with nonzero PCM. Prepared test callbacks block/resume, preserve GP/caller context and wrap/refill the guest ring. This probe uses an authored service caller; original-game movie playback remains separate evidence. |
+| SAS resampling | PCM/VAG regressions cover fractional pitch across grains, midstream pitch changes, pause, loop-boundary interpolation, finite ends and maximum-pitch startup spanning grains. Hardware differential timing/envelope qualification remains required. |
+| First-level GE blocker | Loading the first level reached enabled fog and stopped explicitly. The shared GE now has vertex fog saturation, screen-linear interpolation, RGB blend and through-mode bypass regressions; the affected original flow is being rerun. Full float24/plane arithmetic remains unqualified. |
 | Memory and scheduling | Executable writes are rejected through aliases, AOT views, bulk writes and device paths. Focused checks cover thread-local ABI, native-loop preemption, CB/device waits and interrupts restoring the original context. |
 | Data-cache visibility | Focused checks require cached writes to remain hidden from physical devices until writeback, stale CPU reads after device writes until invalidation, and dirty lines overwriting uncached writes. Replacement/locking/cycle behavior and all-model geometry remain unqualified. |
 | Shared blocker | Before the patch, generation repeated one direct-import call indefinitely. Same-unit/cross-unit ELF fixtures now require correct import handoff and termination within five seconds. |

@@ -38,8 +38,9 @@ std::int64_t StorageServices::open(const std::string& original,unsigned flags,un
     if(device=="MS0"||device=="FATMS0")throw psprecomp::Error("Memory Stick file I/O contract requires implementation");
     if(!content_)return std::int32_t(0x80010013);
     const auto normalized=path(original);
+    last_open=normalized;
     if((flags&3)!=1||(flags&0x700))return read_only;
-    const auto it=paths_.find(normalized);if(it==paths_.end())return not_found;
+    const auto it=paths_.find(normalized);if(it==paths_.end()){last_open+=" (not found)";return not_found;}
     if(!reserved&&files_.size()+directories_.size()>=1024)return std::int32_t(0x80010018);
     const auto fd=reserved?reserved:next_fd_++;auto& file=files_[fd];file.entry=it->second;file.position=0;return fd;
 }
@@ -58,7 +59,7 @@ std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned siz
         if(got!=chunk.size())throw psprecomp::Error("Mounted disc changed during guest I/O");
         kernel_.memory.device_copy_in(destination+total,chunk);file.position+=got;total+=static_cast<unsigned>(got);
     }
-    return total;
+    read_bytes+=total;return total;
 }
 std::int64_t StorageServices::seek(unsigned fd,std::int64_t offset,unsigned whence) {
     auto it=files_.find(fd);if(it==files_.end())return bad_fd;

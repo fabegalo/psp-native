@@ -22,9 +22,12 @@ native session executes LEGO Batman's original startup through thread/memory/HLE
 and graphics initialization. A single machine now owns initial kernel, media,
 GE, display, audio and controller services; unimplemented contracts stop explicitly.
 The separate ATRAC DLL and Windows H.264 backend decode authorized original media
-in codec checks. The original legal screen and a later 3D DC intro scene have been
-visually inspected. Guest-driven ATRAC playback now produces nonzero PCM consumed
-by the Windows audio queue; sustained video, auditory quality and interactive gameplay remain
+in codec checks. The original legal screen, 3D DC intro and animated LEGO Batman
+title screen have been visually inspected. New Game reaches the original movie and
+first chapter's 3D introduction. Guest-driven ATRAC playback produces nonzero PCM consumed
+by the Windows audio queue, and the maintainer confirmed audible output. Active
+controller samples reach original code, and the maintainer confirmed working controls.
+Sustained correctness and interactive gameplay remain
 integration requirements. Firmware/XMB execution
 and all-model support remain unqualified. A1–A4 were approved on 2026-12-07.
 Generated module compilation currently uses unoptimized diagnostic MSVC output

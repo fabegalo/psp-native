@@ -13,7 +13,7 @@ bool magic(std::span<const std::uint8_t> b,std::string_view word) {return b.size
 AtracFormat atrac_format(std::span<const std::uint8_t> bytes) {
     if(bytes.size()<12||!magic(bytes,"RIFF")||!magic(bytes.subspan(8),"WAVE"))throw psprecomp::Error("ATRAC requires a RIFF WAVE header");
     const std::uint64_t length=std::uint64_t(le32(bytes,4))+8;
-    AtracFormat format;bool found=false;
+    AtracFormat format;bool found=false;std::optional<AtracFormat::Loop> raw_loop;
     for(std::uint64_t at=12;at+8<=bytes.size()&&at+8<=length;) {
         const auto tag=bytes.subspan(static_cast<std::size_t>(at),4);const auto size=le32(bytes,static_cast<unsigned>(at+4));
         const auto start=at+8,end=start+size;
@@ -21,7 +21,13 @@ AtracFormat atrac_format(std::span<const std::uint8_t> bytes) {
         if(magic(tag,"data")) {
             if(!found)throw psprecomp::Error("ATRAC data precedes its format");
             format.data_offset=static_cast<unsigned>(start);format.data_bytes=size;
-            if(size%format.block_bytes)throw psprecomp::Error("ATRAC data is not a whole number of frames");return format;
+            if(end>UINT32_MAX||size%format.block_bytes)throw psprecomp::Error("ATRAC data range/frame alignment is invalid");
+            const auto decoded=std::uint64_t(size/format.block_bytes)*(format.codec?2048:1024),skip=std::uint64_t(format.delay)+(format.codec?368:69);
+            if(decoded<=skip||decoded-skip>UINT32_MAX)throw psprecomp::Error("ATRAC sample range is invalid");
+            if(!format.samples)format.samples=static_cast<unsigned>(decoded-skip);
+            if(format.samples>decoded-skip)throw psprecomp::Error("ATRAC fact samples exceed encoded frames");
+            if(raw_loop){if(raw_loop->start<format.delay||raw_loop->end<raw_loop->start)throw psprecomp::Error("Invalid ATRAC loop range");format.loop=AtracFormat::Loop{raw_loop->start-format.delay,raw_loop->end-format.delay};if(format.loop->end>=format.samples)throw psprecomp::Error("ATRAC loop exceeds sample count");}
+            return format;
         }
         if(end>bytes.size())throw psprecomp::Error("Incomplete ATRAC stream header");
         const auto data=bytes.subspan(static_cast<std::size_t>(start),size);
@@ -39,7 +45,11 @@ AtracFormat atrac_format(std::span<const std::uint8_t> bytes) {
             } else throw psprecomp::Error("RIFF stream is not ATRAC3/ATRAC3+");
             format.extra.assign(data.begin()+18,data.begin()+18+extra);found=true;
         } else if(magic(tag,"fact")&&size>=4) {
-            format.samples=le32(data,0);if(size>=8)format.delay=le32(data,4);
+            format.samples=le32(data,0);if(size>=8)format.delay=le32(data,size>=12?8:4);
+        } else if(magic(tag,"smpl")) {
+            if(size<36)throw psprecomp::Error("Truncated ATRAC sample-loop header");
+            const auto count=le32(data,28);if(std::uint64_t(count)*24>size-36)throw psprecomp::Error("Truncated ATRAC loop entries");
+            if(count){if(le32(data,40)!=0||le32(data,52)!=0)throw psprecomp::Error("Unsupported non-forward/fractional ATRAC loop");raw_loop=AtracFormat::Loop{le32(data,44),le32(data,48)};}
         }
         at=end+(size&1);
     }
@@ -52,7 +62,7 @@ std::vector<MpegPacket> MpegDemux::push(std::span<const std::uint8_t> bytes) {
         const auto b=std::span(pending_).subspan(at);
         if(b[0]||b[1]||b[2]!=1)throw psprecomp::Error("Invalid MPEG program-stream packet prefix");
         const unsigned id=b[3];
-        if(id==0xb9){at+=4;continue;}
+        if(id==0xb9){ended_=true;at+=4;continue;}
         if(id==0xba) {
             if(b.size()<14)break;
             if((b[4]&0xc0)!=0x40)throw psprecomp::Error("Unsupported MPEG-1 pack header");
@@ -68,6 +78,7 @@ std::vector<MpegPacket> MpegDemux::push(std::span<const std::uint8_t> bytes) {
                 if(b[8]<5 || !(b[9]&1) || !(b[11]&1) || !(b[13]&1))throw psprecomp::Error("Invalid MPEG PES timestamp");
                 packet.pts=(std::uint64_t((b[9]>>1)&7)<<30)|(std::uint64_t(b[10])<<22)|(std::uint64_t(b[11]>>1)<<15)|(std::uint64_t(b[12])<<7)|(b[13]>>1);
             }
+            if((b[7]&0xc0)==0xc0){if(b[8]<10||!(b[14]&1)||!(b[16]&1)||!(b[18]&1))throw psprecomp::Error("Invalid MPEG decode timestamp");packet.dts=(std::uint64_t((b[14]>>1)&7)<<30)|(std::uint64_t(b[15])<<22)|(std::uint64_t(b[16]>>1)<<15)|(std::uint64_t(b[17])<<7)|(b[18]>>1);}
             packet.payload.assign(b.begin()+9+b[8],b.begin()+size);packets.push_back(std::move(packet));
         }
         at+=size;
@@ -76,7 +87,7 @@ std::vector<MpegPacket> MpegDemux::push(std::span<const std::uint8_t> bytes) {
 }
 std::vector<AvcUnit> AvcAssembler::push(const MpegPacket& packet,bool finish) {
     if(pending_.size()+packet.payload.size()>8*1024*1024)throw psprecomp::Error("AVC access-unit buffer budget exceeded");
-    if(packet.pts)timestamps_.emplace_back(pending_.size(),*packet.pts);
+    if(packet.pts)timestamps_.push_back({pending_.size(),*packet.pts,packet.dts});
     pending_.insert(pending_.end(),packet.payload.begin(),packet.payload.end());
     std::vector<std::size_t> starts;
     for(std::size_t i=0;i+3<pending_.size();++i) {
@@ -90,18 +101,36 @@ std::vector<AvcUnit> AvcAssembler::push(const MpegPacket& packet,bool finish) {
     if(finish&&!pending_.empty())starts.push_back(pending_.size());
     std::vector<AvcUnit> units;std::size_t consumed=0;
     for(std::size_t i=1;i<starts.size();++i) {
-        std::optional<std::uint64_t> time;
-        for(const auto& [offset,pts]:timestamps_) {if(offset>starts[i-1])break;time=pts;}
+        std::optional<std::uint64_t> time,dts;
+        for(const auto& stamp:timestamps_) {if(stamp.offset>starts[i-1])break;time=stamp.pts;dts=stamp.dts;}
         if(!time)throw psprecomp::Error("AVC access unit has no presentation timestamp");
-        units.push_back({std::vector<std::uint8_t>(pending_.begin()+consumed,pending_.begin()+starts[i]),*time});consumed=starts[i];
+        units.push_back({std::vector<std::uint8_t>(pending_.begin()+consumed,pending_.begin()+starts[i]),*time,dts});consumed=starts[i];
     }
     if(consumed) {
-        std::optional<std::uint64_t> previous;
-        std::vector<std::pair<std::size_t,std::uint64_t>> kept;
-        for(auto [offset,pts]:timestamps_) {if(offset<=consumed)previous=pts;else kept.emplace_back(offset-consumed,pts);}
-        if(previous)kept.insert(kept.begin(),{0,*previous});timestamps_=std::move(kept);
+        std::optional<Stamp> previous;std::vector<Stamp> kept;
+        for(auto stamp:timestamps_) {if(stamp.offset<=consumed){stamp.offset=0;previous=stamp;}else{stamp.offset-=consumed;kept.push_back(stamp);}}
+        if(previous)kept.insert(kept.begin(),*previous);timestamps_=std::move(kept);
         pending_.erase(pending_.begin(),pending_.begin()+consumed);
     }
+    return units;
+}
+std::vector<AvcUnit> PsmfAudioAssembler::push(const MpegPacket& packet) {
+    if(packet.stream!=0xbd||packet.payload.size()<4)throw psprecomp::Error("Invalid PSMF audio PES header");
+    if(pending_.size()+packet.payload.size()-4>65536)throw psprecomp::Error("PSMF audio assembly budget exceeded");
+    if(packet.pts)timestamps_.push_back({pending_.size(),*packet.pts,++stamp_id_});
+    pending_.insert(pending_.end(),packet.payload.begin()+4,packet.payload.end());
+    std::vector<AvcUnit> units;std::size_t consumed=0;
+    while(pending_.size()-consumed>=8){
+        const auto b=std::span(pending_).subspan(consumed);
+        if(b[0]!=15||b[1]!=208)throw psprecomp::Error("Invalid PSMF ATRAC sync header");
+        const unsigned bytes=((((b[2]&3)<<8)|b[3])+1)*8,total=bytes+8;
+        if(total>2112)throw psprecomp::Error("PSMF ATRAC access unit exceeds ES capacity");if(b.size()<total)break;
+        for(const auto& stamp:timestamps_)if(stamp.offset<=consumed&&stamp.id>used_stamp_){used_stamp_=stamp.id;base_pts_=stamp.pts;frames_=0;timed_=true;}
+        if(!timed_)throw psprecomp::Error("PSMF audio has no presentation timestamp");
+        const auto pts=base_pts_+frames_*2048*90000/44100;++frames_;
+        units.push_back({std::vector<std::uint8_t>(b.begin(),b.begin()+total),pts,{}});consumed+=total;
+    }
+    if(consumed){std::vector<Stamp> kept;std::optional<Stamp> previous;for(auto stamp:timestamps_){if(stamp.offset<=consumed){stamp.offset=0;previous=stamp;}else{stamp.offset-=consumed;kept.push_back(stamp);}}if(previous)kept.insert(kept.begin(),*previous);timestamps_=std::move(kept);pending_.erase(pending_.begin(),pending_.begin()+consumed);}
     return units;
 }
 }

@@ -17,7 +17,7 @@ unsigned pack(unsigned color,unsigned format) {
     return (r>>4)|((g>>4)<<4)|((b>>4)<<8)|((a>>4)<<12);
 }
 }
-void GeServices::fragment(int x,int y,float z,unsigned color) {
+void GeServices::fragment(int x,int y,float z,unsigned color,unsigned fog) {
     ++fragment_inputs;if(color&0xffffff)++colored_inputs;
     if(registers_[0x27]&1) {
         const auto mask=registers_[0xda]&0xffffff,a=color&mask,b=registers_[0xd9]&mask,fn=registers_[0xd8]&3;
@@ -53,6 +53,11 @@ void GeServices::fragment(int x,int y,float z,unsigned color) {
         if(!compare(registers_[0xde],depth,kernel_.memory.device_load16(depth_address))) {
             if(stencil_enabled){const auto next=updated_stencil((registers_[0xdd]>>8)&7);write((old&~(stencil_max<<stencil_shift))|(next<<stencil_shift));}return;
         }
+    }
+    if(fog<255){
+        unsigned mixed=color&0xff000000;
+        for(unsigned shift=0;shift<24;shift+=8)mixed|=((((color>>shift)&255)*fog+((registers_[0xcf]>>shift)&255)*(255-fog))/255)<<shift;
+        color=mixed;
     }
     unsigned output=color;
     if(registers_[0x21]&1) {

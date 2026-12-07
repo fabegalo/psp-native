@@ -13,7 +13,7 @@ ControllerServices::ControllerServices(Kernel& kernel,HostWindow& window):kernel
             if(samples_.empty())return {};
             const auto available=static_cast<unsigned>(std::min<std::size_t>(count,samples_.size()));
             while(samples_.size()>available)samples_.pop_front();
-            for(unsigned i=0;i<available;++i){const auto sample=samples_.front();samples_.pop_front();kernel_.memory.zero(address+i*16,16);kernel_.memory.store32(address+i*16,sample.timestamp);kernel_.memory.store32(address+i*16+4,sample.state.buttons);kernel_.memory.store8(address+i*16+8,sample.state.x);kernel_.memory.store8(address+i*16+9,sample.state.y);if(sample.state.buttons||sample.state.x!=128||sample.state.y!=128)++active_samples;}
+            for(unsigned i=0;i<available;++i){const auto sample=samples_.front();samples_.pop_front();kernel_.memory.zero(address+i*16,16);kernel_.memory.store32(address+i*16,sample.timestamp);kernel_.memory.store32(address+i*16+4,sample.state.buttons);kernel_.memory.store8(address+i*16+8,sample.state.x);kernel_.memory.store8(address+i*16+9,sample.state.y);if(sample.state.buttons||sample.state.x!=128||sample.state.y!=128)++active_samples;if(sample.state.buttons)++button_samples;}
             reads+=available;return available;
         });
     });

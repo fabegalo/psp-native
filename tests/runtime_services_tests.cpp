@@ -43,14 +43,52 @@ int main() {
         require(sas_call(0x787D04D5,{core,1,1})==0);require(sas_call(0xA3589D81,{core,output})==0);
         for(unsigned i=0;i<64;++i)require(memory.load32(output+4*i)==0);
         require(sas_call(0x787D04D5,{core,1,0})==0);require(sas_call(0xA3589D81,{core,output})==0);
-        for(unsigned i=0;i<64;++i){const auto expected=static_cast<std::uint16_t>(int(i)*256-8192);require(memory.load16(output+4*i)==expected&&memory.load16(output+4*i+2)==expected);}
+        for(unsigned i=0;i<64;++i){const auto expected=static_cast<std::uint16_t>(i<32?0:int(i-32)*256-8192);require(memory.load16(output+4*i)==expected&&memory.load16(output+4*i+2)==expected);}
+        require(sas_call(0xA3589D81,{core,output})==0);
+        for(unsigned i=0;i<64;++i)require(memory.load16(output+4*i)==static_cast<std::uint16_t>(i<32?int(i+32)*256-8192:0));
         memory.store8(source,12);memory.store8(source+1,1);for(unsigned i=2;i<16;++i)memory.store8(source+i,0x11);
         require(sas_call(0x99944089,{core,0,source,16,0})==0);require(sas_call(0x76F01ACA,{core,0})==0);
         require(sas_call(0xA3589D81,{core,output})==0);
-        for(unsigned i=0;i<64;++i)require(memory.load16(output+4*i)==(i<28?1:0));
+        for(unsigned i=0;i<64;++i)require(memory.load16(output+4*i)==(i>=33&&i<61?1:0));
         require(sas_call(0x68A46B95,{core})==1);
+        // Fractional phase survives grains, pause and pitch changes; loop interpolation wraps.
+        for(unsigned i=0;i<128;++i)memory.store16(source+2*i,static_cast<std::uint16_t>(int(i)*257-16000));
+        require(sas_call(0xE1CD9561,{core,0,source,128,0})==0);
+        require(sas_call(0xAD84D37F,{core,0,6145})==0);
+        require(sas_call(0x76F01ACA,{core,0})==0);
+        unsigned long long position=0;
+        for(unsigned grain=0;grain<5;++grain) {
+            const unsigned pitch=grain<2?6145:2049;
+            require(sas_call(0xAD84D37F,{core,0,pitch})==0);
+            if(grain==2) {
+                require(sas_call(0x787D04D5,{core,1,1})==0);require(sas_call(0xA3589D81,{core,output})==0);
+                for(unsigned i=0;i<64;++i)require(memory.load32(output+4*i)==0);
+                require(sas_call(0x787D04D5,{core,1,0})==0);
+            }
+            require(sas_call(0xA3589D81,{core,output})==0);
+            for(unsigned i=0;i<64;++i) {
+                int expected=0;
+                if(grain||i>=32) {
+                    const unsigned index=(position/4096)%128,frac=position%4096;
+                    const int a=int(index)*257-16000,b=int((index+1)%128)*257-16000;
+                    expected=a+static_cast<int>((std::int64_t(b-a)*frac+4095)>>12);position+=pitch;
+                }
+                require(static_cast<std::int16_t>(memory.load16(output+4*i))==expected);
+            }
+        }
+        require(sas_call(0x68A46B95,{core})==0);
+        // Maximum-rate VAG startup spans grains, and a repeating block remains live.
+        memory.store8(source,12);memory.store8(source+1,7);for(unsigned i=2;i<16;++i)memory.store8(source+i,0x11);
+        require(sas_call(0x99944089,{core,0,source,16,1})==0);
+        require(sas_call(0xAD84D37F,{core,0,16384})==0);require(sas_call(0x76F01ACA,{core,0})==0);
+        for(unsigned grain=0;grain<3;++grain) {
+            require(sas_call(0xA3589D81,{core,output})==0);
+            for(unsigned i=0;i<64;++i)require(memory.load16(output+4*i)==(grain*64+i<129?0:1));
+        }
         require(sas_call(0xAD84D37F,{core,0,0})==0x80420012);
         require(sas_call(0xAD84D37F,{core,32,4096})==0x80420010);
-        std::cout<<"HLE module lifecycle, MPEG buffers, SAS PCM/VAG, pause and validation passed\n";return 0;
+        require(sas_call(0xA0CF2FA4,{core,0})==0);require(sas_call(0xA3589D81,{core,output})==0);
+        require(sas_call(0x68A46B95,{core})==1);
+        std::cout<<"HLE module lifecycle, MPEG buffers, SAS PCM/VAG pitch/loops/pause and validation passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

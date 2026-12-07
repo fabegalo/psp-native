@@ -7,11 +7,12 @@
 #include <sstream>
 
 namespace pspnative {
-unsigned GeServices::relative(unsigned value) const {return ((registers_[0x10]&0x000f0000)<<8)+(value&0x00ffffff)+offset_;}
+unsigned GeServices::relative(unsigned value) const {return (((registers_[0x10]&0x000f0000)<<8)+(value&0x00ffffff)+offset_)&0x0fffffffu;}
 unsigned GeServices::framebuffer(unsigned pointer,unsigned width) const {const auto address=(pointer&0x00fffff0)|((width&0x00ff0000)<<8);return address<0x00200000?address|0x04000000:address;}
 void GeServices::unsupported(const std::string& message) const {
     std::ostringstream reason;reason<<message;
     for(unsigned op:{0x12,0x17,0x18,0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f,0x20,0x21,0x22,0x23,0x24,0x53,0x54,0x55,0x56,0x57,0x58,0x5c,0x5d,0x9b,0x9c,0x9d,0xa0,0xa8,0xb8,0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xd2,0xd4,0xd5,0xd8,0xdb,0xdc,0xdd,0xde,0xdf,0xe0,0xe1,0xe7,0xe8,0xe9})reason<<" r"<<std::hex<<op<<'='<<psprecomp::hex32(registers_[op]);
+    reason<<" recent GE commands:";for(auto i=recent_count_>16?recent_count_-16:0;i<recent_count_;++i){const auto [address,word]=recent_commands_[i%16];reason<<' '<<psprecomp::hex32(address)<<'='<<psprecomp::hex32(word);}
     throw psprecomp::Error(reason.str());
 }
 GeServices::GeServices(Kernel& kernel):kernel_(kernel) {
@@ -19,7 +20,7 @@ GeServices::GeServices(Kernel& kernel):kernel_(kernel) {
     bind(0xE47E40E4,"sceGeEdramGetAddr",[this]{kernel_.result(0x04000000);});
     bind(0x1F6752AD,"sceGeEdramGetSize",[this]{kernel_.result(0x00200000);});
     bind(0xAB49E76A,"sceGeListEnQueue",[this]{enqueue(false);});bind(0x1C0D95A6,"sceGeListEnQueueHead",[this]{enqueue(true);});
-    bind(0xE0D68148,"sceGeListUpdateStallAddr",[this]{auto it=lists_.find(kernel_.arg(0));if(it==lists_.end()){kernel_.result(0x80000100);return;}it->second.stall=kernel_.arg(1);if(it->second.status==3)it->second.status=2;kernel_.result(0);});
+    bind(0xE0D68148,"sceGeListUpdateStallAddr",[this]{auto it=lists_.find(kernel_.arg(0));if(it==lists_.end()){kernel_.result(0x80000100);return;}if(kernel_.arg(1)&3){kernel_.result(0x80000107);return;}it->second.stall=kernel_.arg(1)&0x0fffffffu;if(it->second.status==3)it->second.status=2;kernel_.result(0);});
     bind(0x03444EB4,"sceGeListSync",[this]{
         const auto id=kernel_.arg(0),mode=kernel_.arg(1);auto it=lists_.find(id);
         if(it==lists_.end()){kernel_.result(0x80000100);return;}if(mode>1){kernel_.result(0x80000107);return;}
@@ -50,24 +51,27 @@ void GeServices::enqueue(bool head) {
     if(callback!=UINT32_MAX&&!callbacks_.contains(callback)){kernel_.result(0x80000100);return;}
     if(args){if(kernel_.memory.load32(args)<16){kernel_.result(0x80000107);return;}if(kernel_.memory.load32(args+4))throw psprecomp::Error("GE per-list context contract requires implementation");}
     if(queue_.size()>=64){kernel_.result(0x80000022);return;}
-    const auto id=next_id_++;auto& list=lists_[id];list.pc=address;list.stall=stall;list.callback=callback;
+    const auto id=next_id_++;auto& list=lists_[id];list.pc=address&0x0fffffffu;list.stall=stall&0x0fffffffu;list.callback=callback;
     if(head&&!queue_.empty())queue_.insert(queue_.begin()+1,id);else if(head)queue_.push_front(id);else queue_.push_back(id);kernel_.result(id);
 }
 void GeServices::pump() {
     for(unsigned budget=0;budget<4096&&!queue_.empty()&&!kernel_.machine.stopped();++budget) {
         auto& list=lists_.at(queue_.front());if(list.paused)break;
+        if(!list.started){offset_=0;list.started=true;}
         if(list.stall&&list.pc==list.stall){list.status=3;break;}
-        list.status=2;const auto address=list.pc,word=kernel_.memory.device_load32(address),op=word>>24,value=word&0x00ffffff;list.pc+=4;++commands;
+        list.status=2;const auto address=list.pc;unsigned word{};
+        try{word=kernel_.memory.device_load32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(list.stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
+        recent_commands_[recent_count_++%16]={address,word};const auto op=word>>24,value=word&0x00ffffff;list.pc+=4;++commands;
         registers_[op]=value;
-        switch(op) {
+        try{switch(op) {
         case 0:break;
         case 1:vertex_address_=relative(value);break;
         case 2:index_address_=relative(value);break;
         case 4:primitive(value);break;
         case 5:case 6:case 7:case 9:throw psprecomp::Error("Unsupported GE geometry command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address));
         case 8:list.pc=relative(value)&~3u;break;
-        case 10:if(list.stack.size()>=32)throw psprecomp::Error("GE call stack overflow");list.stack.push_back(list.pc);list.pc=relative(value)&~3u;break;
-        case 11:if(list.stack.empty())throw psprecomp::Error("GE return stack underflow");list.pc=list.stack.back();list.stack.pop_back();break;
+        case 10:if(list.stack.size()<2){list.stack.emplace_back(list.pc,offset_);list.pc=relative(value)&~3u;}break;
+        case 11:if(list.stack.empty())throw psprecomp::Error("GE return stack underflow");list.pc=list.stack.back().first;offset_=list.stack.back().second;list.stack.pop_back();break;
         case 12:{
             list.status=0;if(list.finished&&callbacks_.contains(list.callback)){const auto& cb=callbacks_.at(list.callback);if(cb.finish)callbacks_pending_.push_back({cb.finish,list.finish,cb.finish_arg,cb.gp});}queue_.pop_front();break;
         }
@@ -84,7 +88,7 @@ void GeServices::pump() {
         case 0xc4:{const unsigned bytes=(value&63)*32;if(bytes>palette_.size())throw psprecomp::Error("GE CLUT load exceeds palette capacity");if(bytes){const auto source=(registers_[0xb0]&0x00fffff0)|((registers_[0xb1]&0x00ff0000)<<8);kernel_.memory.device_copy_out(source,std::span(palette_).first(bytes));}break;}
         case 0xea:transfer(value);break;
         default:if(op<0x10||op>0xee)throw psprecomp::Error("Unknown GE command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address));break;
-        }
+        }}catch(const psprecomp::Error& error){unsupported("GE command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address)+" vertex="+psprecomp::hex32(vertex_address_)+" index="+psprecomp::hex32(index_address_)+": "+error.what());}
     }
     if(!callbacks_pending_.empty()){const auto& callback=callbacks_pending_.front();if(kernel_.interrupt(callback.entry,callback.value,callback.argument,callback.gp))callbacks_pending_.pop_front();}
 }

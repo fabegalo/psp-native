@@ -18,7 +18,7 @@ int main(){try{
     command(0x15,0);command(0x16,1|(1<<10));command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0xd4,0);command(0xd5,1|(1<<10));command(0xd3,0x301);command(4,(6<<16)|2);command(0xd3,0);command(15,0);command(12,0);
     for(unsigned i=0;i<2;++i){memory.store32(vertices+i*12,color);memory.store16(vertices+i*12+4,i*2);memory.store16(vertices+i*12+6,i*2);memory.store16(vertices+i*12+8,0xffff);}
     require(memory.load32(0x04000000)==0);
-    const auto id=call(0xAB49E76A,{list,list,UINT32_MAX,0});ge.pump();require(call(0x03444EB4,{id,1})==3&&ge.commands==0);
+    const auto id=call(0xAB49E76A,{list,list|0x40000000,UINT32_MAX,0});ge.pump();require(call(0x03444EB4,{id,1})==3&&ge.commands==0);
     memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,24,true,false);
     require(call(0xE0D68148,{id,0})==0);ge.pump();require(call(0x03444EB4,{id,1})==0&&ge.clears==1);
     require(memory.device_load32(0x04000000)==color&&memory.device_load32(0x04000000+512*4+4)==color&&memory.device_load32(0x04000000+8)==0);
@@ -117,5 +117,21 @@ int main(){try{
         require((memory.device_load32(0x04000000)&0xffffff)==0xff&&memory.device_load32(0x04000004)==0&&memory.device_load32(0x04000000+512*4)==0);
     }
     clear_pixels();cursor=list;command(1,vertices&0xffffff);command(0x2a,9);fp(0x2b,2);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require(memory.device_load32(0x04000000)==0&&(memory.device_load32(0x04000004)&0xffffff)==0xff);
-    std::cout<<"GE physical visibility, clears, sampling/CLUT/swizzle/UV carry, indexed/skinned transforms/culling/lighting/projected textures, depth/stencil/blend and cached readback passed\n";return 0;
+    cursor=list;command(0x14,0);command(0x10,0);command(10,0x5000);command(8,0x80);
+    cursor=0x08905000;command(0x13,0);command(0x10,0x080000);command(10,0x905100);command(0x56,0xb);command(0x10,0x010000);command(11,0);
+    cursor=0x08905100;command(0x13,0x1000);command(0x10,0);command(10,0);command(0x55,0xa);command(11,0);
+    cursor=0x09900080;command(0x57,0xc);command(15,0);command(12,0);
+    memory.dcache_range(list,16,true,false);memory.dcache_range(0x08905000,24,true,false);memory.dcache_range(0x08905100,20,true,false);memory.dcache_range(0x09900080,12,true,false);
+    const auto nested=call(0xAB49E76A,{list|0x40000000,0,UINT32_MAX,0});ge.pump();require(call(0x03444EB4,{nested,1})==0&&call(0xDC93CFEF,{0x55})==0xa&&call(0xDC93CFEF,{0x56})==0xb&&call(0xDC93CFEF,{0x57})==0xc);
+    // Fog clamps at vertices, interpolates in screen space, and preserves alpha.
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*16,0x810000ff);memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));memory.store32(vertices+i*16+12,0);}
+    cursor=list;command(0x10,0x080000);command(1,vertices&0xffffff);command(0x12,0x19c);command(0x17,0);command(0x1e,0);command(0x1d,0);command(0x21,0);command(0x22,1);command(0xdb,0xff8102);command(0x23,0);command(0x24,0);command(0x1f,1);command(0xcf,0xff0000);fp(0xcd,0.5f);fp(0xce,1);command(0x3a,0);for(float v:affine)fp(0x3b,v);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
+    require((memory.device_load32(0x04000000)&0xffffff)==0x7f0080);
+    for(float end:{-1.0f,2.0f}){cursor=list;command(1,vertices&0xffffff);fp(0xcd,end);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==(end<0?0xff0000u:0xffu));}
+    for(unsigned i=0;i<4;++i)memory.store32(vertices+i*16+12,std::bit_cast<unsigned>(i&1?0.75f:-0.75f));
+    cursor=list;command(1,vertices&0xffffff);fp(0xcd,0.5f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xc0003f&&(memory.device_load32(0x04000004)&0xffffff)==0x4000bf);
+    // Through mode ignores fog even when enabled in persistent state.
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?2.0f:0.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(i&2?2.0f:0.0f));}
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x80019c);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff);
+    std::cout<<"GE physical visibility, call/return/stall aliases, clears, sampling/CLUT/swizzle/UV carry, indexed/skinned transforms/culling/lighting/projected textures/fog, depth/stencil/blend and cached readback passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

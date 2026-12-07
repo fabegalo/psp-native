@@ -14,17 +14,17 @@ SasServices::Voice* SasServices::voice() {
     const auto index=kernel_.arg(1);if(index>=state->voices){kernel_.result(0x80420010);return nullptr;}return &state->voice[index];
 }
 int SasServices::next_sample(Voice& v) {
-    if(!v.active)return 0;
+    if(v.source_ended)return 0;
     if(v.pcm) {
-        if(v.offset>=v.size){if(v.loop)v.offset=v.loop_offset;else{v.active=false;return 0;}}
+        if(v.offset>=v.size){if(v.loop)v.offset=v.loop_offset;else{v.source_ended=true;return 0;}}
         const auto value=static_cast<std::int16_t>(kernel_.memory.load16(v.source+v.offset));v.offset+=2;return value;
     }
     if(v.sample==28) {
         if(v.block_end) {
             if(v.repeat&&v.loop)v.offset=v.loop_offset;
-            else{v.active=false;return 0;}
+            else{v.source_ended=true;return 0;}
         }
-        if(v.offset>=v.size){v.active=false;return 0;}
+        if(v.offset>=v.size){v.source_ended=true;return 0;}
         const auto address=v.source+v.offset;
         const auto control=kernel_.memory.load8(address),flags=kernel_.memory.load8(address+1);
         const unsigned predictor=control>>4,shift=control&15;
@@ -39,6 +39,24 @@ int SasServices::next_sample(Voice& v) {
         v.block_end=(flags&1)!=0;v.repeat=(flags&2)!=0;v.offset+=16;v.sample=0;
     }
     return v.decoded[v.sample++];
+}
+int SasServices::resample(Voice& v) {
+    if(!v.primed) {
+        v.startup=v.pcm&&v.pitch>4096?32:(32*v.pitch)>>12;
+        if(!v.pcm)++v.startup;
+        v.current=next_sample(v);v.following=next_sample(v);
+        v.following_valid=!v.source_ended;v.primed=true;
+    }
+    if(v.startup){--v.startup;return 0;}
+    // PSP SAS uses two adjacent samples and a 12-bit phase, not PS1 Gaussian filtering.
+    const int value=v.current+((std::int64_t(v.following-v.current)*v.fraction+4095)>>12);
+    v.fraction+=v.pitch;
+    while(v.fraction>=4096) {
+        v.fraction-=4096;
+        if(!v.following_valid){v.active=false;break;}
+        v.current=v.following;v.following=next_sample(v);v.following_valid=!v.source_ended;
+    }
+    return value;
 }
 void SasServices::envelope(Voice& v) {
     if(v.simple)throw psprecomp::Error("SAS simple ADSR bitfield contract requires implementation");
@@ -66,10 +84,10 @@ void SasServices::mix(bool with_mix) {
         if(with_mix){left=(std::int64_t(static_cast<std::int16_t>(kernel_.memory.load16(output+4*sample)))*mix_left)>>12;right=(std::int64_t(static_cast<std::int16_t>(kernel_.memory.load16(output+4*sample+2)))*mix_right)>>12;}
         for(unsigned index=0;index<state->voices;++index) {
             auto& v=state->voice[index];if(!v.active||(state->paused&(1u<<index)))continue;
-            if(v.pitch!=4096)throw psprecomp::Error("SAS pitch resampling contract requires implementation");
             if(v.noise>=0)throw psprecomp::Error("SAS noise generator contract requires implementation");
-            const auto source=next_sample(v);if(!v.active){state->ended|=1u<<index;continue;}
+            const auto source=resample(v);
             envelope(v);const auto level=(std::int64_t(source)*v.envelope)>>30;
+            if(!v.active)state->ended|=1u<<index;
             if(state->dry){left+=(level*v.volume[0])>>12;right+=(level*v.volume[1])>>12;}
         }
         kernel_.memory.store16(output+4*sample,static_cast<std::uint16_t>(std::clamp<std::int64_t>(left,-32768,32767)));
@@ -106,6 +124,7 @@ SasServices::SasServices(Kernel& kernel,UtilityModules& modules):kernel_(kernel)
     bind(0x76F01ACA,"__sceSasSetKeyOn",[this]{
         auto* v=voice();if(!v)return;if(!v->source&&v->noise<0){kernel_.result(0x80420016);return;}
         v->offset=0;if(!v->pcm)v->loop_offset=0;v->sample=28;v->previous=0;v->older=0;v->active=true;v->envelope=0;v->phase=0;v->block_end=false;v->repeat=false;
+        v->source_ended=false;v->primed=false;v->following_valid=false;v->fraction=0;
         auto* state=core();state->ended&=~(1u<<kernel_.arg(1));kernel_.result(0);
     });
     bind(0xA0CF2FA4,"__sceSasSetKeyOff",[this]{auto* v=voice();if(!v)return;v->phase=3;kernel_.result(0);});
