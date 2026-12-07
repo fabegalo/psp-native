@@ -66,7 +66,7 @@ $receipt = [ordered]@{
     source_module_sha256=$sourceHash;load_base=$loadAddress
     recompiler_revision=$lock.dependencies[0].revision;host='windows-x64'
     configuration='Release';integration_inputs=@($inputs);tools=@($toolHashes);generated_outputs=@($outputs)
-    aot_optimization='disabled for diagnostic module validation'
+    aot_optimization='Release toolchain defaults; MSVC /O2'
     compiler_cache_sha256=(Get-FileHash -LiteralPath (Join-Path $build 'CMakeCache.txt')).Hash.ToLowerInvariant()
     artifact_sha256=(Get-FileHash -LiteralPath (Join-Path $work 'module.lib')).Hash.ToLowerInvariant()
     remaining='Native runtime integration continues; original-software video/audio/input, gameplay, firmware/XMB and timing are not qualified'

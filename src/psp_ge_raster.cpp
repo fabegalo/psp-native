@@ -23,7 +23,7 @@ unsigned GeServices::texture(float u,float v,bool linear) const {
             offset=(y/8)*(row_bytes/16)*128+(byte_x/16)*128+(y&7)*16+(byte_x&15);
         }
         const auto address=base+offset;
-        auto value=bits==32?kernel_.memory.device_load32(address):bits==16?kernel_.memory.device_load16(address):kernel_.memory.device_load8(address);
+        auto value=bits==32?read32(address):bits==16?read16(address):kernel_.memory.device_load8(address);
         if(format<4)return rgba_from_pixel(value,format);
         if(bits==4)value=(value>>((x&1)*4))&15;
         const auto mode=registers_[0xc5];const unsigned palette_format=mode&3;

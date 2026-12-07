@@ -24,14 +24,17 @@ iniciais de kernel, mídia, GE, display, áudio e controles; contratos incomplet
 explicitamente. A DLL ATRAC separada e o backend H.264 do Windows decodificam mídia
 original autorizada em verificações dos codecs. A tela legal, a introdução DC em 3D
 e a tela animada de título do LEGO Batman foram inspecionadas visualmente. New Game
-chega ao vídeo original e à introdução 3D do primeiro capítulo. O jogo produz PCM ATRAC não
+chega ao vídeo original, à introdução do capítulo e à primeira rua jogável de Gotham,
+com HUD e personagens originais. O jogo produz PCM ATRAC não
 silencioso consumido pelo dispositivo Windows, com áudio audível confirmado pelo
-mantenedor. Botões chegam ao código original, e o mantenedor confirmou os controles funcionando. Vídeo sustentado
-e jogabilidade interativa continuam requisitos de integração. Firmware/XMB e suporte
+mantenedor. Botões chegam ao código original, e o mantenedor confirmou os controles funcionando.
+O mantenedor confirmou a chegada ao gameplay e relatou execução muito lenta.
+Estabilidade, fidelidade e desempenho continuam requisitos de integração. Firmware/XMB e suporte
 aos cinco modelos não estão validados.
 A1–A4 foram aprovadas em 07/12/2026.
-A compilação dos módulos gerados usa saída diagnóstica MSVC sem otimização
-(`/Od /Ob0`); builds otimizados e desempenho ainda não estão validados.
+A preparação em Release usa agora a otimização normal do compilador (MSVC `/O2`),
+substituindo o corpus diagnóstico `/Od /Ob0`. Gameplay otimizado e desempenho estão
+em validação; isso não significa compatibilidade em velocidade plena.
 
 ## Experiência obrigatória
 

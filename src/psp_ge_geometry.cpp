@@ -34,7 +34,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
     auto affine=[&](unsigned start,const std::array<float,4>& input){std::array<float,4> result{0,0,0,1};for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col)result[row]+=matrices_[start+col*3+row]*input[col];return result;};
     std::vector<Transformed> vertices;vertices.reserve(count);
     for(unsigned i=0;i<count;++i) {
-        unsigned index=0;if(index_kind){index=index_kind==1?kernel_.memory.device_load8(index_address_):kernel_.memory.device_load16(index_address_);if(index_address_>UINT32_MAX-index_kind)unsupported("GE index address overflow");index_address_+=index_kind;}
+        unsigned index=0;if(index_kind){index=index_kind==1?kernel_.memory.device_load8(index_address_):read16(index_address_);if(index_address_>UINT32_MAX-index_kind)unsupported("GE index address overflow");index_address_+=index_kind;}
         unsigned stride{};const auto input=vertex(vertex_address_,stride,index);if(!index_kind)vertex_address_+=stride;
         Transformed v;v.position={input.x,input.y,input.z,1};v.u=input.u;v.v=input.v;
         for(unsigned channel=0;channel<4;++channel)v.color[channel]=float((input.color>>(8*channel))&255);

@@ -38,6 +38,11 @@ int main() {
         memory.cache_operation(0x19,address+512);require(memory.load32(address+512)==0x03020100);
         memory.store32(address+512,0xdeadbeef);memory.memory_barrier();require(memory.device_load32(address+512)==0x03020100);
         rejected=false;try{memory.device_copy_in(address+248,quad);}catch(const std::exception&){rejected=true;}require(rejected&&memory.device_load32(address+248)==0);
+        // GE/display word and row copies preserve EDRAM mirroring and cache isolation.
+        const std::array<std::uint8_t,4> edge{0x12,0x34,0x56,0x78};
+        memory.device_copy_in(0x041ffffe,edge);std::array<std::uint8_t,4> mirrored{};
+        memory.device_copy_out(0x445ffffe,mirrored);require(mirrored==edge);
+        require(memory.device_load16(0x04000000)==0x7856&&memory.device_load16(0x041ffffe)==0x3412);
         std::cout<<"Cached/uncached aliases, physical DMA visibility, writeback/invalidate, AOT/bulk paths and executable guards passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

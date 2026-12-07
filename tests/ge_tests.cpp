@@ -1,6 +1,7 @@
 #include "fixture_elf.hpp"
 #include "psp_ge.hpp"
 #include "psp_pixels.hpp"
+#include "psprecomp/common.hpp"
 #include <iostream>
 #include <bit>
 #include <source_location>
@@ -133,5 +134,10 @@ int main(){try{
     // Through mode ignores fog even when enabled in persistent state.
     for(unsigned i=0;i<4;++i){memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?2.0f:0.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(i&2?2.0f:0.0f));}
     cursor=list;command(1,vertices&0xffffff);command(0x12,0x80019c);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff);
+    constexpr unsigned protected_target=0x08908000;
+    memory.device_store32(protected_target,0x12345678);memory.protect_executable(protected_target,64);
+    for(unsigned i=0;i<2;++i){memory.store32(vertices+i*12,0xffffffff);memory.store16(vertices+i*12+4,i*2);memory.store16(vertices+i*12+6,i*2);memory.store16(vertices+i*12+8,0);}
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011c);command(0x9c,protected_target&0xffffff);command(0x9d,0x080200);command(0xd3,0x101);command(4,(6<<16)|2);command(15,0);command(12,0);
+    bool write_rejected=false;try{submit();}catch(const psprecomp::Error& error){write_rejected=std::string(error.what()).find("Unprepared executable write")!=std::string::npos;}require(write_rejected&&memory.device_load32(protected_target)==0x12345678);
     std::cout<<"GE physical visibility, call/return/stall aliases, clears, sampling/CLUT/swizzle/UV carry, indexed/skinned transforms/culling/lighting/projected textures/fog, depth/stencil/blend and cached readback passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

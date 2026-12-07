@@ -94,8 +94,9 @@ now measured; the original legal screen and later 3D DC intro were visually insp
 Guest-driven ATRAC produces nonzero PCM consumed by Windows playback.
 The maintainer confirmed audible output and working controls; original button reads
 then advanced through the original menu, movie playback and chapter introduction.
-Playable-level interaction is still required.
-Sustained correctness and auditory quality remain unqualified. Original gameplay,
+The first playable Gotham street rendered with HUD and characters; the maintainer
+confirmed gameplay, with very slow execution in the initial diagnostic build.
+Sustained correctness, performance, auditory quality and complete gameplay,
 firmware boot and physical timing remain unqualified.
 
 The real LEGO Batman module exposed an infinite auto-emitter loop: a direct JAL

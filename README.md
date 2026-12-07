@@ -23,15 +23,17 @@ and graphics initialization. A single machine now owns initial kernel, media,
 GE, display, audio and controller services; unimplemented contracts stop explicitly.
 The separate ATRAC DLL and Windows H.264 backend decode authorized original media
 in codec checks. The original legal screen, 3D DC intro and animated LEGO Batman
-title screen have been visually inspected. New Game reaches the original movie and
-first chapter's 3D introduction. Guest-driven ATRAC playback produces nonzero PCM consumed
+title screen have been visually inspected. New Game reaches the original movie,
+chapter introduction and first playable Gotham street with its original HUD and
+characters. Guest-driven ATRAC playback produces nonzero PCM consumed
 by the Windows audio queue, and the maintainer confirmed audible output. Active
 controller samples reach original code, and the maintainer confirmed working controls.
-Sustained correctness and interactive gameplay remain
-integration requirements. Firmware/XMB execution
+The maintainer confirmed reaching gameplay and reported very slow execution.
+Sustained correctness and performance remain integration requirements. Firmware/XMB execution
 and all-model support remain unqualified. A1–A4 were approved on 2026-12-07.
-Generated module compilation currently uses unoptimized diagnostic MSVC output
-(`/Od /Ob0`); optimized module builds and performance are not qualified.
+Release preparation now uses the toolchain's normal optimization (MSVC `/O2`),
+replacing the earlier `/Od /Ob0` diagnostic corpus. Optimized gameplay and performance
+are being validated; this is not a full-speed compatibility claim.
 
 ## Required experience
 

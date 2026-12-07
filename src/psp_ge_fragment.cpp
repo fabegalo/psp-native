@@ -28,13 +28,13 @@ void GeServices::fragment(int x,int y,float z,unsigned color,unsigned fog) {
     const unsigned format=registers_[0xd2]&3,width=registers_[0x9d]&0x7ff;
     if(!width||!std::isfinite(z))throw psprecomp::Error("Invalid GE fragment framebuffer/depth");
     const auto address=framebuffer(registers_[0x9c],registers_[0x9d])+(y*width+x)*(format==3?4:2);
-    const auto old=format==3?kernel_.memory.device_load32(address):kernel_.memory.device_load16(address);
+    const auto old=format==3?read32(address):read16(address);
     const unsigned stencil_bits=format==3?8:format==2?4:format==1?1:0;
     const unsigned stencil_shift=format==3?24:format==2?12:format==1?15:16;
     const unsigned stencil_max=(1u<<stencil_bits)-1,stencil=(old>>stencil_shift)&stencil_max;
     const auto stencil_test=registers_[0xdc];
     const auto stencil_ref=((stencil_test>>8)&255)>>(8-stencil_bits),stencil_mask=((stencil_test>>16)&255)>>(8-stencil_bits);
-    auto write=[&](unsigned value){if(format==3)kernel_.memory.device_store32(address,value);else kernel_.memory.device_store16(address,value);};
+    auto write=[&](unsigned value){if(format==3)write32(address,value);else write16(address,value);};
     auto updated_stencil=[&](unsigned operation){
         unsigned next=stencil;
         switch(operation&7){case 0:break;case 1:next=0;break;case 2:next=stencil_ref;break;case 3:next=stencil^stencil_max;break;case 4:next=std::min(stencil+1,stencil_max);break;case 5:next=stencil?stencil-1:0;break;default:unsupported("Unsupported GE stencil operation");}
@@ -50,7 +50,7 @@ void GeServices::fragment(int x,int y,float z,unsigned color,unsigned fog) {
     if(depth_enabled) {
         const auto depth_width=registers_[0x9f]&0x7ff;if(!depth_width)throw psprecomp::Error("GE depth test has no depth stride");
         depth_address=framebuffer(registers_[0x9e],registers_[0x9f])+(y*depth_width+x)*2;
-        if(!compare(registers_[0xde],depth,kernel_.memory.device_load16(depth_address))) {
+        if(!compare(registers_[0xde],depth,read16(depth_address))) {
             if(stencil_enabled){const auto next=updated_stencil((registers_[0xdd]>>8)&7);write((old&~(stencil_max<<stencil_shift))|(next<<stencil_shift));}return;
         }
     }
@@ -92,7 +92,7 @@ void GeServices::fragment(int x,int y,float z,unsigned color,unsigned fog) {
     packed=(packed&~mask)|(old&mask);
     if(stencil_enabled)packed=(packed&~stencil_field)|(updated_stencil((registers_[0xdd]>>16)&7)<<stencil_shift);
     write(packed);
-    if(depth_enabled&&!(registers_[0xe7]&1))kernel_.memory.device_store16(depth_address,depth);
+    if(depth_enabled&&!(registers_[0xe7]&1))write16(depth_address,depth);
     ++pixels;if(rgba_from_pixel(packed,format)&0xffffff)++colored_pixels;
 }
 }

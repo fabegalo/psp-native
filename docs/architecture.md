@@ -3,8 +3,9 @@
 Status: requirements and A1–A4 approved by the maintainer on 2026-12-07. The pinned
 MIT AOT core and initial shared PSP services execute original module startup.
 Original legal/3D intro output and guest-driven nonzero ATRAC PCM are observed.
-The maintainer confirmed audible output; controller reads include active input.
-Sustained correctness, auditory quality, input-driven progression, gameplay and
+The maintainer confirmed audible output, working controls and reaching the first
+playable level; original HUD/characters were inspected. Execution is very slow.
+Sustained correctness, auditory quality, performance, complete gameplay and
 firmware boot remain unqualified; initial service coverage is specified below.
 
 ## Seven shared boundaries
@@ -96,6 +97,43 @@ evaluation/integration, not a compatibility claim. No GPL licensing change is ap
 | A1 | Evaluate Jessica PSPRecomp's MIT root core at the audited pin for Allegrex/VFPU, ELF/PRX and C++ AOT; provide generic module/service/device integration within the same runtime. Exclude every game profile and native game-function replacement. | sp00nznet has more generic HLE/GE code but requires C11 integration and removal of continue-on-error, title startup assumptions, incomplete output and GPU omissions. A fully independent lifter avoids adaptation but repeats substantial decoding/relocation work. Neither is turnkey. | One canonical machine; no second CPU/runtime to supplement a per-title host. Audit root/transitive file provenance before copying or linking. Cache/invalidation and timing gaps must be fixed in shared components. |
 | A2 | Hybrid authentic firmware: AOT original VSH and required original modules/resources; allow explicit faithful HLE for kernel/threads/NID linking, I/O, display/GE submission, controller and PCM services. Start original codec/ME modules through AOT where their contracts are implemented; otherwise report unsupported. | Original firmware services throughout require more privileged boot/hardware work before output. Broader HLE may bring games up faster but needs separately approved codec/ME/system contracts and must not hide missing devices. No permissive generic ATRAC/video solution is certified by this audit. | Shared service/memory/time ownership. ME mailbox, shared memory, DMA, IRQs, codec buffers and timing remain real contracts. Physical ME execution and codec HLE get distinct evidence labels. Original reset/IPL boot remains required and separate from direct VSH integration. |
 | A3 | One native machine process per session; offline preparation in a separate tool. Begin with a GE fidelity implementation and Windows host window/PCM/input adapters; add Native/Enhanced only over the same state after comparison. Select an owned software rasterizer first for deterministic GE validation, then a GPU acceleration implementation after its own concrete review. | A D3D12-first renderer better follows Windows performance goals but adds shader/coherence complexity before a reference output exists. Vulkan-first aids later hosts but adds deployment/driver work. Multiple machine processes complicate shared state and HOME lifecycle. | A software renderer is a functional graphics implementation, not real-GPU validation. The first audible/input/video milestone can use it, but GE fidelity needs features/tests and cannot inherit sp00nznet's dropped effects. No host graphics dependency is approved implicitly. |
+
+### Proposed A5: accelerated GE on Windows (pending approval)
+
+The maintainer reached original gameplay and reported very slow execution. Release
+AOT optimization alone did not resolve it. Timed native runs put most host time in
+the software GE, even after checked word copies and scanline display reads reduced
+memory/presentation overhead. A hardware-only D3D11 device query on the inspected
+NVIDIA GeForce RTX 4070 returned feature level 11_0. This establishes API capability,
+not accelerated rendering correctness or speed.
+
+Recommended: an owned Direct3D 11 compute backend (`cs_5_0`) alongside the software
+reference backend. This follows Microsoft's [compute API](https://learn.microsoft.com/en-us/windows/win32/direct3d11/direct3d-11-advanced-stages-compute-shader)
+and [raw-buffer atomic operations](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/sm5-object-rwbyteaddressbuffer-interlockedcompareexchange),
+using the installed Windows SDK/system libraries and independently written HLSL.
+No additional emulator, GPL renderer, game profile or replacement game logic.
+
+- The existing GE owns registers, lists, matrices, clipping, vertices, cache-visible
+  memory and callbacks. Backends consume that state; they do not create another PSP.
+- Compute tiles process primitives in order per pixel. PSP texture addressing,
+  palettes, color/depth/stencil/blend/fog/masks remain explicit shader operations.
+  Packed 16-bit writes need atomic updates to shared 32-bit words.
+- Begin synchronously: upload checked physical inputs, dispatch ordered work and
+  read modified ranges back through guarded device writes before the GE pump returns.
+  CPU, DMA, display, cache fills and callbacks therefore see canonical memory.
+  Asynchronous residency is a separate later qualification, not an initial shortcut.
+- Texture/framebuffer feedback and unsupported accelerated states use the existing
+  software GE after synchronization, with backend choice/reason reported explicitly.
+  An operation unsupported by both still stops. All guest CPU code stays static AOT.
+- Compare complete color/depth/stencil readbacks against software fixtures and
+  authorized original scenes, then test original movie, menu and playable-level
+  progression/audio/input. Neither compute capability nor dispatch success proves
+  image equivalence or full-speed gameplay.
+
+D3D12 offers finer queue/resource control but adds explicit barrier/descriptor work.
+Vulkan helps future hosts but adds a new SDK/shader deployment dependency. Continuing
+software optimization keeps deployment simpler, with the measured rasterization cost
+still outstanding. A5 is a concrete proposal, not an approved or implemented backend.
 
 ## Current implementation and remaining boundary
 
@@ -210,6 +248,17 @@ currently derive from one monotonic host clock, with a common vblank ratio. Cali
 hardware-cycle timing and performance remain unqualified. Firmware PSAR/module
 preparation, original VSH/reset boot, physical Media Engine execution, persistent
 Memory Stick/saves and other hardware profiles remain additional integration work.
+
+Release AOT preparation uses the compiler's normal optimization, with executable
+write guards and cache checks still enabled. GE word accesses use the existing
+checked physical-copy API, avoiding repeated byte resolution; display copies one
+physical scanline at a time and retains its conversion buffer. An identical host
+image needs no repaint; guest GE commands and vblank still execute normally.
+Session diagnostics distinguish framebuffer API calls, changed displayed images,
+host presentations and time spent in GE/display pumping. Software may render into
+an unchanged framebuffer address, so framebuffer API calls alone are not FPS.
+Changed images also omit intentionally identical frames and may include intermediate
+scanout; neither counter qualifies guest frame rate or PSP cycle timing.
 
 UMD file I/O reads the inspected original ISO without mounting or modifying it.
 Async open/read/seek/close use queued operations, explicit 64-bit completion results,

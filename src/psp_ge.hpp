@@ -32,6 +32,21 @@ private:
     std::array<float,3> carried_normal_{};
     float zero_normal_sign_{1};
     unsigned relative(unsigned value) const;
+    // Word copies retain physical visibility/guards without resolving every byte separately.
+    unsigned read16(unsigned address) const {
+        std::array<std::uint8_t,2> bytes;kernel_.memory.device_copy_out(address,bytes);
+        return unsigned(bytes[0])|(unsigned(bytes[1])<<8);
+    }
+    unsigned read32(unsigned address) const {
+        std::array<std::uint8_t,4> bytes;kernel_.memory.device_copy_out(address,bytes);
+        return unsigned(bytes[0])|(unsigned(bytes[1])<<8)|(unsigned(bytes[2])<<16)|(unsigned(bytes[3])<<24);
+    }
+    void write16(unsigned address,unsigned value) {
+        const std::array<std::uint8_t,2> bytes{std::uint8_t(value),std::uint8_t(value>>8)};kernel_.memory.device_copy_in(address,bytes);
+    }
+    void write32(unsigned address,unsigned value) {
+        const std::array<std::uint8_t,4> bytes{std::uint8_t(value),std::uint8_t(value>>8),std::uint8_t(value>>16),std::uint8_t(value>>24)};kernel_.memory.device_copy_in(address,bytes);
+    }
     unsigned framebuffer(unsigned pointer,unsigned width) const;
     void enqueue(bool head);
     void primitive(unsigned value);
