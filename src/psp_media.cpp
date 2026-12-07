@@ -1,0 +1,124 @@
+#include "psp_media.hpp"
+#include "atrac_decoder.h"
+#include "psprecomp/common.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+namespace pspnative {
+struct MediaServices::Atrac {
+    unsigned codec{},buffer{},capacity{},read{},write{},buffered{},loaded{},position{},skip{},offer{};
+    int loops{};
+    AtracFormat format;
+    void* decoder{};
+    std::array<float,2048> left{},right{};
+    int decoded{};
+    ~Atrac() {psp_atrac_destroy(decoder);}
+};
+MediaServices::~MediaServices()=default;
+MediaServices::MediaServices(Kernel& kernel,UtilityModules& modules):kernel_(kernel),modules_(modules) {
+    modules.provide(0x300,"AVCODEC",[this]{video_=std::make_unique<H264Decoder>(480,272);},[this]{video_.reset();});
+    modules.provide(0x302,"ATRAC3PLUS",[this]{require_module(0x300);},[this]{atrac_.clear();});
+    register_atrac();
+}
+void MediaServices::require_module(unsigned id) {
+    if(!modules_.loaded(id))throw psprecomp::Error("Required HLE media module is not resident: "+psprecomp::hex32(id));
+}
+MediaServices::Atrac* MediaServices::find_atrac(unsigned id) {
+    require_module(0x302);auto it=atrac_.find(id);
+    if(it==atrac_.end()){kernel_.result(0x80630005);return nullptr;}return it->second.get();
+}
+bool MediaServices::audio_frame(Atrac& stream) {
+    if(stream.buffered<stream.format.block_bytes){kernel_.result(0x80630023);return false;}
+    std::vector<std::uint8_t> bytes(stream.format.block_bytes);
+    const auto first=std::min(stream.format.block_bytes,stream.capacity-stream.read);
+    kernel_.memory.dcache_range(stream.buffer+stream.read,first,true,false);
+    kernel_.memory.device_copy_out(stream.buffer+stream.read,std::span(bytes).first(first));
+    if(first<bytes.size()){kernel_.memory.dcache_range(stream.buffer,bytes.size()-first,true,false);kernel_.memory.device_copy_out(stream.buffer,std::span(bytes).subspan(first));}
+    const auto status=psp_atrac_decode(stream.decoder,bytes.data(),bytes.size(),stream.left.data(),stream.right.data(),2048,&stream.decoded);
+    if(status<0){kernel_.result(status==-0x183?0x80630008:0x80630002);return false;}
+    stream.read=(stream.read+stream.format.block_bytes)%stream.capacity;stream.buffered-=stream.format.block_bytes;return true;
+}
+void MediaServices::register_atrac() {
+    auto bind=[&](unsigned nid,const char* name,std::function<void()> function){kernel_.bind("sceAtrac3plus",nid,name,std::move(function));};
+    bind(0x780F88D1,"sceAtracGetAtracID",[this]{
+        require_module(0x302);const auto type=kernel_.arg(0);
+        if(type!=0x1000&&type!=0x1001){kernel_.result(0x80630004);return;}
+        const unsigned first=type==0x1000?0:2,last=type==0x1000?2:6;
+        for(unsigned id=first;id<last;++id)if(!atrac_.contains(id)){auto stream=std::make_unique<Atrac>();stream->codec=type==0x1000?1:0;atrac_[id]=std::move(stream);kernel_.result(id);return;}
+        kernel_.result(0x80630003);
+    });
+    bind(0x0E2A73AB,"sceAtracSetData",[this]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        const auto address=kernel_.arg(1),size=kernel_.arg(2);
+        if((address&3)||!size||!kernel_.memory.contains(address,size)){kernel_.result(0x80630001);return;}
+        std::vector<std::uint8_t> header(std::min(size,65536u));kernel_.memory.copy_out(address,header);
+        AtracFormat format;
+        try{format=atrac_format(header);}catch(const std::exception&){kernel_.result(0x80630006);return;}
+        if(format.codec!=stream->codec){kernel_.result(0x80630007);return;}
+        if(size<format.data_offset+format.block_bytes*2 && size<std::uint64_t(format.data_offset)+format.data_bytes){kernel_.result(0x80630011);return;}
+        void* decoder=psp_atrac_create(format.codec,format.channels,format.block_bytes,format.extra.data(),format.extra.size());
+        if(!decoder){kernel_.result(0x80630008);return;}
+        psp_atrac_destroy(stream->decoder);stream->decoder=decoder;stream->format=std::move(format);
+        stream->buffer=address;stream->capacity=size;stream->read=stream->format.data_offset;
+        stream->loaded=static_cast<unsigned>(std::min<std::uint64_t>(size,std::uint64_t(stream->format.data_offset)+stream->format.data_bytes));
+        stream->write=stream->loaded%size;stream->buffered=stream->loaded-stream->read;stream->position=0;stream->loops=0;
+        stream->skip=stream->format.delay+(stream->codec?368:69);
+        const unsigned frame_samples=stream->codec?2048:1024;
+        while(stream->skip>=frame_samples){if(!audio_frame(*stream))return;stream->skip-=frame_samples;}
+        kernel_.result(0);
+    });
+    bind(0x5D268707,"sceAtracGetStreamDataInfo",[this]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        if(!stream->decoder){kernel_.result(0x80630010);return;}
+        const unsigned remaining=stream->format.data_offset+stream->format.data_bytes-stream->loaded;
+        const auto free=stream->capacity-stream->buffered;
+        stream->offer=std::min({free,stream->capacity-stream->write,remaining});
+        kernel_.memory.store32(kernel_.arg(1),stream->buffer+stream->write);kernel_.memory.store32(kernel_.arg(2),stream->offer);kernel_.memory.store32(kernel_.arg(3),stream->loaded);kernel_.result(0);
+    });
+    bind(0x7DB31251,"sceAtracAddStreamData",[this]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        if(!stream->decoder){kernel_.result(0x80630010);return;}
+        const auto size=kernel_.arg(1);
+        if(size>stream->offer){kernel_.result(0x80630018);return;}
+        stream->write=(stream->write+size)%stream->capacity;stream->buffered+=size;stream->loaded+=size;stream->offer=0;kernel_.result(0);
+    });
+    bind(0x6A8C3CD5,"sceAtracDecodeData",[this]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        if(!stream->decoder){kernel_.result(0x80630010);return;}
+        if(stream->format.samples&&stream->position>=stream->format.samples){kernel_.result(0x80630024);return;}
+        if(stream->buffered<stream->format.block_bytes){kernel_.result(0x80630023);return;}
+        const auto output=kernel_.arg(1);
+        if(!kernel_.memory.contains(output,8192)){kernel_.result(0x80630001);return;}
+        if(!audio_frame(*stream))return;
+        auto count=static_cast<unsigned>(stream->decoded)-stream->skip;
+        if(stream->format.samples)count=std::min(count,stream->format.samples-stream->position);
+        kernel_.memory.dcache_range(output,count*4,true,true);
+        for(unsigned i=0;i<count;++i) {
+            const auto source=i+stream->skip;
+            const int left=static_cast<int>(std::lrint(std::clamp(stream->left[source],-1.0f,1.0f)*32768));
+            const int right=stream->format.channels==1?left:static_cast<int>(std::lrint(std::clamp(stream->right[source],-1.0f,1.0f)*32768));
+            kernel_.memory.device_store16(output+4*i,static_cast<std::uint16_t>(std::clamp(left,-32768,32767)));
+            kernel_.memory.device_store16(output+4*i+2,static_cast<std::uint16_t>(std::clamp(right,-32768,32767)));
+        }
+        stream->skip=0;stream->position+=count;
+        const bool end=stream->format.samples?stream->position>=stream->format.samples:stream->buffered<stream->format.block_bytes&&stream->loaded==stream->format.data_offset+stream->format.data_bytes;
+        kernel_.memory.store32(kernel_.arg(2),count);kernel_.memory.store32(kernel_.arg(3),end?1:0);
+        const bool loaded=stream->loaded==stream->format.data_offset+stream->format.data_bytes;
+        kernel_.memory.store32(kernel_.arg(4),loaded?UINT32_MAX:stream->buffered/stream->format.block_bytes);kernel_.result(0);
+    });
+    bind(0x9AE849A7,"sceAtracGetRemainFrame",[this]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        if(!stream->decoder){kernel_.result(0x80630010);return;}
+        kernel_.memory.store32(kernel_.arg(1),stream->loaded==stream->format.data_offset+stream->format.data_bytes?UINT32_MAX:stream->buffered/stream->format.block_bytes);kernel_.result(0);
+    });
+    bind(0x868120B5,"sceAtracSetLoopNum",[this]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        if(!stream->decoder){kernel_.result(0x80630010);return;}
+        const auto loops=static_cast<int>(kernel_.arg(1));
+        if(loops){kernel_.machine.stop("ATRAC loop-buffer contract requires implementation");return;}
+        stream->loops=loops;kernel_.result(0);
+    });
+    bind(0x61EB33F5,"sceAtracReleaseAtracID",[this]{require_module(0x302);kernel_.result(atrac_.erase(kernel_.arg(0))?0:0x80630005);});
+}
+}

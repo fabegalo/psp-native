@@ -1,0 +1,100 @@
+--- a/include/psprecomp/decoder.hpp
++++ b/include/psprecomp/decoder.hpp
+@@ -18,7 +18,7 @@
+     AddS, SubS, MulS, DivS, SqrtS, AbsS, MovS, NegS,
+     RoundWS, TruncWS, CeilWS, FloorWS, CvtWS, CvtSW, FpuCompare,
+     Bc1f, Bc1t, Bc1fl, Bc1tl, Bvf, Bvt, Bvfl, Bvtl,
+-    Mfv, Mtv, Vpfx, Viim, Vfim, Vh2f, Vf2h, Vf2i, Vi2f, Vx2i, VmidT, Vmmov, VfpuMatrixInit, Vidt, Vcst, Vocp, VfpuHorizontal, Vrot, Vtfm, VfpuVectorInit, VfpuVec3, Vscl, Vdot, Vhdp, Vcmp, Vminmax, VfpuCompare3, Vcmov, VfpuUnary, Vmmul, Vmscl, VcrossQuat, Lvs, Svs, Lvq, Svq,
++    Mfv, Mtv, Vpfx, Viim, Vfim, Vh2f, Vf2h, Vf2i, Vi2f, Vx2i, Vi2x, VmidT, Vmmov, VfpuMatrixInit, Vidt, Vcst, Vocp, VfpuHorizontal, Vrot, Vtfm, VfpuVectorInit, VfpuVec3, Vscl, Vdot, Vhdp, Vcmp, Vminmax, VfpuCompare3, Vcmov, VfpuUnary, Vmmul, Vmscl, VcrossQuat, Lvs, Svs, Lvq, Svq,
+     Syscall,
+     Vflush,
+     Vfpu,
+--- a/src/decoder.cpp
++++ b/src/decoder.cpp
+@@ -310,6 +310,10 @@
+             d.kind = OpcodeKind::Vx2i;
+             static constexpr const char *names[4]{"vuc2i", "vc2i", "vus2i", "vs2i"};
+             d.mnemonic = names[operation - 24u];
++        } else if (group == 1u && operation >= 28u && operation <= 31u) {
++            d.kind = OpcodeKind::Vi2x;
++            static constexpr const char *names[4]{"vi2uc", "vi2c", "vi2us", "vi2s"};
++            d.mnemonic = names[operation - 28u];
+         } else if (group >= 16u && group <= 19u) {
+             d.kind = OpcodeKind::Vf2i;
+             static constexpr const char *names[4]{"vf2in", "vf2iz", "vf2iu", "vf2id"};
+--- a/include/psprecomp/allegrex_context.hpp
++++ b/include/psprecomp/allegrex_context.hpp
+@@ -1413,6 +1413,31 @@
+         vfpu_ctrl[2] = 0u;
+     }
+ 
++    [[nodiscard]] bool execute_vfpu_vi2x(std::uint32_t destination, std::uint32_t source,
++                                       std::uint32_t length, std::uint32_t operation) noexcept {
++        const bool bytes = operation < 2u;
++        if (operation > 3u || (bytes ? length != 4u : length != 2u && length != 4u)) return false;
++        std::uint32_t inputs[4]{}, packed[2]{};
++        for (std::uint32_t i = 0; i < length; ++i) {
++            const auto selected = (vfpu_ctrl[0] >> (i * 2u)) & 3u;
++            if (selected >= length) return false;
++            inputs[i] = std::bit_cast<std::uint32_t>(vfpu[vfpu_vector_lane_index(source, length, selected)]);
++        }
++        const auto per_word = bytes ? 4u : 2u;
++        for (std::uint32_t i = 0; i < length; ++i) {
++            const auto bits = inputs[i];
++            const auto narrowed = (operation & 1u) ? bits >> (bytes ? 24u : 16u)
++                : (bits & 0x80000000u) ? 0u : bits >> (bytes ? 23u : 15u);
++            packed[i / per_word] |= narrowed << ((i % per_word) * (bytes ? 8u : 16u));
++        }
++        const auto out_length = length / per_word;
++        for (std::uint32_t i = 0; i < out_length; ++i)
++            if (!(vfpu_ctrl[2] & (1u << (8u + i))))
++                vfpu[vfpu_vector_lane_index(destination, out_length, i)] = std::bit_cast<float>(packed[i]);
++        eat_vfpu_prefixes();
++        return true;
++    }
++
+     [[nodiscard]] bool execute_signed_add_immediate(std::uint32_t destination, std::uint32_t source,
+                                                     std::int16_t immediate) noexcept {
+         const std::int64_t value = static_cast<std::int32_t>(gpr[source & 31u]);
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -439,6 +439,14 @@
+             << "        vfpu_d[vfpu_i] = static_cast<float>(vfpu_integer) * vfpu_scale;\n"
+             << "      }\n"
+             << "      ctx.write_vfpu_vector_with_destination_prefix(vfpu_d, " << destination << "u, " << length << "u); }\n";
++        break;
++    }
++    case psprecomp::OpcodeKind::Vi2x: {
++        const auto length = 1u + ((d.word >> 7u) & 1u) + (((d.word >> 15u) & 1u) << 1u);
++        out << "    if (!ctx.execute_vfpu_vi2x(" << (d.word & 127u) << "u, " << ((d.word >> 8u) & 127u)
++            << "u, " << length << "u, " << ((d.word >> 16u) & 3u) << "u)) { rt.unsupported("
++            << psprecomp::hex32(pc) << "u, " << psprecomp::hex32(d.word)
++            << "u, \"unsupported VFPU integer packing form/prefix\"); return; }\n";
+         break;
+     }
+     case psprecomp::OpcodeKind::Vx2i: {
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -1508,6 +1508,22 @@
+ 
+         require(psprecomp::decode_allegrex(0x2108FFF0u).kind == psprecomp::OpcodeKind::Addi,
+                 "ADDI must decode as signed immediate arithmetic");
++        require(psprecomp::decode_allegrex(0xD03C8080u).kind == psprecomp::OpcodeKind::Vi2x &&
++                    psprecomp::decode_allegrex(0xD03F8480u).mnemonic == "vi2s", "VFPU integer pack decoding");
++        psprecomp::AllegrexContext pack_context{};pack_context.eat_vfpu_prefixes();
++        const std::uint32_t pack_inputs[4]{0x00000000u,0x7fffffffu,0x80000000u,0x12345678u};
++        auto pack_input = [&] { for(unsigned i=0;i<4;++i)pack_context.vfpu[pack_context.vfpu_vector_lane_index(0u,4u,i)] = std::bit_cast<float>(pack_inputs[i]); };
++        pack_input();require(pack_context.execute_vfpu_vi2x(0u,0u,4u,0u) && pack_context.vfpu_scalar_bits(0u)==0x2400ff00u,"VI2UC clamps signed inputs and preserves aliasing");
++        pack_input();require(pack_context.execute_vfpu_vi2x(4u,0u,4u,1u) && pack_context.vfpu_scalar_bits(4u)==0x12807f00u,"VI2C packs upper bytes");
++        pack_input();require(pack_context.execute_vfpu_vi2x(4u,0u,4u,2u),"VI2US form");
++        float packed_halves[2]{};pack_context.read_vfpu_vector(packed_halves,4u,2u);
++        require(std::bit_cast<std::uint32_t>(packed_halves[0])==0xffff0000u && std::bit_cast<std::uint32_t>(packed_halves[1])==0x24680000u,"VI2US clamps and packs pairs");
++        pack_input();pack_context.vfpu_ctrl[0]=0x1b;pack_context.vfpu_ctrl[2]=3;
++        require(pack_context.execute_vfpu_vi2x(4u,0u,4u,3u),"VI2S prefix form");pack_context.read_vfpu_vector(packed_halves,4u,2u);
++        require(std::bit_cast<std::uint32_t>(packed_halves[0])==0x80001234u && std::bit_cast<std::uint32_t>(packed_halves[1])==0x00007fffu && pack_context.vfpu_ctrl[0]==0xe4 && pack_context.vfpu_ctrl[2]==0,"VI2S swizzle, no saturation and prefix consumption");
++        pack_context.vfpu_ctrl[2]=0x100;pack_context.set_vfpu_scalar_bits(4u,0xdeadbeefu);
++        require(pack_context.execute_vfpu_vi2x(4u,0u,4u,1u)&&pack_context.vfpu_scalar_bits(4u)==0xdeadbeefu,"VI2C output mask");
++        require(!pack_context.execute_vfpu_vi2x(0u,0u,2u,0u),"Reserved integer pack size stops");
+         psprecomp::AllegrexContext immediate_context{};
+         immediate_context.gpr[8] = 32u;
+         require(immediate_context.execute_signed_add_immediate(8u, 8u, -16) && immediate_context.gpr[8] == 16u,

@@ -1,0 +1,238 @@
+#include "psp_storage.hpp"
+#include "psprecomp/common.hpp"
+#include <algorithm>
+#include <array>
+#include <iostream>
+#include <limits>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+namespace pspnative {
+namespace {
+constexpr std::int64_t not_found=std::int32_t(0x80010002),bad_fd=std::int32_t(0x80020323);
+constexpr std::int64_t async_busy=std::int32_t(0x80020329),no_async=std::int32_t(0x8002032a);
+constexpr std::int64_t invalid=std::int32_t(0x80010016),read_only=std::int32_t(0x8001001e);
+std::string fold(std::string value) {for(auto& c:value)if(c>='a'&&c<='z')c-=32;return value;}
+}
+std::string StorageServices::path(std::string value) const {
+    std::replace(value.begin(),value.end(),'\\','/');
+    if(value.find(':')==value.npos)value=working_directory_+value;
+    const auto colon=value.find(':');
+    if(fold(value.substr(0,colon))!="DISC0") return {};
+    std::vector<std::string> parts;
+    std::size_t at=colon+1;
+    while(at<value.size()) {
+        const auto next=value.find('/',at);
+        const auto part=value.substr(at,next==value.npos?next:next-at);
+        if(part=="..") {if(!parts.empty())parts.pop_back();}
+        else if(!part.empty()&&part!=".") {if(part.find(':')!=part.npos)return {};parts.push_back(part);}
+        if(next==value.npos)break;at=next+1;
+    }
+    std::string result;for(const auto& part:parts){if(!result.empty())result+='/';result+=part;}
+    return fold(result);
+}
+std::int64_t StorageServices::open(const std::string& original,unsigned flags,unsigned reserved) {
+    const auto device=fold(original.substr(0,original.find(':')));
+    if(device=="MS0"||device=="FATMS0")throw psprecomp::Error("Memory Stick file I/O contract requires implementation");
+    if(!content_)return std::int32_t(0x80010013);
+    const auto normalized=path(original);
+    if((flags&3)!=1||(flags&0x700))return read_only;
+    const auto it=paths_.find(normalized);if(it==paths_.end())return not_found;
+    if(!reserved&&files_.size()+directories_.size()>=1024)return std::int32_t(0x80010018);
+    const auto fd=reserved?reserved:next_fd_++;auto& file=files_[fd];file.entry=it->second;file.position=0;return fd;
+}
+std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned size) {
+    auto it=files_.find(fd);if(it==files_.end())return bad_fd;
+    auto& file=it->second;if(file.busy())return async_busy;if(file.entry==SIZE_MAX)return bad_fd;
+    const auto length=content_->entries()[file.entry].size;
+    const auto count=static_cast<unsigned>(std::min<std::uint64_t>(size,file.position>=length?0:length-file.position));
+    if(count&&!kernel_.memory.contains(destination,count))return std::int32_t(0x8001000e);
+    kernel_.memory.dcache_range(destination,count,true,true);
+    std::array<std::uint8_t,65536> bytes{};
+    unsigned total=0;
+    while(total<count) {
+        const auto chunk=std::span(bytes).first(std::min<unsigned>(bytes.size(),count-total));
+        const auto got=content_->read_entry(file.entry,file.position,chunk);
+        if(got!=chunk.size())throw psprecomp::Error("Mounted disc changed during guest I/O");
+        kernel_.memory.device_copy_in(destination+total,chunk);file.position+=got;total+=static_cast<unsigned>(got);
+    }
+    return total;
+}
+std::int64_t StorageServices::seek(unsigned fd,std::int64_t offset,unsigned whence) {
+    auto it=files_.find(fd);if(it==files_.end())return bad_fd;
+    if(whence>2)return invalid;
+    auto& file=it->second;if(file.busy())return async_busy;if(file.entry==SIZE_MAX)return bad_fd;
+    const auto base=static_cast<std::int64_t>(whence==0?0:whence==1?file.position:content_->entries()[file.entry].size);
+    if((offset>0&&base>INT64_MAX-offset)||(offset<0&&offset < -base))return invalid;
+    file.position=static_cast<std::uint64_t>(base+offset);return base+offset;
+}
+StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem::path memory_stick):kernel_(kernel),content_(content),memory_stick_(std::move(memory_stick)) {
+    std::filesystem::create_directories(memory_stick_);
+    if(content_&&content_->container()!="iso9660")throw psprecomp::Error("UMD mount requires an inspected ISO9660 image");
+    for(std::size_t i=0;content_&&i<content_->entries().size();++i) {
+        if(!paths_.emplace(fold(content_->entries()[i].path),i).second)throw psprecomp::Error("Ambiguous case-insensitive disc path");
+    }
+    auto bind=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("IoFileMgrForUser",nid,name,std::move(function));};
+    kernel.bind("StdioForUser",0x172D316E,"sceKernelStdin",[this]{kernel_.result(0);});
+    kernel.bind("StdioForUser",0xA6BAB2E9,"sceKernelStdout",[this]{kernel_.result(1);});
+    kernel.bind("StdioForUser",0xF78BA90A,"sceKernelStderr",[this]{kernel_.result(2);});
+    bind(0x109F50BC,"sceIoOpen",[this]{kernel_.result(open(kernel_.memory.read_c_string(kernel_.arg(0),1024),kernel_.arg(1)));});
+    bind(0x6A638D83,"sceIoRead",[this]{const auto it=files_.find(kernel_.arg(0));kernel_.result(it!=files_.end()&&it->second.busy()?async_busy:read(kernel_.arg(0),kernel_.arg(1),kernel_.arg(2)));});
+    bind(0x810C4BC3,"sceIoClose",[this]{auto it=files_.find(kernel_.arg(0));if(it==files_.end()){kernel_.result(bad_fd);return;}if(it->second.busy()){kernel_.result(async_busy);return;}files_.erase(it);kernel_.result(0);});
+    bind(0x89AA9906,"sceIoOpenAsync",[this]{
+        const auto name=kernel_.memory.read_c_string(kernel_.arg(0),1024);const auto flags=kernel_.arg(1);
+        if(files_.size()+directories_.size()>=1024){kernel_.result(0x80010018);return;}
+        const auto fd=next_fd_++;auto& file=files_[fd];
+        file.operation=[this,fd,name,flags]{const auto result=open(name,flags,fd);if(result<0)files_.at(fd).retire=true;return result;};kernel_.result(fd);
+    });
+    bind(0xA0B5A7C2,"sceIoReadAsync",[this]{const auto fd=kernel_.arg(0),address=kernel_.arg(1),size=kernel_.arg(2);kernel_.result(start_async(fd,[this,fd,address,size]{return read(fd,address,size);}));});
+    bind(0xFF5940B6,"sceIoCloseAsync",[this]{const auto fd=kernel_.arg(0);kernel_.result(start_async(fd,[]{return 0;},true));});
+    bind(0x71B19E77,"sceIoLseekAsync",[this]{
+        const auto fd=kernel_.arg(0),whence=kernel_.arg(4);const auto offset=std::uint64_t(kernel_.arg(2))|(std::uint64_t(kernel_.arg(3))<<32);
+        kernel_.result(start_async(fd,[this,fd,offset,whence]{return seek(fd,static_cast<std::int64_t>(offset),whence);}));
+    });
+    bind(0xE23EEC33,"sceIoWaitAsync",[this]{wait_async(kernel_.arg(0),kernel_.arg(1),false,false);});
+    bind(0x35DBD746,"sceIoWaitAsyncCB",[this]{wait_async(kernel_.arg(0),kernel_.arg(1),false,true);});
+    bind(0x3251EA56,"sceIoPollAsync",[this]{wait_async(kernel_.arg(0),kernel_.arg(1),true,false);});
+    bind(0xB29DDF9C,"sceIoDopen",[this]{kernel_.result(directory_open(kernel_.memory.read_c_string(kernel_.arg(0),1024)));});
+    bind(0xE3EB004C,"sceIoDread",[this]{kernel_.result(directory_read(kernel_.arg(0),kernel_.arg(1)));});
+    bind(0xEB092469,"sceIoDclose",[this]{kernel_.result(directories_.erase(kernel_.arg(0))?0:bad_fd);});
+    bind(0x54F5FB11,"sceIoDevctl",[this]{control();});
+    bind(0x27EB27B8,"sceIoLseek",[this]{
+        const auto it=files_.find(kernel_.arg(0));if(it!=files_.end()&&it->second.busy()){kernel_.result(async_busy);return;}
+        const auto offset=std::uint64_t(kernel_.arg(2))|(std::uint64_t(kernel_.arg(3))<<32);
+        kernel_.result(seek(kernel_.arg(0),static_cast<std::int64_t>(offset),kernel_.arg(4)));
+    });
+    bind(0x68963324,"sceIoLseek32",[this]{kernel_.result(seek(kernel_.arg(0),static_cast<std::int32_t>(kernel_.arg(1)),kernel_.arg(2)));});
+    bind(0x42EC03AC,"sceIoWrite",[this]{
+        const auto fd=kernel_.arg(0),size=kernel_.arg(2);
+        if(fd!=1&&fd!=2){kernel_.result(files_.contains(fd)?read_only:bad_fd);return;}
+        if(size>4096)throw psprecomp::Error("Guest console write exceeds diagnostic budget");
+        std::array<std::uint8_t,4096> bytes{};kernel_.memory.copy_out(kernel_.arg(1),std::span(bytes).first(size));
+        (fd==1?std::cout:std::cerr).write(reinterpret_cast<const char*>(bytes.data()),size);kernel_.result(size);
+    });
+}
+std::filesystem::path StorageServices::memory_stick_path(std::string name) const {
+    std::replace(name.begin(),name.end(),'\\','/');
+    if(name.find(':')==name.npos)name=working_directory_+name;
+    const auto colon=name.find(':');const auto device=fold(name.substr(0,colon));
+    if(device!="MS0"&&device!="FATMS0")throw psprecomp::Error("Unimplemented filesystem device in directory request");
+    std::vector<std::string> parts;
+    for(std::size_t at=colon+1;at<name.size();) {
+        const auto next=name.find('/',at),length=next==name.npos?name.size()-at:next-at;auto part=name.substr(at,length);
+        if(part==".."){if(!parts.empty())parts.pop_back();}
+        else if(!part.empty()&&part!=".") {
+            if(part.find_first_of(":<>\"|?*")!=part.npos||part.back()=='.'||part.back()==' '||std::any_of(part.begin(),part.end(),[](unsigned char c){return c<32;}))throw psprecomp::Error("Unsafe Memory Stick path component");
+            const auto stem=fold(part.substr(0,part.find('.')));
+            if(stem=="CON"||stem=="PRN"||stem=="AUX"||stem=="NUL"||(stem.size()==4&&(stem.starts_with("COM")||stem.starts_with("LPT"))&&stem[3]>='0'&&stem[3]<='9'))throw psprecomp::Error("Reserved host device in Memory Stick path");
+            parts.push_back(std::move(part));
+        }
+        if(next==name.npos)break;at=next+1;
+    }
+    auto result=memory_stick_;
+    auto check=[](const std::filesystem::path& p){
+#ifdef _WIN32
+        const auto attr=GetFileAttributesW(p.c_str());if(attr!=INVALID_FILE_ATTRIBUTES&&(attr&FILE_ATTRIBUTE_REPARSE_POINT))throw psprecomp::Error("Memory Stick reparse points are not allowed");
+#else
+        if(std::filesystem::is_symlink(std::filesystem::symlink_status(p)))throw psprecomp::Error("Memory Stick symlinks are not allowed");
+#endif
+    };
+    check(result);
+    for(const auto& part:parts) {
+        auto actual=std::filesystem::path(part);bool matched=false;
+        if(std::filesystem::is_directory(result))for(const auto& entry:std::filesystem::directory_iterator(result))if(fold(entry.path().filename().string())==fold(part)) {
+            if(matched)throw psprecomp::Error("Ambiguous case-insensitive Memory Stick path");actual=entry.path().filename();matched=true;
+        }
+        result/=actual;check(result);
+    }
+    return result;
+}
+std::int64_t StorageServices::directory_open(const std::string& name) {
+    const auto directory=memory_stick_path(name);
+    if(!std::filesystem::exists(directory))return not_found;
+    if(!std::filesystem::is_directory(directory))return std::int32_t(0x80010014);
+    if(directories_.size()+files_.size()>=1024)return std::int32_t(0x80010018);
+    std::vector<std::filesystem::path> entries;
+    for(const auto& entry:std::filesystem::directory_iterator(directory)) {
+        if(entry.path().filename().string().size()>255)throw psprecomp::Error("Memory Stick filename exceeds PSP directory-entry capacity");
+        entries.push_back(entry.path());
+        if(entries.size()>65536)throw psprecomp::Error("Memory Stick directory exceeds bounded snapshot capacity");
+    }
+    std::sort(entries.begin(),entries.end());const auto fd=next_fd_++;directories_[fd]={std::move(entries),0};return fd;
+}
+std::int64_t StorageServices::directory_read(unsigned fd,unsigned output) {
+    auto it=directories_.find(fd);if(it==directories_.end())return bad_fd;
+    if(!kernel_.memory.contains(output,352))return std::int32_t(0x8001000e);
+    auto& [entries,index]=it->second;if(index==entries.size())return 0;
+    if(kernel_.memory.load32(output+344))throw psprecomp::Error("Extended PSP directory entry requires implementation");
+    const auto& p=entries[index];
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if(!GetFileAttributesExW(p.c_str(),GetFileExInfoStandard,&info))return not_found;
+    if(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)throw psprecomp::Error("Memory Stick directory contains a reparse point");
+    const bool directory=info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY;
+    const auto size=(std::uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
+    kernel_.memory.zero(output,344);kernel_.memory.store32(output,(directory?0x1000:0x2000)|0777);kernel_.memory.store32(output+4,directory?0x10:0x20);
+    kernel_.memory.store32(output+8,static_cast<unsigned>(size));kernel_.memory.store32(output+12,static_cast<unsigned>(size>>32));
+    auto time=[&](const FILETIME& file,unsigned offset){SYSTEMTIME utc{},local{};if(!FileTimeToSystemTime(&file,&utc)||!SystemTimeToTzSpecificLocalTime(nullptr,&utc,&local))throw psprecomp::Error("Cannot convert Memory Stick timestamp");const unsigned values[]={local.wYear,local.wMonth,local.wDay,local.wHour,local.wMinute,local.wSecond};for(unsigned i=0;i<6;++i)kernel_.memory.store16(output+offset+2*i,values[i]);kernel_.memory.store32(output+offset+12,local.wMilliseconds*1000);};
+    time(info.ftCreationTime,16);time(info.ftLastAccessTime,32);time(info.ftLastWriteTime,48);
+#else
+    throw psprecomp::Error("Memory Stick stat host adapter requires implementation");
+#endif
+    const auto name=p.filename().string();kernel_.memory.copy_in(output+88,std::span(reinterpret_cast<const std::uint8_t*>(name.data()),name.size()));++index;return 1;
+}
+std::int64_t StorageServices::start_async(unsigned fd,std::function<std::int64_t()> operation,bool retire) {
+    auto it=files_.find(fd);if(it==files_.end())return bad_fd;
+    if(it->second.busy())return async_busy;
+    it->second.operation=std::move(operation);it->second.retire=retire;return 0;
+}
+void StorageServices::pump() {
+    // shortcut: completion follows host I/O, without calibrated UMD seek/transfer latency.
+    for(auto& [fd,file]:files_)if(file.operation){auto operation=std::move(file.operation);file.operation={};file.result=operation();}
+}
+void StorageServices::wait_async(unsigned fd,unsigned output,bool poll,bool callbacks) {
+    if(!files_.contains(fd)){kernel_.result(bad_fd);return;}
+    if((output&3)||!kernel_.memory.contains(output,8)){kernel_.result(0x800200d3);return;}
+    auto complete=[this,fd,output]()->std::optional<unsigned>{
+        auto it=files_.find(fd);if(it==files_.end())return static_cast<unsigned>(bad_fd);
+        auto& file=it->second;if(file.operation)return {};
+        if(!file.result)return static_cast<unsigned>(no_async);
+        const auto value=static_cast<std::uint64_t>(*file.result);
+        kernel_.memory.store32(output,static_cast<unsigned>(value));kernel_.memory.store32(output+4,static_cast<unsigned>(value>>32));
+        if(file.retire)files_.erase(it);else file.result.reset();return 0;
+    };
+    if(poll){const auto result=complete();kernel_.result(result.value_or(1));}
+    else kernel_.wait_device(std::move(complete),callbacks);
+}
+void StorageServices::control() {
+    const auto device=fold(kernel_.memory.read_c_string(kernel_.arg(0),128));
+    const auto command=kernel_.arg(1),input=kernel_.arg(2),size=kernel_.arg(3);
+    if(device=="MS0:"||device=="FATMS0:") {
+        if(command==0x02425818) {
+            if(size<4||!kernel_.memory.contains(input,4)){kernel_.result(invalid);return;}
+            const auto output=kernel_.memory.load32(input);
+            if(!kernel_.memory.contains(output,20)){kernel_.result(invalid);return;}
+            const auto space=std::filesystem::space(memory_stick_);
+            // The folder-backed volume reports actual host capacity/availability, not fabricated free bytes.
+            constexpr unsigned sector=512,sectors_per_cluster=64,cluster=sector*sectors_per_cluster;
+            const auto total=static_cast<unsigned>(std::min<std::uintmax_t>(space.capacity/cluster,UINT32_MAX));
+            const auto free=static_cast<unsigned>(std::min<std::uintmax_t>(space.available/cluster,total));
+            kernel_.memory.store32(output,total);kernel_.memory.store32(output+4,free);kernel_.memory.store32(output+8,total);
+            kernel_.memory.store32(output+12,sector);kernel_.memory.store32(output+16,sectors_per_cluster);kernel_.result(0);return;
+        }
+        if(command==0x02415821||command==0x02415822) {
+            if(size<4||!kernel_.memory.contains(input,4)){kernel_.result(invalid);return;}
+            const auto callback=kernel_.memory.load32(input);
+            if(command==0x02415821) {
+                if(!kernel_.has_callback(callback)||memory_stick_callbacks_.size()>=32){kernel_.result(invalid);return;}
+                memory_stick_callbacks_.push_back(callback);kernel_.notify(callback,1);kernel_.result(0);return;
+            }
+            const auto it=std::find(memory_stick_callbacks_.begin(),memory_stick_callbacks_.end(),callback);
+            if(it==memory_stick_callbacks_.end()){kernel_.result(invalid);return;}memory_stick_callbacks_.erase(it);kernel_.result(0);return;
+        }
+    }
+    kernel_.machine.stop("Unimplemented device control "+device+" "+psprecomp::hex32(command)+" input="+std::to_string(size)+" output="+std::to_string(kernel_.arg(5)));
+}
+}

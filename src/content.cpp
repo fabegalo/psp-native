@@ -125,6 +125,19 @@ std::string Content::format(const Entry& entry) {
     return classify(read(entry.offset, static_cast<std::size_t>(std::min<std::uint64_t>(4, entry.size))));
 }
 
+std::size_t Content::read_entry(std::size_t index, std::uint64_t offset, std::span<std::uint8_t> destination) {
+    if (index >= entries_.size()) fail("Content entry index outside catalog");
+    const auto& entry = entries_[index];
+    if (offset >= entry.size) return 0;
+    const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(destination.size(), entry.size-offset));
+    for (std::size_t copied=0;copied<size;) {
+        const auto bytes=read(entry.offset+offset+copied,std::min<std::size_t>(65536,size-copied));
+        std::copy(bytes.begin(),bytes.end(),destination.begin()+copied);
+        copied+=bytes.size();
+    }
+    return size;
+}
+
 void Content::extract(const Entry& entry, const std::filesystem::path& destination) {
     if (std::filesystem::exists(destination)) fail("Extraction destination already exists");
     if (entry.offset > size_ || entry.size > size_-entry.offset) fail("Extraction range outside source");

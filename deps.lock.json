@@ -41,36 +41,282 @@
               "after_sha256": "1ee4213cd485dea4b3b68e44e1902669ecc437fca87b0a9c804834fcd878cb06"
             }
           ]
+        },
+        {
+          "path": "patches/psprecomp/0004-guard-executable-memory.patch",
+          "sha256": "4deae3f4953ecf979c61a00a99b7e67cc1618e425dc7c3533fe16bf21c16cad1",
+          "files": [
+            {
+              "path": "include/psprecomp/guest_memory.hpp",
+              "before_sha256": "76af744bb65e63367f453315dc9898aa255e258851055871addf4c5ef6164e6e",
+              "after_sha256": "9b5e22d585dbb8391a4cdd652d833be133bb447941310513a4fd391f07a21703"
+            },
+            {
+              "path": "src/guest_memory.cpp",
+              "before_sha256": "f7051005f6ab9bae7e8c7ff8088373d5be610d0cc8c854a45b05c93d8db1e24f",
+              "after_sha256": "53a83d9ca34f0af2b741d8fb5eb2b814fc6e639271f12ab019ff9d9e1925f172"
+            },
+            {
+              "path": "include/psprecomp/codegen_policy.hpp",
+              "before_sha256": "56bef5b5aca276657ccc139b744a691cddd355fbbb87633026ff14f705bb12b5",
+              "after_sha256": "865add36274b57bd476bb0989788b8cf1a3d6282d44d73b2bee8e2bd6c631c12"
+            },
+            {
+              "path": "tools/codegen_main.cpp",
+              "before_sha256": "1ee4213cd485dea4b3b68e44e1902669ecc437fca87b0a9c804834fcd878cb06",
+              "after_sha256": "c5c1465d8a68c0d6193e0dc6071b345655023389656140a96c8cb609d564ef43"
+            },
+            {
+              "path": "tests/test_main.cpp",
+              "before_sha256": "843298d985a333d3308829ff6040ba6f693841ef74e3a35b4d3e1b0aab5c028d",
+              "after_sha256": "74addacadf57039f81cfe9ae1e8d11533c72ff9e86d87d7c3842f2368d21e135"
+            }
+          ]
+        },
+        {
+          "path": "patches/psprecomp/0005-native-scheduler-checkpoints.patch",
+          "sha256": "5f9ad36c8cf322083fe423298fd1bc8511df3a7c0e62b41680650cfb0f657b11",
+          "files": [
+            {
+              "path": "include/psprecomp/runtime.hpp",
+              "before_sha256": "2c03664dc8e14ae76edad1b3dd525d06b86b52e11e593aa9a2ae06ebf28ceae5",
+              "after_sha256": "5f91009fe1154759d7261c1699cb9f9ae2c700a862df0624a5dd5b4cfb8ba664"
+            },
+            {
+              "path": "src/runtime.cpp",
+              "before_sha256": "659ebab5f47c130e087db520235ff7815aee281594d60d45208e6e6673527865",
+              "after_sha256": "719c7046d519c2d33ab3eda15c846df6ca5d4e067e72f92ef3b725e91386b22a"
+            },
+            {
+              "path": "tools/codegen_main.cpp",
+              "before_sha256": "c5c1465d8a68c0d6193e0dc6071b345655023389656140a96c8cb609d564ef43",
+              "after_sha256": "7782e901deb8f3d783943b02a1a12a75828a2217398deb956f3db5ffb323458c"
+            }
+          ]
+        },
+        {
+          "path": "patches/psprecomp/0006-executable-section-boundaries.patch",
+          "sha256": "85a523912f9f630c2966df8740431e8859982131260267901af7c70896605c57",
+          "files": [
+            {
+              "path": "src/program_analysis.cpp",
+              "before_sha256": "08cdf1da3adb3f5ccf7211e98cfcd21c77db23278bc37863fe85e50eabbb74b7",
+              "after_sha256": "5b1e55091c72d80cad32844322648d577d63ea94297b2d6978214aba9ee0ad3d"
+            }
+          ]
+        },
+        {
+          "path": "patches/psprecomp/0007-cpu-data-cache-visibility.patch",
+          "sha256": "e32de0d7d53217a1e0fdebddb275dfafc9f8a6de6dc3e13acb8852e0e3ceb0af",
+          "files": [
+            {
+              "path": "include/psprecomp/guest_memory.hpp",
+              "before_sha256": "9b5e22d585dbb8391a4cdd652d833be133bb447941310513a4fd391f07a21703",
+              "after_sha256": "81fe2df0c55dcf8b733d3cbfc564f7f3be84ed3dfcd5d01121dfb6cb6553b0c4"
+            },
+            {
+              "path": "src/guest_memory.cpp",
+              "before_sha256": "53a83d9ca34f0af2b741d8fb5eb2b814fc6e639271f12ab019ff9d9e1925f172",
+              "after_sha256": "31a2f703e6c284e7cb11d3cf9813361b52b785aeec2605e04037ec3922eee134"
+            },
+            {
+              "path": "tools/codegen_main.cpp",
+              "before_sha256": "7782e901deb8f3d783943b02a1a12a75828a2217398deb956f3db5ffb323458c",
+              "after_sha256": "22462ef2f8694d1ea94c96e03e34ce3efb228a27ca6dee5c46cc333b30206f69"
+            }
+          ]
+        },
+        {
+          "path": "patches/psprecomp/0008-signed-add-immediate.patch",
+          "sha256": "12a919f1f239b2b1c8aba35ecdad6a95c0b3e25af09d25ad88995f2317cebe29",
+          "files": [
+            {
+              "path": "include/psprecomp/decoder.hpp",
+              "before_sha256": "24791c6e012464d5b1f7ed26ff715cc22c51e4b8e8ce3447ace4ae57cb6f1a92",
+              "after_sha256": "c9b86a45d2a43c1365247abd27790e84bcc5b64a7ee4d08af85883e7d9dd1232"
+            },
+            {
+              "path": "src/decoder.cpp",
+              "before_sha256": "9fb603a5798be2f88334cf2d9338d1d3a678f9560a1107465d85cea67d3d5845",
+              "after_sha256": "d526218bddfec981c732e51c0f342da11276a9c4f8b122ac4ec2fe8abbef5d05"
+            },
+            {
+              "path": "include/psprecomp/allegrex_context.hpp",
+              "before_sha256": "be9d83b759550608b756867882f3dff4975433ccd5bde1740a6efcf07b7fc867",
+              "after_sha256": "db291ed98a280544bb19b512652db7806f47088ffddb1f27b857c64e2120d0d2"
+            },
+            {
+              "path": "tools/codegen_main.cpp",
+              "before_sha256": "22462ef2f8694d1ea94c96e03e34ce3efb228a27ca6dee5c46cc333b30206f69",
+              "after_sha256": "9574b524057ff4bf760254ead4fecd38f0ca819d0c56285f3cae4604bfb83369"
+            },
+            {
+              "path": "src/program_analysis.cpp",
+              "before_sha256": "5b1e55091c72d80cad32844322648d577d63ea94297b2d6978214aba9ee0ad3d",
+              "after_sha256": "b598a36969d9501f5abe15eff0794b860b4ef8583e7c50348b4acfa1a79ba35d"
+            },
+            {
+              "path": "tests/test_main.cpp",
+              "before_sha256": "74addacadf57039f81cfe9ae1e8d11533c72ff9e86d87d7c3842f2368d21e135",
+              "after_sha256": "cc714220e6ff2d2947f7e379ffeb2f8ce44f9cf0ec884156fdabfdbb81a957b6"
+            }
+          ]
+        },
+        {
+          "path": "patches/psprecomp/0009-vfpu-integer-packing.patch",
+          "sha256": "75fce7da3099a0697a62289f1183df3be6dab72cb86c8a8dbdd8c03f9e1bea14",
+          "files": [
+            {
+              "path": "include/psprecomp/decoder.hpp",
+              "before_sha256": "c9b86a45d2a43c1365247abd27790e84bcc5b64a7ee4d08af85883e7d9dd1232",
+              "after_sha256": "ae0659b0618da2f61e33e7be32269066daa23b71cc14af5698d66b23fd28220d"
+            },
+            {
+              "path": "src/decoder.cpp",
+              "before_sha256": "d526218bddfec981c732e51c0f342da11276a9c4f8b122ac4ec2fe8abbef5d05",
+              "after_sha256": "1160e4866291f188f5fc665a89b3ee574d892cc6cf6110f7173df8ed77481779"
+            },
+            {
+              "path": "include/psprecomp/allegrex_context.hpp",
+              "before_sha256": "db291ed98a280544bb19b512652db7806f47088ffddb1f27b857c64e2120d0d2",
+              "after_sha256": "b7f0efefca8fc73953d75dd1cf52618ff362748659921b9a6e5168656c03770b"
+            },
+            {
+              "path": "tools/codegen_main.cpp",
+              "before_sha256": "9574b524057ff4bf760254ead4fecd38f0ca819d0c56285f3cae4604bfb83369",
+              "after_sha256": "2bde8f8372f585493014bdcdad6214bfcb89ce09ca9e6bc876d5eda3eb3725b8"
+            },
+            {
+              "path": "tests/test_main.cpp",
+              "before_sha256": "cc714220e6ff2d2947f7e379ffeb2f8ce44f9cf0ec884156fdabfdbb81a957b6",
+              "after_sha256": "8b89e61a2a134dc85328705b124bfea1c513f1c93b0798b071ef53c8144da35c"
+            }
+          ]
+        },
+        {
+          "path": "patches/psprecomp/0010-allegrex-scratchpad.patch",
+          "sha256": "3021a8c84166dc5b82b1171456c18975f10f4444099a872423cf1fd1f36993ef",
+          "files": [
+            {
+              "path": "include/psprecomp/guest_memory.hpp",
+              "before_sha256": "81fe2df0c55dcf8b733d3cbfc564f7f3be84ed3dfcd5d01121dfb6cb6553b0c4",
+              "after_sha256": "354e9c2688b8f836a44d1f604a9406e4ab3a4aaaa4648709ff226abd12b13fa9"
+            },
+            {
+              "path": "src/guest_memory.cpp",
+              "before_sha256": "31a2f703e6c284e7cb11d3cf9813361b52b785aeec2605e04037ec3922eee134",
+              "after_sha256": "475e9b52c37a4fa10865a576c1f19d129315e441043ff7d71b46c45e06a974ae"
+            },
+            {
+              "path": "tests/test_main.cpp",
+              "before_sha256": "8b89e61a2a134dc85328705b124bfea1c513f1c93b0798b071ef53c8144da35c",
+              "after_sha256": "53ba4ec7dd269ffdab232a8d82e2c1b46c1c442efa8cbbfbab50ca832632a8ab"
+            }
+          ]
+        },
+        {
+          "path": "patches/psprecomp/0011-instruction-cache-miss-contract.patch",
+          "sha256": "6fdda1797ee8fc2f4367cbf65be0c2ee78ccb2e4b81295f3b05d6f2548bb2c84",
+          "files": [
+            {
+              "path": "src/guest_memory.cpp",
+              "before_sha256": "475e9b52c37a4fa10865a576c1f19d129315e441043ff7d71b46c45e06a974ae",
+              "after_sha256": "422a956f96692ddc10c39ae24ff6952b1a50703c47426cd236af9b8cc530365b"
+            },
+            {
+              "path": "tests/test_main.cpp",
+              "before_sha256": "53ba4ec7dd269ffdab232a8d82e2c1b46c1c442efa8cbbfbab50ca832632a8ab",
+              "after_sha256": "0c8f9e8dd9729598a707b61362a73244ae1f5deadd5aa1488b8182dda5f33aab"
+            }
+          ]
+        },
+        {
+          "path": "patches/psprecomp/0012-uncached-vfpu-writeback.patch",
+          "sha256": "5493a600354b41288189b74e4db693b01ed6e1534843683691cb2e849c33ef51",
+          "files": [
+            {
+              "path": "src/decoder.cpp",
+              "before_sha256": "1160e4866291f188f5fc665a89b3ee574d892cc6cf6110f7173df8ed77481779",
+              "after_sha256": "030b0f1f84f65c0f122abd216bdd6cd065dae12d8246fe129004d95333ed3bd3"
+            },
+            {
+              "path": "tools/codegen_main.cpp",
+              "before_sha256": "2bde8f8372f585493014bdcdad6214bfcb89ce09ca9e6bc876d5eda3eb3725b8",
+              "after_sha256": "1bdd1a42a010d0ce7efdce0e9b5a185610db77071825cdb779c45d39aedfd9d3"
+            },
+            {
+              "path": "tests/test_main.cpp",
+              "before_sha256": "0c8f9e8dd9729598a707b61362a73244ae1f5deadd5aa1488b8182dda5f33aab",
+              "after_sha256": "063b980e802e0064605546478f57e78294fd220f04447e7c9fade9fd51c4ca3b"
+            }
+          ]
         }
       ],
       "source_sha256": {
         "CMakeLists.txt": "524a14e1ea085db952d2bb1b2d15789ecfbf074ba9e39205394526da239ac1c6",
         "LICENSE": "fae5df829cf209894cb5bc7b284f759266cc959a9fc06734b5186c72bbc8d70d",
-        "include/psprecomp/allegrex_context.hpp": "be9d83b759550608b756867882f3dff4975433ccd5bde1740a6efcf07b7fc867",
-        "include/psprecomp/codegen_policy.hpp": "56bef5b5aca276657ccc139b744a691cddd355fbbb87633026ff14f705bb12b5",
+        "include/psprecomp/allegrex_context.hpp": "b7f0efefca8fc73953d75dd1cf52618ff362748659921b9a6e5168656c03770b",
+        "include/psprecomp/codegen_policy.hpp": "865add36274b57bd476bb0989788b8cf1a3d6282d44d73b2bee8e2bd6c631c12",
         "include/psprecomp/common.hpp": "4db5bf85250af43014b322c4b4f6552c8095189b325d397aeab5556470596ff1",
-        "include/psprecomp/decoder.hpp": "24791c6e012464d5b1f7ed26ff715cc22c51e4b8e8ce3447ace4ae57cb6f1a92",
+        "include/psprecomp/decoder.hpp": "ae0659b0618da2f61e33e7be32269066daa23b71cc14af5698d66b23fd28220d",
         "include/psprecomp/deflate.hpp": "2e4cbb9fce4cdd32cdda09331e4b0094619f88100024d793ca9d6ffc50159c5f",
         "include/psprecomp/elf32.hpp": "958870a314c2856b0920595af6fabea9a6ef50ce0691e53ba4ba4e35793dd21a",
-        "include/psprecomp/guest_memory.hpp": "76af744bb65e63367f453315dc9898aa255e258851055871addf4c5ef6164e6e",
+        "include/psprecomp/guest_memory.hpp": "354e9c2688b8f836a44d1f604a9406e4ab3a4aaaa4648709ff226abd12b13fa9",
         "include/psprecomp/nid_registry.hpp": "3d72204ede4798d1ac7710d3b601d5a6aef7beede77be295251534e7e359ffa9",
         "include/psprecomp/program_analysis.hpp": "d8c0dc190fb159bfd5229b261a79233513869101e1a0f015143bdebe9a915dd0",
-        "include/psprecomp/runtime.hpp": "2c03664dc8e14ae76edad1b3dd525d06b86b52e11e593aa9a2ae06ebf28ceae5",
+        "include/psprecomp/runtime.hpp": "5f91009fe1154759d7261c1699cb9f9ae2c700a862df0624a5dd5b4cfb8ba664",
         "include/psprecomp/sha256.hpp": "27091cd20f10377bba571a609588e8ffb1f7a58671ec1610119bf80567321755",
-        "src/decoder.cpp": "9fb603a5798be2f88334cf2d9338d1d3a678f9560a1107465d85cea67d3d5845",
+        "src/decoder.cpp": "030b0f1f84f65c0f122abd216bdd6cd065dae12d8246fe129004d95333ed3bd3",
         "src/deflate.cpp": "c95c569f0f56a339aca4ab18f80da1c3818c8745fb91f41be0368f1b60cba1a5",
         "src/elf32.cpp": "7ef2970020938280d8037865f856d54057eb969da2e619f8992aaf5230ef36af",
-        "src/guest_memory.cpp": "f7051005f6ab9bae7e8c7ff8088373d5be610d0cc8c854a45b05c93d8db1e24f",
+        "src/guest_memory.cpp": "422a956f96692ddc10c39ae24ff6952b1a50703c47426cd236af9b8cc530365b",
         "src/nid_registry.cpp": "e2a46eb4b24c010e8d17ec64c3939396ea29a0d60feee2879322f2524956bcf6",
-        "src/program_analysis.cpp": "08cdf1da3adb3f5ccf7211e98cfcd21c77db23278bc37863fe85e50eabbb74b7",
-        "src/runtime.cpp": "659ebab5f47c130e087db520235ff7815aee281594d60d45208e6e6673527865",
+        "src/program_analysis.cpp": "b598a36969d9501f5abe15eff0794b860b4ef8583e7c50348b4acfa1a79ba35d",
+        "src/runtime.cpp": "719c7046d519c2d33ab3eda15c846df6ca5d4e067e72f92ef3b725e91386b22a",
         "src/sha256.cpp": "9e6a495ecdd79cc380b9a028b0b5b35445a055351d535cde0155d274f49e5d27",
-        "tests/test_main.cpp": "843298d985a333d3308829ff6040ba6f693841ef74e3a35b4d3e1b0aab5c028d",
+        "tests/test_main.cpp": "063b980e802e0064605546478f57e78294fd220f04447e7c9fade9fd51c4ca3b",
         "tools/analyzer_main.cpp": "389b7a13f1c62784c0e8c12a4aed213e6446cb70861098e1b9ef0fd36c6da516",
-        "tools/codegen_main.cpp": "1ee4213cd485dea4b3b68e44e1902669ecc437fca87b0a9c804834fcd878cb06",
+        "tools/codegen_main.cpp": "1bdd1a42a010d0ce7efdce0e9b5a185610db77071825cdb779c45d39aedfd9d3",
         "tools/dump_function.cpp": "fe444745472037ad61dec2e4924822b8028168dd87b4c2210afe495fbb5c2eda"
       },
       "source_hash_mode": "UTF-8 text with CRLF normalized to LF; patch file hashes remain raw SHA-256"
+    },
+    {
+      "name": "ATRAC standalone",
+      "url": "https://github.com/hrydgard/ppsspp",
+      "revision": "f724f8626abc2885891fb7e373f70a0e41577be0",
+      "license": "LGPL-2.1-or-later",
+      "approval": "A4 approved 2026-12-07",
+      "role": "Separate replaceable ATRAC3/ATRAC3+ decoder DLL; no PPSSPP CPU, HLE, GE or execution engine",
+      "source_root": "third_party/atrac",
+      "upstream_path": "ext/at3_standalone",
+      "source_sha256": {
+        "atrac.cpp": "909bae48dcf366f1fc5f17e6cf49e996076f780e2c1fe147de5fb2b06ea59dd0",
+        "atrac.h": "d3af304148aac3c638ca66414f15288ae74719a5e931da8ba927e1814766df19",
+        "atrac3.cpp": "82aeba8830f1a3f9b4394b2efb6cf9ab9fe08055721525f60f4ad3f26fc9bffc",
+        "atrac3data.h": "7f333b5652e24d6234469745b2b2ac7cb6df50343d9c7c9af009b5c6eb3fb8c9",
+        "atrac3plus_data.h": "d6aaff5c1bb5351f5294fbc288ad1b199534c99621c68c587b1254566631a018",
+        "atrac3plus.cpp": "af7e13436d996b0ea947ab801aad07ace6355b5582fa89182c1185d7a4909dae",
+        "atrac3plus.h": "555b9a0b5c176a9364b29bfc7761476ef1189c5a7bbba9907d7ae8e71b46325b",
+        "atrac3plusdec.cpp": "fb38cb1b2f0b67aa79e536fcf26371f83529b30622496889fd9bf1846a94a7e9",
+        "atrac3plusdsp.cpp": "dbff1acf28a0426ebdddc71a69662537ef4566f01805f4490766ba4dfe800bb2",
+        "fft.cpp": "75a46bb984e608cb091af7772c4602942ccf3930bd17f5402a0ed269b584a054",
+        "fft.h": "261e06b21bce15c4ace6b5b915ab0205f541fff5987c6d7e1706653cbf298850",
+        "float_dsp.h": "a422fd31275acaaca2f5dec122a8d9aa1f8ece507e45f6b1433463a668598903",
+        "get_bits.cpp": "52d330db740ceb3f409f0624e5f4f3f7b1dc2bec614a696da315fbdff3fd1e5b",
+        "get_bits.h": "a7b7607394aad6af221c01c2b37ad1d12b64d15bf6554cdcbaf8510dcb4dc747",
+        "intreadwrite.h": "554b87abca170dcf3bf0d56d12112aefd7be61f1218dc6190f59bf5dfef00a72",
+        "mem.cpp": "5899087c84397db946fa91d737a70ba6589449ea74115b0e438f48bebd030cad",
+        "mem.h": "3b4c78a4ba926548300f67d2a860417d5c2ef6a4d8d13c92c320205f07223602"
+      },
+      "excluded": [
+        "compat.h",
+        "compat.cpp",
+        "at3_decoders.h",
+        "CMakeLists.txt",
+        "PPSSPP Common headers"
+      ],
+      "host_adapter": "src/atrac_host (own BSD-3-Clause); scalar DSP"
     }
   ],
   "references": [

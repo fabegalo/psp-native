@@ -1,8 +1,9 @@
 # Architecture
 
-Status: requirements and A1–A3 approved by the maintainer on 2026-12-07. The pinned
-MIT core and generic content reader are being integrated. Original software
-execution, PSP services, GE rendering, audio/input and firmware boot remain unvalidated.
+Status: requirements and A1–A4 approved by the maintainer on 2026-12-07. The pinned
+MIT AOT core and initial shared PSP services execute original module startup.
+Visible game rendering, audible game audio, input-driven progression, gameplay and
+firmware boot remain unqualified; initial service coverage is specified below.
 
 ## Seven shared boundaries
 
@@ -96,12 +97,21 @@ evaluation/integration, not a compatibility claim. No GPL licensing change is ap
 
 ## Current implementation and remaining boundary
 
+A4 approved on 2026-12-07: codec HLE may use a separately built, replaceable
+LGPL-2.1-or-later ATRAC3/ATRAC3+ DLL, with corresponding source/notices, and the
+Windows Media Foundation H.264 decoder. This does not authorize PPSSPP's GPL core,
+CPU execution, HLE or renderer code. Own code remains BSD-3-Clause. Codec buffers,
+guest memory, timing, audio and display remain owned by the one console runtime.
+
 `src/content.cpp` and the C++20 CLI perform bounded read-only ISO9660/PBP inspection
 and extraction. `scripts/import.ps1` holds originals read-only while hashing and
 building a local catalog; it extracts only a recognized plain entry, not whole
 game trees. `scripts/prepare.ps1` uses the locked root analyzer and automatic AOT
 generator, then compiles a generic module library with CMake. Its receipt is
-explicitly `runnable=false`; there is no prepared-session executor yet.
+explicitly `runnable=false`: a compiled module is not qualified gameplay. The local
+`psp-session` executable embeds its module SHA-256/load base, checks the original
+ELF and optional ISO identity, then enters original code through the generic kernel.
+Current bring-up uses a 32 MiB PSP-1000 environment and a bounded diagnostic session.
 
 The core is a sparse local dependency under `external/psprecomp`; bootstrap excludes
 profiles, checks its commit, applies only locked patches and verifies 25 source
@@ -120,13 +130,74 @@ optimized builds remain unqualified. Completed preparation transactions are pres
 after checking its source identity. Tools are rebuilt incrementally before generation,
 and receipts record their hashes and reject changes to integration inputs mid-run.
 
-The first remaining execution boundary is a real shared runtime: model-correct
-allocation/thread startup, HLE imports and module lifecycle, guarded executable
-variants/cache invalidation, GE/display, audio/input and synchronized devices.
-The current upstream CACHE no-op is not approved fidelity and is not exercised by
-a published PSP session. Firmware PSAR/module preparation and ME/codec contracts
-remain additional implementation gaps. Neither compilation nor these documents
-implement any of those services.
+The original startup now exercises initial kernel/thread/memory/synchronization
+and AV module services, audio channel reservation and GE initialization. The runtime
+owns one CPU and one memory/device state; native callbacks and device waits restore
+the original full context. Thread-local startup areas follow the PSP ABI rather
+than replacing the original program's C library. Unimplemented imports stop.
+
+The fourth patch rejects all unprepared writes to executable sections through CPU,
+AOT, aliases, bulk operations and physical device paths. The fifth supplies native
+basic-block scheduling checkpoints and exact fault PCs. The sixth refines executable
+segments using validated ELF section flags, since PSP PRX segments may contain
+mutable data too. The seventh implements a data-cache model and distinct physical
+device accesses: cached dirty bytes are not automatically visible to GE/DMA.
+Data hit invalidate/writeback/writeback-invalidate are implemented; unsupported CACHE
+selectors stop explicitly. The initial
+16 KiB/two-way/64-byte-line data-cache model is not cross-model hardware certification.
+Instruction-cache timing, locking, verified dynamic variants and module generations
+remain required. An unknown executable variant still stops before modification.
+The eighth patch implements ADDI decoding and AOT lowering with sign extension and
+overflow detection; overflow preserves the destination and stops explicitly, like
+the existing signed ADD/SUB paths, pending guest exception delivery.
+The ninth adds VI2UC/VI2C/VI2US/VI2S integer packing with raw-bit alias-safe inputs,
+swizzle, mask and prefix consumption. Reserved widths/out-of-range swizzles stop.
+The tenth adds Allegrex's 16 KiB scratchpad at `0x00010000`, with bounded shared
+backing and aliases, bypassing the data cache. It is distinct from RAM and EDRAM.
+The eleventh handles instruction hit-invalidate misses outside protected code with
+an ordering barrier; a line overlapping prepared executable code still stops pending
+verified generation invalidation. The twelfth implements aligned uncached SV.Q WB
+through physical memory with whole-quad executable guards. Cached streaming stores
+remain unsupported. VFLUSH/VSYNC order the synchronous VFPU backend; VNOP consumes
+prefixes. Hardware write-buffer latency and instruction-cache timing are unqualified.
+
+A4's replaceable LGPL ATRAC DLL and Windows Media Foundation decoder process real
+original media in separate codec checks. Initial ATRAC streaming, MPEG buffer/AU
+metadata and SAS PCM/VAG state are integrated with the shared runtime. MPEG packet
+callbacks/decode bridging, nonlinear SAS envelopes, pitch/noise/reverb and full GE
+3D/fragment rendering remain incomplete and stop explicitly when used. The software
+GE handles initialization, stalls, transfers, clears, 2D rectangles and initial
+triangle/list/strip/fan drawing with world/view/projection, clipping, screen-space
+culling, projected texture-matrix coordinates with per-pixel Q division,
+perspective texture interpolation, direct/indexed swizzled textures,
+CLUT, texture functions and nearest/four-bit bilinear sampling. Initial fragment
+stages implement color/alpha/depth/stencil tests, blending, dithering, logic and
+masks against physical shared buffers. Four directional/point/spot lights implement
+material tracking, attenuation, diffuse/specular color and separate specular output.
+Eight-/sixteen-bit geometry indices preserve the vertex base and advance the index
+stream; skinning reads up to eight unnormalized u8/u16/float weights and transforms
+positions/normals through the shared bone matrices. Hardware reciprocal/rsqrt tables,
+full float24 matrix/plane arithmetic, morphing, patches, fog, antialiasing, compressed/mipmapped textures
+and precise hardware arithmetic/timing remain unqualified or explicitly unsupported.
+This is not full graphics or gameplay qualification.
+
+Windows PCM output uses one mixed device queue; keyboard/XInput feed controller
+sampling. Display reads physical VRAM. Kernel waits, controller sampling and vblank
+currently derive from one monotonic host clock, with a common vblank ratio. Calibrated
+hardware-cycle timing and performance remain unqualified. Firmware PSAR/module
+preparation, original VSH/reset boot, physical Media Engine execution, persistent
+Memory Stick/saves and other hardware profiles remain additional integration work.
+
+UMD file I/O reads the inspected original ISO without mounting or modifying it.
+Async open/read/seek/close use queued operations, explicit 64-bit completion results,
+busy/error states and kernel device/CB waits. Completion follows actual host I/O;
+UMD mechanical latency is not calibrated. Initial Memory Stick directory and insert
+callback services use the local model-specific state folder and actual host capacity.
+This folder-backed volume is not a certified physical card geometry. Full file
+writes, savedata utility requests and save/reload remain required. Savedata status
+reports idle before a request; unsupported requests stop rather than fabricate a
+dialog or success. Diagnostic unoptimized AOT limits native chaining depth to one
+by default to avoid overflowing the Windows stack; all dispatch remains native.
 
 ## Implementation gates after approval
 

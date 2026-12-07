@@ -60,12 +60,17 @@ or a complete correctness/security/license certification. Revisions are pinned i
    [module loader](https://github.com/hrydgard/ppsspp/blob/f724f8626abc2885891fb7e373f70a0e41577be0/Core/HLE/sceKernelModule.cpp)
    tracks VSH module startup and arguments across LoadExec resets. We must specify
    equivalent observable contracts independently, without copying GPL code.
-8. **Codec licensing remains an integration decision.** PPSSPP's
+8. **Codec licensing requires a separate integration decision.** PPSSPP's
    [MediaEngine.cpp](https://github.com/hrydgard/ppsspp/blob/f724f8626abc2885891fb7e373f70a0e41577be0/Core/HW/MediaEngine.cpp)
    uses libavcodec/libavformat. Neither AOT candidate supplies demonstrated generic
    ATRAC/video/ME fidelity here. No FFmpeg build or other copyleft codec is selected
    implicitly; exact configuration, license and distribution obligations require
-   review and explicit approval if outside the permissive policy.
+   review and explicit approval if outside the permissive policy. A4 subsequently
+   approved the separately replaceable LGPL-2.1-or-later ATRAC DLL and Windows Media
+   Foundation H.264 backend. Only the 17 individually licensed standalone decoder
+   files listed in the lock are integrated; platform shims are independently owned.
+   Corresponding source and the complete LGPL notice are included. The GPL CPU,
+   HLE, GPU and executor remain excluded.
 
 ## Sibling architecture audit
 
@@ -83,8 +88,12 @@ commit/remote yet, so its documents are context, not a pinned upstream dependenc
 No sibling runtime was executed or modified. After A1–A3 approval, the MIT root
 core was integrated through a sparse local checkout, pinned source hashes and a
 tracked patch; profiles remain excluded. No proprietary code or binaries are
-published. Original gameplay, GPU output, audible audio, controller operation,
-firmware boot and physical timing remain untested.
+published. Native startup now exercises initial kernel, devices, GE initialization,
+display setup and audio queue submission. Nonblack framebuffer presentations are
+now measured; the original legal screen and later 3D DC intro were visually inspected.
+Guest-driven ATRAC produces nonzero PCM consumed by Windows playback. Sustained
+correctness and auditory quality remain unqualified. Original gameplay, input-driven
+progression, firmware boot and physical timing remain unqualified.
 
 The real LEGO Batman module exposed an infinite auto-emitter loop: a direct JAL
 to an import emitted a return but continued the generation loop at the same PC.
@@ -107,3 +116,40 @@ The third patch uses an exact native lookup for targets absent from the prepared
 entry map, materializing the actual target PC first. Unknown targets remain explicit
 runtime failures. Independent J/JAL fixtures cover missing targets; no synthetic
 function, instruction interpreter or title-specific address replacement is added.
+
+Further original startup exposed mixed executable/data PRX segments, guest cache
+visibility, scheduler checkpoints and missing ADDI lowering. Ordered patches 4–8
+protect executable writes, preserve native preemption points, refine executable
+section ranges, model CPU data-cache versus physical-device visibility, and lower
+signed immediate addition with overflow detection. All eight patches were replayed
+in order against the pinned pristine source and every intermediate/final hash was
+verified. The ninth adds VFPU integer packing, using the instruction contracts in
+the [PSP VFPU documentation](https://pspdev.github.io/vfpu-docs/#vi2ucq): signed
+narrowing, negative clamping for unsigned outputs, source swizzle and destination
+masks with prefix consumption. It was also replayed from pristine source with all
+hashes verified. No upstream emulator implementation is incorporated. Contract
+regressions remain distinct from actual gameplay acceptance.
+
+The first longer session reached Allegrex's real 16 KiB scratchpad, absent from
+the candidate's main-RAM/EDRAM map. The tenth patch adds this separate directly
+accessed region at `0x00010000`, following the
+[hardware memory map](https://www.psdevwiki.com/psp/index.php?section=3&title=Tachyon).
+It does not replace an original allocator or redirect its addresses into main RAM.
+GE face orientation is cross-checked with the
+[PSPSDK front-face contract](https://github.com/pspdev/pspsdk/blob/36472d406d8428c71247bfeb037b994c0c094750/src/gu/sceGuFrontFace.c);
+the register inverts the public GU order and projected screen Y increases downward.
+
+Patches eleven and twelve add instruction-cache hit-invalidate miss handling and
+aligned physical uncached VFPU quad writeback. Prepared-code hits and cached
+streaming stores still stop explicitly. All twelve patches replay from the pinned
+pristine source with intermediate/final hashes checked. VFPU flush/sync are ordering
+boundaries in the synchronous backend, not evidence of hardware pipeline timing.
+
+The independently written software GE uses hardware observations documented in the
+[vertex pipeline](https://www.ppsspp.org/docs/psp-hardware/gpu/ge-vertex-pipeline/),
+[lighting](https://www.ppsspp.org/docs/psp-hardware/gpu/lighting/) and
+[raster pipeline](https://www.ppsspp.org/docs/psp-hardware/gpu/raster-pipeline/)
+references for carried attributes, clipping, material/light contracts and projected
+texture Q. No GPL renderer implementation or numerical lookup table is incorporated.
+Host reciprocal/rsqrt and floating-point interpolation remain fidelity limits;
+focused contract tests do not establish bit-exact GE behavior or gameplay.

@@ -1,0 +1,60 @@
+diff --git a/include/psprecomp/runtime.hpp b/include/psprecomp/runtime.hpp
+index 6c426e0..3804d5e 100644
+--- a/include/psprecomp/runtime.hpp
++++ b/include/psprecomp/runtime.hpp
+@@ -95,6 +95,7 @@ public:
+     [[nodiscard]] const std::string &stop_reason() const noexcept;
+ 
+     void unsupported(std::uint32_t pc, std::uint32_t instruction, const std::string &reason);
++    [[nodiscard]] bool aot_checkpoint(AllegrexContext &ctx, std::uint32_t pc);
+     void arithmetic_overflow(std::uint32_t pc, std::uint32_t instruction);
+     void invoke_import(std::string_view library, std::uint32_t nid, AllegrexContext &ctx);
+     // Generated import wrappers have a stable numeric slot. Resolve the
+diff --git a/src/runtime.cpp b/src/runtime.cpp
+index c4c9d99..5414efe 100644
+--- a/src/runtime.cpp
++++ b/src/runtime.cpp
+@@ -205,6 +205,15 @@ bool Runtime::account_dispatch_work(AllegrexContext &ctx, bool allow_preemption)
+     return run_starvation_boundary(ctx);
+ }
+ 
++bool Runtime::aot_checkpoint(AllegrexContext &ctx, std::uint32_t pc) {
++    ctx.pc = pc;
++    if (stopped_ || !account_dispatch_work(ctx, true) || stopped_) {
++        chain_context_invalidated_ = true;
++        return false;
++    }
++    return true;
++}
++
+ bool Runtime::invoke_chained_call(AllegrexContext &ctx, GuestMemory::AotFastView *shared_aot_mem) {
+ #if !defined(PSPRECOMP_AOT_PRODUCTION_FASTPATHS)
+     count_pc(ctx.pc);
+diff --git a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+index 6d0d373..38fae13 100644
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -88,6 +88,15 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
+     const auto imm = static_cast<std::int32_t>(d.immediate);
+     const auto uimm = static_cast<std::uint16_t>(d.immediate);
+     std::ostringstream out;
++    using K = psprecomp::OpcodeKind;
++    switch (d.kind) {
++    case K::Lw: case K::Lwl: case K::Lwr: case K::Sw: case K::Swl: case K::Swr:
++    case K::Lh: case K::Lhu: case K::Sh: case K::Lb: case K::Lbu: case K::Sb:
++    case K::Lwc1: case K::Swc1: case K::Lvs: case K::Svs: case K::Lvq: case K::Svq:
++        out << "    ctx.pc = " << psprecomp::hex32(pc) << "u;\n";
++        break;
++    default: break;
++    }
+     switch (d.kind) {
+     case psprecomp::OpcodeKind::Nop: out << "    // nop\n"; break;
+     case psprecomp::OpcodeKind::Sync:
+@@ -1004,6 +1013,7 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
+ 
+     for (const auto block_start : function.entry_labels) {
+         body << "L_" << psprecomp::hex32(block_start).substr(2) << ":\n";
++        body << "    if (!rt.aot_checkpoint(ctx, " << psprecomp::hex32(block_start) << "u)) return;\n";
+         std::uint32_t pc = block_start;
+         while (function.instructions.contains(pc)) {
+             if (pc != block_start && function.entry_labels.contains(pc)) {

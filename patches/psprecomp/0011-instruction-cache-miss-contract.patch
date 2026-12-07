@@ -1,0 +1,29 @@
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -513,6 +513,10 @@
+ void GuestMemory::cache_operation(std::uint32_t operation,std::uint32_t address) {
+     if(!data_cache_enabled_)throw Error("Guest CACHE requires the PSP CPU cache model");
+     switch(operation){
++    case 0x08:
++        // No compiled instruction can be cached outside the protected prepared-code ranges.
++        if(overlaps_code(canonical(address)&~63u,64))throw Error("Active instruction-cache invalidation requires verified code generations");
++        memory_barrier();break;
+     case 0x19:dcache_range(address,1,false,true);break;
+     case 0x1a:dcache_range(address,1,true,false);break;
+     case 0x1b:dcache_range(address,1,true,true);break;
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -1540,6 +1540,13 @@
+         const std::array<std::uint8_t,4> scratch_bytes{1,2,3,4};std::array<std::uint8_t,4> scratch_copy{};
+         scratch_memory.copy_in(0x00010010u,scratch_bytes);scratch_memory.copy_out(0x40010010u,scratch_copy);
+         require(scratch_copy==scratch_bytes && scratch_memory.raw_pointer(0x00013fffu,2)==nullptr,"Scratchpad bulk access and raw pointer bounds");
++        psprecomp::GuestMemory instruction_miss_memory;instruction_miss_memory.enable_data_cache();
++        instruction_miss_memory.store32(0x08900000u,0x12345678u);
++        instruction_miss_memory.cache_operation(0x08u,0x08900000u);
++        require(instruction_miss_memory.load32(0x08900000u)==0x12345678u && instruction_miss_memory.device_load32(0x08900000u)==0u,"Icache miss must not flush dirty data cache");
++        instruction_miss_memory.protect_executable(0x08804000u,4);
++        bool active_icache_rejected=false;try{instruction_miss_memory.cache_operation(0x08u,0x0880403fu);}catch(const psprecomp::Error&){active_icache_rejected=true;}
++        require(active_icache_rejected,"Active prepared-code invalidation must stop pending generation verification");
+         psprecomp::AllegrexContext immediate_context{};
+         immediate_context.gpr[8] = 32u;
+         require(immediate_context.execute_signed_add_immediate(8u, 8u, -16) && immediate_context.gpr[8] == 16u,

@@ -1,0 +1,87 @@
+--- a/include/psprecomp/decoder.hpp
++++ b/include/psprecomp/decoder.hpp
+@@ -7,7 +7,7 @@
+ 
+ enum class OpcodeKind {
+     Nop,
+-    Addiu, Slti, Sltiu, Andi, Ori, Xori, Lui,
++    Addi, Addiu, Slti, Sltiu, Andi, Ori, Xori, Lui,
+     Add, Addu, Sub, Subu, And, Or, Xor, Nor, Slt, Sltu, Max, Min, Movz, Movn,
+     Sll, Srl, Sra, Rotr, Sllv, Srlv, Srav, Rotrv, Clz, Clo, Ext, Ins, Seb, Seh, Bitrev, Wsbh, Wsbw, Sync,
+     Lw, Lwl, Lwr, Sw, Swl, Swr, Lh, Lhu, Sh, Lb, Lbu, Sb, Lwc1, Swc1, Cache,
+--- a/src/decoder.cpp
++++ b/src/decoder.cpp
+@@ -117,6 +117,7 @@
+     case 0x15: d.kind = OpcodeKind::Bnel; d.mnemonic = "bnel"; break;
+     case 0x16: d.kind = OpcodeKind::Blezl; d.mnemonic = "blezl"; break;
+     case 0x17: d.kind = OpcodeKind::Bgtzl; d.mnemonic = "bgtzl"; break;
++    case 0x08: d.kind = OpcodeKind::Addi; d.mnemonic = "addi"; break;
+     case 0x09: d.kind = OpcodeKind::Addiu; d.mnemonic = "addiu"; break;
+     case 0x0A: d.kind = OpcodeKind::Slti; d.mnemonic = "slti"; break;
+     case 0x0B: d.kind = OpcodeKind::Sltiu; d.mnemonic = "sltiu"; break;
+--- a/include/psprecomp/allegrex_context.hpp
++++ b/include/psprecomp/allegrex_context.hpp
+@@ -1413,6 +1413,16 @@
+         vfpu_ctrl[2] = 0u;
+     }
+ 
++    [[nodiscard]] bool execute_signed_add_immediate(std::uint32_t destination, std::uint32_t source,
++                                                    std::int16_t immediate) noexcept {
++        const std::int64_t value = static_cast<std::int32_t>(gpr[source & 31u]);
++        const auto result = value + immediate;
++        if (result < std::numeric_limits<std::int32_t>::min() ||
++            result > std::numeric_limits<std::int32_t>::max()) return false;
++        set_gpr(destination, static_cast<std::uint32_t>(result));
++        return true;
++    }
++
+     [[nodiscard]] bool execute_signed_add(std::uint32_t destination, std::uint32_t source_a,
+                                           std::uint32_t source_b) noexcept {
+         const std::int64_t result = static_cast<std::int64_t>(static_cast<std::int32_t>(gpr[source_a & 31u])) +
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -105,6 +105,11 @@
+     case psprecomp::OpcodeKind::Cache:
+         out << "    ctx.pc = " << psprecomp::hex32(pc) << "u;\n";
+         out << "    rt.memory().cache_operation(" << d.rt << "u, " << reg(d.rs) << " + static_cast<std::uint32_t>(" << imm << "));\n";
++        break;
++    case psprecomp::OpcodeKind::Addi:
++        out << "    if (!ctx.execute_signed_add_immediate(" << d.rt << "u, " << d.rs << "u, " << imm
++            << ")) { rt.arithmetic_overflow(" << psprecomp::hex32(pc) << "u, "
++            << psprecomp::hex32(d.word) << "u); return; }\n";
+         break;
+     case psprecomp::OpcodeKind::Addiu: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " + static_cast<std::uint32_t>(" << imm << "));\n"; break;
+     case psprecomp::OpcodeKind::Slti: out << "    ctx.set_gpr(" << d.rt << ", static_cast<std::int32_t>(" << reg(d.rs) << ") < " << imm << " ? 1u : 0u);\n"; break;
+--- a/src/program_analysis.cpp
++++ b/src/program_analysis.cpp
+@@ -134,6 +134,7 @@
+     case OpcodeKind::Lui:
+         set_constant_and_seed(constants, decoded.rt, uimm << 16u, seeds, ranges);
+         break;
++    case OpcodeKind::Addi:
+     case OpcodeKind::Addiu:
+         set_constant_and_seed(constants, decoded.rt,
+             lhs ? std::optional<std::uint32_t>(*lhs + static_cast<std::uint32_t>(simm)) : std::nullopt,
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -1506,6 +1506,20 @@
+                     horizontal_context.vfpu_ctrl[2] == 0u,
+                 "VFPU horizontal operation did not consume prefixes");
+ 
++        require(psprecomp::decode_allegrex(0x2108FFF0u).kind == psprecomp::OpcodeKind::Addi,
++                "ADDI must decode as signed immediate arithmetic");
++        psprecomp::AllegrexContext immediate_context{};
++        immediate_context.gpr[8] = 32u;
++        require(immediate_context.execute_signed_add_immediate(8u, 8u, -16) && immediate_context.gpr[8] == 16u,
++                "ADDI sign extension and source/destination aliasing");
++        immediate_context.gpr[8] = 0x7fffffffu; immediate_context.gpr[9] = 123u;
++        require(!immediate_context.execute_signed_add_immediate(9u, 8u, 1) && immediate_context.gpr[9] == 123u,
++                "ADDI positive overflow preserves destination");
++        immediate_context.gpr[8] = 0x80000000u;
++        require(!immediate_context.execute_signed_add_immediate(0u, 8u, -1) && immediate_context.gpr[0] == 0u,
++                "ADDI negative overflow must trap even with zero destination");
++        require(immediate_context.execute_signed_add_immediate(0u, 0u, 1) && immediate_context.gpr[0] == 0u,
++                "ADDI successful zero destination is discarded");
+         psprecomp::AllegrexContext arithmetic_context{};
+         arithmetic_context.set_gpr(8u, 12u);
+         arithmetic_context.set_gpr(9u, 5u);

@@ -52,4 +52,10 @@ foreach ($property in $dependency.source_sha256.PSObject.Properties) {
 foreach ($name in @('games','homebrew','firmware')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $root "content\$name") | Out-Null
 }
+foreach ($vendored in $lock.dependencies) {
+    if ($vendored.PSObject.Properties.Name -notcontains 'source_root') { continue }
+    foreach ($property in $vendored.source_sha256.PSObject.Properties) {
+        if ((Source-Hash (Join-Path (Join-Path $root $vendored.source_root) $property.Name)) -ne $property.Value) { throw "Unverified vendored source: $($property.Name)" }
+    }
+}
 Write-Output "Verified PSPRecomp $revision; no title profile selected."

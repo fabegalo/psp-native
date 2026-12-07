@@ -16,13 +16,18 @@ Projeto de pesquisa para um runtime PSP integrado, AOT Allegrex/VFPU genérico o
 e execução do firmware/XMB original. Código e documentação próprios: BSD-3-Clause.
 Windows x64 é o primeiro alvo; Linux x64 e macOS Apple Silicon vêm depois.
 
-**Estado atual: integração inicial de ferramentas de conteúdo e AOT.** Uma CLI C++20
-lê contêineres ISO9660/PBP sem montá-los ou modificá-los; o importador registra
-hashes e identifica a entrada ELF quando disponível. O núcleo MIT PSPRecomp aprovado
-analisa módulos ELF/PRX e gera C++ offline para compilação nativa. A preparação produz
-uma biblioteca estática, não uma sessão PSP executável. Serviços PSP, renderização GE,
-áudio/controles, boot de firmware e jogabilidade ainda não estão implementados aqui.
-Nenhum modelo está certificado. A1–A3 foram aprovadas em 07/12/2026.
+**Estado atual: integração do runtime nativo; jogabilidade não validada.** O importador
+C++20 e o núcleo MIT PSPRecomp aprovado preparam módulos ELF/PRX offline. Uma sessão
+nativa limitada executa a inicialização original do LEGO Batman através dos serviços
+de threads, memória, HLE e inicialização gráfica. Uma única máquina possui os serviços
+iniciais de kernel, mídia, GE, display, áudio e controles; contratos incompletos param
+explicitamente. A DLL ATRAC separada e o backend H.264 do Windows decodificam mídia
+original autorizada em verificações dos codecs. A tela legal e uma cena 3D posterior
+da introdução DC foram inspecionadas visualmente. O jogo já produz PCM ATRAC não
+silencioso consumido pelo dispositivo Windows; vídeo sustentado, qualidade auditiva
+e jogabilidade interativa continuam requisitos de integração. Firmware/XMB e suporte
+aos cinco modelos não estão validados.
+A1–A4 foram aprovadas em 07/12/2026.
 A compilação dos módulos gerados usa saída diagnóstica MSVC sem otimização
 (`/Od /Ob0`); builds otimizados e desempenho ainda não estão validados.
 
@@ -75,7 +80,10 @@ Firmware e software autorizados devem ser fornecidos localmente pelo usuário.
 Não distribuímos firmware, jogos, chaves, dumps, saves ou traduções proprietárias.
 O núcleo MIT PSPRecomp está fixado com hashes verificados de fontes e patches.
 [deps.lock.json](deps.lock.json) separa dependências integradas de referências auditadas.
-PPSSPP é referência técnica; não é executor nem runtime GPL importado.
+O núcleo GPL de execução, HLE e GPU do PPSSPP continua sendo apenas referência.
+A4 aprova explicitamente os arquivos ATRAC licenciados separadamente sob LGPL em
+uma DLL substituível e a API H.264 do Windows Media Foundation; veja os
+[avisos de terceiros](THIRD_PARTY_NOTICES.md).
 
 ## Compilar e preparar
 
@@ -89,6 +97,8 @@ cmake --build build --config Release --parallel 3
 ctest --test-dir build -C Release --output-on-failure
 ./scripts/import.ps1 -Source 'content/games/seu-jogo.iso'
 ./scripts/prepare.ps1 -Module '<caminho ELF informado pelo importador>'
+cmake --build build --config Release --target psp-session
+./build/Release/psp-session.exe '<pasta-preparada>/module.elf' 'content/games/seu-jogo.iso'
 ```
 
 Coloque jogos em `content/games`, homebrews opcionais em `content/homebrew` e firmware
@@ -96,5 +106,8 @@ em `content/firmware`; o bootstrap cria essas pastas ignoradas pelo Git. A inspe
 e extração também estão disponíveis em `build/Release/psp-native.exe`. O importador
 aceita arquivos, ainda não árvores de diretórios. Preparação de entradas criptografadas/
 comprimidas e extração PSAR de firmware continuam explicitamente não suportadas.
-Nenhum executável inicia uma sessão PSP ainda. Consulte a
+As sessões de diagnóstico têm limite padrão de 60 segundos; `PSP_NATIVE_SESSION_SECONDS`
+aceita inteiros de 1 a 3600 para execuções mais longas. Exigem exatamente o módulo
+compilado no executável. A ISO fornecida deve conter esse mesmo módulo original.
+Inicializar a sessão ou abrir o dispositivo de áudio não comprova jogabilidade. Consulte a
 [arquitetura aprovada](docs/architecture.md#approved-decisions) e os [critérios de aceitação](docs/testing.md).

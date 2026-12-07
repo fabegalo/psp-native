@@ -57,7 +57,27 @@ try {
         $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
         if (-not $unit.Contains('ctx.pc = 0x0880C000u') -or $unit.Contains('&recomp_unit_0002')) { throw 'Unprepared target must use exact native lookup with its real PC' }
     }
-    Write-Output 'Imports, VFPU transfers and explicit unprepared-target handoffs passed.'
+    foreach ($item in @(@(0xBE5B0000L,'cache_operation(27u, ctx.gpr[18]'),@(0xF8000002L,'device_copy_in(vfpu_address, vfpu_bytes)'))) {
+        U32 0x100 $item[0]
+        $generated = Generate "cache-$($item[0])"
+        $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+        if (-not $unit.Contains($item[1])) { throw 'Cache/writeback instruction lost its explicit runtime contract' }
+    }
+    foreach ($item in @(@(0xFFFF0000L,'ctx.eat_vfpu_prefixes(); // vnop'),@(0xFFFF0320L,'memory_barrier(); // vflush/vsync retain'),@(0xFFFF040DL,'memory_barrier(); // vflush/vsync retain'))) {
+        U32 0x100 $item[0]
+        $generated = Generate "vfpu-sync-$($item[0])"
+        $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+        if (-not $unit.Contains($item[1])) { throw 'VFPU synchronization lost its memory/prefix contract' }
+    }
+    U32 0x100 0x2108FFF0
+    $generated = Generate 'signed-immediate'
+    $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+    if (-not $unit.Contains('execute_signed_add_immediate(8u, 8u, -16)') -or -not $unit.Contains('rt.arithmetic_overflow(0x08804000u, 0x2108FFF0u)')) { throw 'ADDI lost its signed immediate or overflow boundary' }
+    U32 0x100 0xD03C8080L
+    $generated = Generate 'vfpu-integer-pack'
+    $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+    if (-not $unit.Contains('ctx.execute_vfpu_vi2x(0u, 0u, 4u, 0u)')) { throw 'VFPU integer packing lost its generic lowering' }
+    Write-Output 'Imports, VFPU transfers/packing, native targets, cache and signed immediate instruction contracts passed.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($root)
     if (-not $resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($resolved) -notlike 'psp-native-import-test-*') { throw 'Unsafe fixture cleanup path' }

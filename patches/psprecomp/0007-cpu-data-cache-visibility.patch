@@ -1,0 +1,287 @@
+diff --git a/include/psprecomp/guest_memory.hpp b/include/psprecomp/guest_memory.hpp
+index bf4513e..f97528d 100644
+--- a/include/psprecomp/guest_memory.hpp
++++ b/include/psprecomp/guest_memory.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <bit>
++#include <array>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
+@@ -53,6 +54,20 @@ public:
+     }
+     [[nodiscard]] bool contains(std::uint32_t address, std::size_t length = 1u) const noexcept;
+     void protect_executable(std::uint32_t address, std::size_t length);
++    void enable_data_cache();
++    void cache_operation(std::uint32_t operation,std::uint32_t address);
++    void dcache_range(std::uint32_t address,std::size_t length,bool writeback,bool invalidate);
++    void dcache_all(bool writeback,bool invalidate);
++    struct CacheStatistics {std::uint64_t hits{},misses{},writebacks{},invalidations{};};
++    [[nodiscard]] CacheStatistics cache_statistics() const noexcept {return cache_statistics_;}
++    [[nodiscard]] std::uint8_t device_load8(std::uint32_t a) const {return load8(canonical(a)|0x40000000u);}
++    [[nodiscard]] std::uint16_t device_load16(std::uint32_t a) const {return load16(canonical(a)|0x40000000u);}
++    [[nodiscard]] std::uint32_t device_load32(std::uint32_t a) const {return load32(canonical(a)|0x40000000u);}
++    void device_store8(std::uint32_t a,std::uint8_t v) {store8(canonical(a)|0x40000000u,v);}
++    void device_store16(std::uint32_t a,std::uint16_t v) {store16(canonical(a)|0x40000000u,v);}
++    void device_store32(std::uint32_t a,std::uint32_t v) {store32(canonical(a)|0x40000000u,v);}
++    void device_copy_in(std::uint32_t a,std::span<const std::uint8_t> v) {copy_in(canonical(a)|0x40000000u,v);}
++    void device_copy_out(std::uint32_t a,std::span<std::uint8_t> v) const {copy_out(canonical(a)|0x40000000u,v);}
+ 
+     // cached AOT memory view. Generated units contain hundreds to
+     // thousands of guest loads/stores each. Calling the inline GuestMemory
+@@ -68,21 +83,25 @@ public:
+     class AotFastView {
+     public:
+         [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint8_t aot_load8(std::uint32_t address) const {
++            if(owner_->data_cache_enabled_)return owner_->load8(address);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+             if (offset <= ram_limit8_) return ram_data_[offset];
+             return owner_->aot_load8_slow(address);
+         }
+         [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint16_t aot_load16(std::uint32_t address) const {
++            if(owner_->data_cache_enabled_)return owner_->load16(address);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+             if (offset <= ram_limit16_) return GuestMemory::read_le16(ram_data_ + offset);
+             return owner_->aot_load16_slow(address);
+         }
+         [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint32_t aot_load32(std::uint32_t address) const {
++            if(owner_->data_cache_enabled_)return owner_->load32(address);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+             if (offset <= ram_limit32_) return GuestMemory::read_le32(ram_data_ + offset);
+             return owner_->aot_load32_slow(address);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store8(std::uint32_t address, std::uint8_t value) const {
++            if(owner_->data_cache_enabled_){owner_->store8(address,value);return;}
+             owner_->check_write(address, 1u);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+@@ -96,6 +115,7 @@ public:
+             owner_->aot_store8_slow(address, value);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store16(std::uint32_t address, std::uint16_t value) const {
++            if(owner_->data_cache_enabled_){owner_->store16(address,value);return;}
+             owner_->check_write(address, 2u);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+@@ -109,6 +129,7 @@ public:
+             owner_->aot_store16_slow(address, value);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store32(std::uint32_t address, std::uint32_t value) const {
++            if(owner_->data_cache_enabled_){owner_->store32(address,value);return;}
+             owner_->check_write(address, 4u);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+@@ -159,16 +180,19 @@ public:
+     // accesses fall through to the out-of-line helpers, which keep exactly the
+     // behavior these functions had when they lived entirely in the .cpp.
+     [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint8_t aot_load8(std::uint32_t address) const {
++        if(data_cache_enabled_)return load8(address);
+         const std::uint32_t offset = ram_offset_of(address);
+         if (offset <= ram_limit8_) return ram_data_[offset];
+         return aot_load8_slow(address);
+     }
+     [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint16_t aot_load16(std::uint32_t address) const {
++        if(data_cache_enabled_)return load16(address);
+         const std::uint32_t offset = ram_offset_of(address);
+         if (offset <= ram_limit16_) return read_le16(ram_data_ + offset);
+         return aot_load16_slow(address);
+     }
+     [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint32_t aot_load32(std::uint32_t address) const {
++        if(data_cache_enabled_)return load32(address);
+         const std::uint32_t offset = ram_offset_of(address);
+         if (offset <= ram_limit32_) return read_le32(ram_data_ + offset);
+         return aot_load32_slow(address);
+@@ -176,6 +200,7 @@ public:
+     [[nodiscard]] std::uint32_t aot_load_word_left(std::uint32_t address, std::uint32_t existing) const;
+     [[nodiscard]] std::uint32_t aot_load_word_right(std::uint32_t address, std::uint32_t existing) const;
+     PSPRECOMP_MEMORY_FAST_PATH void aot_store8(std::uint32_t address, std::uint8_t value) {
++        if(data_cache_enabled_){store8(address,value);return;}
+         check_write(address, 1u);
+         const std::uint32_t offset = ram_offset_of(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+@@ -189,6 +214,7 @@ public:
+         aot_store8_slow(address, value);
+     }
+     PSPRECOMP_MEMORY_FAST_PATH void aot_store16(std::uint32_t address, std::uint16_t value) {
++        if(data_cache_enabled_){store16(address,value);return;}
+         check_write(address, 2u);
+         const std::uint32_t offset = ram_offset_of(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+@@ -202,6 +228,7 @@ public:
+         aot_store16_slow(address, value);
+     }
+     PSPRECOMP_MEMORY_FAST_PATH void aot_store32(std::uint32_t address, std::uint32_t value) {
++        if(data_cache_enabled_){store32(address,value);return;}
+         check_write(address, 4u);
+         const std::uint32_t offset = ram_offset_of(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+@@ -253,6 +280,15 @@ public:
+     [[nodiscard]] const std::vector<std::uint8_t> &vram_bytes() const noexcept;
+ 
+ private:
++    struct CacheLine {std::uint32_t address{};std::uint64_t age{};bool valid{},dirty{};std::array<std::uint8_t,64> bytes{};};
++    bool data_cache_enabled_{};
++    mutable std::array<std::array<CacheLine,2>,128> data_cache_{};
++    mutable CacheStatistics cache_statistics_{};
++    mutable std::uint64_t cache_age_{};
++    [[nodiscard]] bool cached(std::uint32_t address) const noexcept;
++    CacheLine& cache_line(std::uint32_t address) const;
++    void writeback_line(CacheLine& line) const;
++    void cache_write(std::uint32_t address,std::span<const std::uint8_t> bytes);
+     struct ProtectedCode { std::uint32_t first; std::uint64_t end; };
+     std::vector<ProtectedCode> protected_code_;
+     [[nodiscard]] bool overlaps_code(std::uint32_t address, std::size_t length) const noexcept;
+diff --git a/src/guest_memory.cpp b/src/guest_memory.cpp
+index 6a7a251..18022a6 100644
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -248,7 +248,7 @@ void GuestMemory::aot_copy_lz_match(std::uint32_t destination, std::uint32_t sou
+         for (std::uint32_t index = 0u; index < length; ++index)
+             aot_store8(destination + index, aot_load8(source + index));
+     };
+-    if (write_watch_enabled_) {
++    if (write_watch_enabled_ || data_cache_enabled_) {
+         bytewise_copy();
+         return;
+     }
+@@ -293,6 +293,7 @@ std::uint8_t *GuestMemory::raw_pointer(std::uint32_t address, std::size_t length
+ }
+ 
+ const std::uint8_t *GuestMemory::raw_pointer(std::uint32_t address, std::size_t length) const noexcept {
++    if(cached(address))return nullptr;
+     const std::uint32_t c = canonical(address);
+     if (is_vram_window(c)) {
+         const std::size_t offset = vram_offset(c);
+@@ -309,6 +310,7 @@ const std::uint8_t *GuestMemory::raw_pointer(std::uint32_t address, std::size_t
+ 
+ std::uint8_t GuestMemory::load8(std::uint32_t address) const {
+     const auto r = resolve(address, 1u);
++    if(cached(address))return cache_line(address).bytes[canonical(address)&63u];
+     return region_bytes(r.region)[r.offset];
+ }
+ std::uint16_t GuestMemory::load16(std::uint32_t address) const {
+@@ -334,6 +336,7 @@ std::uint32_t GuestMemory::load_word_right(std::uint32_t address, std::uint32_t
+ void GuestMemory::store8(std::uint32_t address, std::uint8_t value) {
+     check_write(address, 1u);
+     const auto r = resolve(address, 1u);
++    if(cached(address)){if(write_watch_enabled_)log_write_watch(address,1,"store8",load8(address),value);const std::array<std::uint8_t,1> bytes{value};cache_write(address,bytes);return;}
+     auto &data = region_bytes(r.region);
+     const std::uint8_t old = data[r.offset];
+     log_write_watch(address, 1u, "store8", old, value);
+@@ -341,6 +344,7 @@ void GuestMemory::store8(std::uint32_t address, std::uint8_t value) {
+ }
+ void GuestMemory::store16(std::uint32_t address, std::uint16_t value) {
+     check_write(address, 2u);
++    if(cached(address)){(void)resolve(address,2);if(write_watch_enabled_)log_write_watch(address,2,"store16",load16(address),value);const std::array<std::uint8_t,2> bytes{static_cast<std::uint8_t>(value),static_cast<std::uint8_t>(value>>8)};cache_write(address,bytes);return;}
+     const std::uint16_t old = load16(address);
+     log_write_watch(address, 2u, "store16", old, value);
+     const auto write_byte = [this](std::uint32_t byte_address, std::uint8_t byte) {
+@@ -352,6 +356,7 @@ void GuestMemory::store16(std::uint32_t address, std::uint16_t value) {
+ }
+ void GuestMemory::store32(std::uint32_t address, std::uint32_t value) {
+     check_write(address, 4u);
++    if(cached(address)){(void)resolve(address,4);if(write_watch_enabled_)log_write_watch(address,4,"store32",load32(address),value);const std::array<std::uint8_t,4> bytes{static_cast<std::uint8_t>(value),static_cast<std::uint8_t>(value>>8),static_cast<std::uint8_t>(value>>16),static_cast<std::uint8_t>(value>>24)};cache_write(address,bytes);return;}
+     const std::uint32_t old = load32(address);
+     log_write_watch(address, 4u, "store32", old, value);
+     const auto write_byte = [this](std::uint32_t byte_address, std::uint8_t byte) {
+@@ -383,6 +388,7 @@ void GuestMemory::copy_in(std::uint32_t address, std::span<const std::uint8_t> s
+     if (!contains(address, source.size()))
+         throw Error("Guest memory access outside PSP RAM/EDRAM at " + hex32(address));
+     log_write_watch(address, source.size(), "copy_in", 0u, 0u);
++    if(cached(address)){cache_write(address,source);return;}
+     std::size_t copied = 0u;
+     while (copied < source.size()) {
+         const std::uint32_t current = address + static_cast<std::uint32_t>(copied);
+@@ -397,6 +403,7 @@ void GuestMemory::copy_in(std::uint32_t address, std::span<const std::uint8_t> s
+ void GuestMemory::copy_out(std::uint32_t address, std::span<std::uint8_t> destination) const {
+     if (!contains(address, destination.size()))
+         throw Error("Guest memory access outside PSP RAM/EDRAM at " + hex32(address));
++    if(cached(address)){std::size_t copied=0;while(copied<destination.size()){const auto current=address+static_cast<std::uint32_t>(copied);auto& line=cache_line(current);const auto start=canonical(current)&63u;const auto count=std::min<std::size_t>(64-start,destination.size()-copied);std::copy_n(line.bytes.begin()+start,count,destination.begin()+copied);copied+=count;}return;}
+     std::size_t copied = 0u;
+     while (copied < destination.size()) {
+         const std::uint32_t current = address + static_cast<std::uint32_t>(copied);
+@@ -413,6 +420,7 @@ void GuestMemory::zero(std::uint32_t address, std::size_t length) {
+     if (!contains(address, length))
+         throw Error("Guest memory access outside PSP RAM/EDRAM at " + hex32(address));
+     log_write_watch(address, length, "zero", 0u, 0u);
++    if(cached(address)){const std::array<std::uint8_t,64> bytes{};for(std::size_t cleared=0;cleared<length;){const auto count=std::min<std::size_t>(64,length-cleared);cache_write(address+static_cast<std::uint32_t>(cleared),std::span(bytes).first(count));cleared+=count;}return;}
+     std::size_t cleared = 0u;
+     while (cleared < length) {
+         const std::uint32_t current = address + static_cast<std::uint32_t>(cleared);
+@@ -453,4 +461,53 @@ void GuestMemory::protect_executable(std::uint32_t address, std::size_t length)
+ }
+ const std::vector<std::uint8_t> &GuestMemory::vram_bytes() const noexcept { return vram_; }
+ 
++void GuestMemory::enable_data_cache() {
++    if(data_cache_enabled_)return;
++    data_cache_enabled_=true;
++}
++bool GuestMemory::cached(std::uint32_t address) const noexcept {
++    return data_cache_enabled_ && !(address&0x40000000u) && (address&0xe0000000u)!=0xa0000000u;
++}
++void GuestMemory::writeback_line(CacheLine& line) const {
++    if(!line.valid||!line.dirty)return;
++    const auto region=resolve(line.address,64);
++    auto& physical=const_cast<GuestMemory*>(this)->region_bytes(region.region);
++    std::copy(line.bytes.begin(),line.bytes.end(),physical.begin()+region.offset);
++    line.dirty=false;++cache_statistics_.writebacks;
++}
++GuestMemory::CacheLine& GuestMemory::cache_line(std::uint32_t address) const {
++    const auto tag=canonical(address)&~63u;auto& set=data_cache_[(tag>>6)&127u];
++    for(auto& line:set)if(line.valid&&line.address==tag){line.age=++cache_age_;++cache_statistics_.hits;return line;}
++    auto* selected=&set[0];
++    for(auto& line:set){if(!line.valid){selected=&line;break;}if(line.age<selected->age)selected=&line;}
++    writeback_line(*selected);const auto region=resolve(tag,64);const auto& physical=region_bytes(region.region);
++    std::copy_n(physical.begin()+region.offset,64,selected->bytes.begin());selected->address=tag;selected->valid=true;selected->dirty=false;selected->age=++cache_age_;++cache_statistics_.misses;return *selected;
++}
++void GuestMemory::cache_write(std::uint32_t address,std::span<const std::uint8_t> bytes) {
++    for(std::size_t copied=0;copied<bytes.size();) {
++        const auto current=address+static_cast<std::uint32_t>(copied);auto& line=cache_line(current);const auto start=canonical(current)&63u;
++        const auto count=std::min<std::size_t>(64-start,bytes.size()-copied);
++        std::copy_n(bytes.begin()+copied,count,line.bytes.begin()+start);line.dirty=true;copied+=count;
++    }
++}
++void GuestMemory::dcache_range(std::uint32_t address,std::size_t length,bool writeback,bool invalidate) {
++    if(!length)return;
++    const auto first=canonical(address)&~63u;const std::uint64_t end=std::uint64_t(canonical(address))+length;
++    for(auto& set:data_cache_)for(auto& line:set)if(line.valid&&line.address>=first&&line.address<end){if(writeback)writeback_line(line);if(invalidate){line.valid=false;line.dirty=false;++cache_statistics_.invalidations;}}
++    memory_barrier();
++}
++void GuestMemory::dcache_all(bool writeback,bool invalidate) {
++    for(auto& set:data_cache_)for(auto& line:set)if(line.valid){if(writeback)writeback_line(line);if(invalidate){line.valid=false;line.dirty=false;++cache_statistics_.invalidations;}}
++    memory_barrier();
++}
++void GuestMemory::cache_operation(std::uint32_t operation,std::uint32_t address) {
++    if(!data_cache_enabled_)throw Error("Guest CACHE requires the PSP CPU cache model");
++    switch(operation){
++    case 0x19:dcache_range(address,1,false,true);break;
++    case 0x1a:dcache_range(address,1,true,false);break;
++    case 0x1b:dcache_range(address,1,true,true);break;
++    default:throw Error("Unsupported Allegrex CACHE operation "+hex32(operation));
++    }
++}
++
+ } // namespace psprecomp
+diff --git a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+index 38fae13..ae4662d 100644
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -104,7 +104,7 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
+         break;
+     case psprecomp::OpcodeKind::Cache:
+         out << "    ctx.pc = " << psprecomp::hex32(pc) << "u;\n";
+-        out << psprecomp::codegen::memory_ordering_statement(d.kind);
++        out << "    rt.memory().cache_operation(" << d.rt << "u, " << reg(d.rs) << " + static_cast<std::uint32_t>(" << imm << "));\n";
+         break;
+     case psprecomp::OpcodeKind::Addiu: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " + static_cast<std::uint32_t>(" << imm << "));\n"; break;
+     case psprecomp::OpcodeKind::Slti: out << "    ctx.set_gpr(" << d.rt << ", static_cast<std::int32_t>(" << reg(d.rs) << ") < " << imm << " ? 1u : 0u);\n"; break;
+@@ -778,6 +778,7 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
+         break;
+     }
+     case psprecomp::OpcodeKind::Svq: {
++        if(d.word&2u){out << "    ctx.pc = " << psprecomp::hex32(pc) << "u; rt.stop(\"Unsupported VFPU streaming writeback contract\"); return;\n";break;}
+         const std::int32_t offset = static_cast<std::int16_t>(d.word & 0xFFFCu);
+         const std::uint32_t vector_register = ((d.word >> 16u) & 0x1Fu) | ((d.word & 1u) << 5u);
+         out << "    { float vfpu_value[4]{}; ctx.read_vfpu_vector(vfpu_value, " << vector_register << "u, 4u);\n"

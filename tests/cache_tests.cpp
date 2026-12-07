@@ -1,0 +1,43 @@
+#include "psprecomp/guest_memory.hpp"
+#include <array>
+#include <iostream>
+#include <stdexcept>
+#include <utility>
+
+void require(bool value) {if(!value)throw std::runtime_error("PSP data-cache visibility regression");}
+int main() {
+    try {
+        psprecomp::GuestMemory memory;constexpr unsigned address=0x08810000;
+        memory.store32(address,1);memory.enable_data_cache();auto fast=memory.aot_fast_view();
+        fast.aot_store32(address,2);require(memory.load32(address|0x80000000)==2);
+        require(memory.device_load32(address)==1&&memory.load32(address|0x40000000)==1);
+        memory.cache_operation(0x1a,address);require(memory.device_load32(address)==2);
+        memory.device_store32(address,3);require(memory.load32(address)==2);
+        memory.cache_operation(0x19,address);require(memory.load32(address)==3);
+        memory.aot_store32(address,4);memory.device_store32(address,5);
+        memory.cache_operation(0x1b,address);require(memory.device_load32(address)==4&&memory.load32(address)==4);
+        memory.aot_store8(address+63,0xab);fast.aot_store16(address+64,0x1234);memory.store32(address+126,0xdeadbeef);
+        memory.dcache_range(address,192,true,true);
+        require(memory.device_load8(address+63)==0xab&&memory.device_load16(address+64)==0x1234&&memory.device_load32(address+126)==0xdeadbeef);
+        memory.store8(address,7);memory.aot_copy_lz_match(address+1,address,130);
+        require(memory.load8(address+130)==7&&memory.device_load8(address+130)!=7);
+        memory.dcache_all(true,true);require(memory.device_load8(address+130)==7);
+        std::array<std::uint8_t,128> input{};input.fill(42);memory.copy_in(address+17,input);
+        std::array<std::uint8_t,128> output{};memory.copy_out(address+17,output);require(output==input);
+        memory.zero(address+31,80);memory.dcache_all(true,true);
+        for(unsigned i=0;i<128;++i)require(memory.device_load8(address+17+i)==(i>=14&&i<94?0:42));
+        require(!memory.raw_pointer(address,4)&&!std::as_const(memory).raw_pointer(address,4)&&memory.raw_pointer(address|0x40000000,4));
+        memory.protect_executable(address+256,64);bool rejected=false;
+        try{fast.aot_store32(address+256,123);}catch(const std::exception&){rejected=true;}require(rejected);
+        rejected=false;try{memory.device_store32(address+256,123);}catch(const std::exception&){rejected=true;}require(rejected);
+        rejected=false;try{memory.cache_operation(0x1f,address);}catch(const std::exception&){rejected=true;}require(rejected);
+        require(memory.cache_statistics().writebacks>0&&memory.cache_statistics().invalidations>0);
+        std::array<std::uint8_t,16> quad{};for(unsigned i=0;i<quad.size();++i)quad[i]=static_cast<std::uint8_t>(i);
+        require(memory.load32(address+512)==0);memory.device_copy_in((address+512)|0x40000000,quad);
+        require(memory.device_load32(address+512)==0x03020100&&memory.load32(address+512)==0);
+        memory.cache_operation(0x19,address+512);require(memory.load32(address+512)==0x03020100);
+        memory.store32(address+512,0xdeadbeef);memory.memory_barrier();require(memory.device_load32(address+512)==0x03020100);
+        rejected=false;try{memory.device_copy_in(address+248,quad);}catch(const std::exception&){rejected=true;}require(rejected&&memory.device_load32(address+248)==0);
+        std::cout<<"Cached/uncached aliases, physical DMA visibility, writeback/invalidate, AOT/bulk paths and executable guards passed\n";return 0;
+    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}

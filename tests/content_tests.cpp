@@ -1,4 +1,5 @@
 #include "content.hpp"
+#include <array>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -30,6 +31,12 @@ int main() {
             pspnative::Content c(root/"input.pbp");
             require(c.container()=="pbp" && c.entries().size()==1);
             require(c.entries()[0].path=="DATA.PSP" && c.format(c.entries()[0])=="elf");
+            std::array<std::uint8_t,8> bytes{};
+            require(c.read_entry(0,1,bytes)==3 && bytes[0]=='E' && bytes[2]=='F' && bytes[3]==0);
+            require(c.read_entry(0,4,bytes)==0 && c.read_entry(0,UINT64_MAX,bytes)==0);
+            bool invalid=false;
+            try { c.read_entry(1,0,bytes); } catch (const std::exception&) { invalid=true; }
+            require(invalid);
             c.extract(c.entries()[0], root/"payload");
             require(std::filesystem::file_size(root/"payload")==4);
             bool rejected=false;

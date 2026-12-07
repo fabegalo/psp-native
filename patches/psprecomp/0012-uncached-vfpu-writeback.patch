@@ -1,0 +1,73 @@
+--- a/src/decoder.cpp
++++ b/src/decoder.cpp
+@@ -271,8 +271,10 @@
+         d.mnemonic = "vfpu";
+         break;
+     case 0x3F:
+-        d.kind = OpcodeKind::Vflush;
+-        d.mnemonic = "vflush";
++        if ((word & 0xffff0000u) == 0xffff0000u) {
++            d.kind = OpcodeKind::Vflush;
++            d.mnemonic = word == 0xffff0000u ? "vnop" : word == 0xffff040du ? "vflush" : "vsync";
++        } else { d.kind = OpcodeKind::Unsupported; d.mnemonic = "reserved-vfpu7"; }
+         break;
+     case 0x37: {
+         const std::uint32_t type = (word >> 23u) & 7u;
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -327,10 +327,11 @@
+         break;
+     }
+     case psprecomp::OpcodeKind::Vflush:
+-        if ((d.word & 0xFFFF0000u) == 0xFFFF0000u) {
+-            out << "    // vflush: architectural no-op that retains VFPU prefixes\n";
++        if (d.word == 0xffff0000u) {
++            out << "    ctx.eat_vfpu_prefixes(); // vnop consumes prefixes\n";
+         } else {
+-            out << "    ctx.eat_vfpu_prefixes(); // VFPU sync/no-op consumes prefixes\n";
++            // VFPU operations and uncached stores complete synchronously in this runtime.
++            out << "    rt.memory().memory_barrier(); // vflush/vsync retain prefixes\n";
+         }
+         break;
+     case psprecomp::OpcodeKind::Vpfx: {
+@@ -791,12 +792,19 @@
+         break;
+     }
+     case psprecomp::OpcodeKind::Svq: {
+-        if(d.word&2u){out << "    ctx.pc = " << psprecomp::hex32(pc) << "u; rt.stop(\"Unsupported VFPU streaming writeback contract\"); return;\n";break;}
+         const std::int32_t offset = static_cast<std::int16_t>(d.word & 0xFFFCu);
+         const std::uint32_t vector_register = ((d.word >> 16u) & 0x1Fu) | ((d.word & 1u) << 5u);
+         out << "    { float vfpu_value[4]{}; ctx.read_vfpu_vector(vfpu_value, " << vector_register << "u, 4u);\n"
+             << "      const std::uint32_t vfpu_address = " << reg(d.rs) << " + static_cast<std::uint32_t>(" << offset << ");\n"
+-            << "      rt.memory().aot_store32(vfpu_address + 0u, std::bit_cast<std::uint32_t>(vfpu_value[0]));\n"
++            << "      if ((vfpu_address & 15u) || !rt.memory().contains(vfpu_address, 16u)) { rt.stop(\"Invalid VFPU quad store range/alignment\"); return; }\n";
++        if (d.word & 2u) {
++            out << "      if (!(vfpu_address & 0x40000000u) && (vfpu_address & 0xe0000000u) != 0xa0000000u) { rt.stop(\"Cached VFPU writeback contract requires implementation\"); return; }\n"
++                << "      std::array<std::uint8_t, 16> vfpu_bytes{};\n"
++                << "      for (unsigned i = 0; i < 4; ++i) { const auto bits = std::bit_cast<std::uint32_t>(vfpu_value[i]); for (unsigned b = 0; b < 4; ++b) vfpu_bytes[i * 4 + b] = static_cast<std::uint8_t>(bits >> (8 * b)); }\n"
++                << "      rt.memory().device_copy_in(vfpu_address, vfpu_bytes); }\n";
++            break;
++        }
++        out << "      rt.memory().aot_store32(vfpu_address + 0u, std::bit_cast<std::uint32_t>(vfpu_value[0]));\n"
+             << "      rt.memory().aot_store32(vfpu_address + 4u, std::bit_cast<std::uint32_t>(vfpu_value[1]));\n"
+             << "      rt.memory().aot_store32(vfpu_address + 8u, std::bit_cast<std::uint32_t>(vfpu_value[2]));\n"
+             << "      rt.memory().aot_store32(vfpu_address + 12u, std::bit_cast<std::uint32_t>(vfpu_value[3])); }\n";
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -851,11 +851,13 @@
+         require(psprecomp::decode_allegrex(0x7CA8FE04u).kind == psprecomp::OpcodeKind::Ins, "INS decode failed");
+         require(psprecomp::decode_allegrex(0x7CA83A00u).kind == psprecomp::OpcodeKind::Ext, "EXT decode failed");
+         require(psprecomp::decode_allegrex(0x0000000Fu).kind == psprecomp::OpcodeKind::Sync, "SYNC decode failed");
+-        const auto vflush = psprecomp::decode_allegrex(0xFFFF0000u);
++        const auto vflush = psprecomp::decode_allegrex(0xFFFF040Du);
+         require(vflush.kind == psprecomp::OpcodeKind::Vflush && vflush.mnemonic == "vflush",
+                 "VFLUSH decode failed");
+-        require(psprecomp::decode_allegrex(0xFC000000u).kind == psprecomp::OpcodeKind::Vflush,
+-                "VFPU sync/no-op decode failed");
++        require(psprecomp::decode_allegrex(0xFC000000u).kind == psprecomp::OpcodeKind::Unsupported,
++                "Reserved VFPU7 encoding must not become a sync/no-op");
++        require(psprecomp::decode_allegrex(0xFFFF0000u).mnemonic == "vnop" &&
++                psprecomp::decode_allegrex(0xFFFF0320u).mnemonic == "vsync", "VFPU sync/no-op instruction identities");
+         require(psprecomp::decode_allegrex(0x01A67804u).kind == psprecomp::OpcodeKind::Sllv,
+                 "SLLV decode failed");
+         require(psprecomp::decode_allegrex(0x03381006u).kind == psprecomp::OpcodeKind::Srlv,

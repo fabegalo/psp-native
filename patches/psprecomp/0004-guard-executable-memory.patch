@@ -1,0 +1,223 @@
+diff --git a/include/psprecomp/guest_memory.hpp b/include/psprecomp/guest_memory.hpp
+index 62b6aca..bf4513e 100644
+--- a/include/psprecomp/guest_memory.hpp
++++ b/include/psprecomp/guest_memory.hpp
+@@ -52,6 +52,7 @@ public:
+         return address & 0x1FFFFFFFu;
+     }
+     [[nodiscard]] bool contains(std::uint32_t address, std::size_t length = 1u) const noexcept;
++    void protect_executable(std::uint32_t address, std::size_t length);
+ 
+     // cached AOT memory view. Generated units contain hundreds to
+     // thousands of guest loads/stores each. Calling the inline GuestMemory
+@@ -82,6 +83,7 @@ public:
+             return owner_->aot_load32_slow(address);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store8(std::uint32_t address, std::uint8_t value) const {
++            owner_->check_write(address, 1u);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+             if (offset <= ram_limit8_) {
+@@ -94,6 +96,7 @@ public:
+             owner_->aot_store8_slow(address, value);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store16(std::uint32_t address, std::uint16_t value) const {
++            owner_->check_write(address, 2u);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+             if (offset <= ram_limit16_) {
+@@ -106,6 +109,7 @@ public:
+             owner_->aot_store16_slow(address, value);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store32(std::uint32_t address, std::uint32_t value) const {
++            owner_->check_write(address, 4u);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+             if (offset <= ram_limit32_) {
+@@ -172,6 +176,7 @@ public:
+     [[nodiscard]] std::uint32_t aot_load_word_left(std::uint32_t address, std::uint32_t existing) const;
+     [[nodiscard]] std::uint32_t aot_load_word_right(std::uint32_t address, std::uint32_t existing) const;
+     PSPRECOMP_MEMORY_FAST_PATH void aot_store8(std::uint32_t address, std::uint8_t value) {
++        check_write(address, 1u);
+         const std::uint32_t offset = ram_offset_of(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+         if (offset <= ram_limit8_) {
+@@ -184,6 +189,7 @@ public:
+         aot_store8_slow(address, value);
+     }
+     PSPRECOMP_MEMORY_FAST_PATH void aot_store16(std::uint32_t address, std::uint16_t value) {
++        check_write(address, 2u);
+         const std::uint32_t offset = ram_offset_of(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+         if (offset <= ram_limit16_) {
+@@ -196,6 +202,7 @@ public:
+         aot_store16_slow(address, value);
+     }
+     PSPRECOMP_MEMORY_FAST_PATH void aot_store32(std::uint32_t address, std::uint32_t value) {
++        check_write(address, 4u);
+         const std::uint32_t offset = ram_offset_of(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+         if (offset <= ram_limit32_) {
+@@ -246,6 +253,10 @@ public:
+     [[nodiscard]] const std::vector<std::uint8_t> &vram_bytes() const noexcept;
+ 
+ private:
++    struct ProtectedCode { std::uint32_t first; std::uint64_t end; };
++    std::vector<ProtectedCode> protected_code_;
++    [[nodiscard]] bool overlaps_code(std::uint32_t address, std::size_t length) const noexcept;
++    void check_write(std::uint32_t address, std::size_t length) const;
+     enum class Region { Vram, Ram };
+     struct ResolvedAddress {
+         Region region;
+diff --git a/src/guest_memory.cpp b/src/guest_memory.cpp
+index 092265b..6a7a251 100644
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -234,6 +234,7 @@ void GuestMemory::aot_store_word_right(std::uint32_t address, std::uint32_t valu
+ 
+ void GuestMemory::aot_copy_lz_match(std::uint32_t destination, std::uint32_t source,
+                                     std::uint32_t length) {
++    check_write(destination, length);
+     if (length == 0u) return;
+ 
+     const std::uint32_t canonical_destination = canonical(destination);
+@@ -286,6 +287,7 @@ void GuestMemory::aot_copy_lz_match(std::uint32_t destination, std::uint32_t sou
+ }
+ 
+ std::uint8_t *GuestMemory::raw_pointer(std::uint32_t address, std::size_t length) noexcept {
++    if (overlaps_code(address, length)) return nullptr;
+     return const_cast<std::uint8_t *>(
+         static_cast<const GuestMemory *>(this)->raw_pointer(address, length));
+ }
+@@ -330,6 +332,7 @@ std::uint32_t GuestMemory::load_word_right(std::uint32_t address, std::uint32_t
+     return (existing & (0xFFFFFF00u << (24u - shift))) | (memory_word >> shift);
+ }
+ void GuestMemory::store8(std::uint32_t address, std::uint8_t value) {
++    check_write(address, 1u);
+     const auto r = resolve(address, 1u);
+     auto &data = region_bytes(r.region);
+     const std::uint8_t old = data[r.offset];
+@@ -337,6 +340,7 @@ void GuestMemory::store8(std::uint32_t address, std::uint8_t value) {
+     data[r.offset] = value;
+ }
+ void GuestMemory::store16(std::uint32_t address, std::uint16_t value) {
++    check_write(address, 2u);
+     const std::uint16_t old = load16(address);
+     log_write_watch(address, 2u, "store16", old, value);
+     const auto write_byte = [this](std::uint32_t byte_address, std::uint8_t byte) {
+@@ -347,6 +351,7 @@ void GuestMemory::store16(std::uint32_t address, std::uint16_t value) {
+     write_byte(address + 1u, static_cast<std::uint8_t>((value >> 8u) & 0xFFu));
+ }
+ void GuestMemory::store32(std::uint32_t address, std::uint32_t value) {
++    check_write(address, 4u);
+     const std::uint32_t old = load32(address);
+     log_write_watch(address, 4u, "store32", old, value);
+     const auto write_byte = [this](std::uint32_t byte_address, std::uint8_t byte) {
+@@ -374,6 +379,7 @@ void GuestMemory::memory_barrier() const noexcept {
+     std::atomic_thread_fence(std::memory_order_seq_cst);
+ }
+ void GuestMemory::copy_in(std::uint32_t address, std::span<const std::uint8_t> source) {
++    check_write(address, source.size());
+     if (!contains(address, source.size()))
+         throw Error("Guest memory access outside PSP RAM/EDRAM at " + hex32(address));
+     log_write_watch(address, source.size(), "copy_in", 0u, 0u);
+@@ -403,6 +409,7 @@ void GuestMemory::copy_out(std::uint32_t address, std::span<std::uint8_t> destin
+     }
+ }
+ void GuestMemory::zero(std::uint32_t address, std::size_t length) {
++    check_write(address, length);
+     if (!contains(address, length))
+         throw Error("Guest memory access outside PSP RAM/EDRAM at " + hex32(address));
+     log_write_watch(address, length, "zero", 0u, 0u);
+@@ -427,6 +434,23 @@ std::string GuestMemory::read_c_string(std::uint32_t address, std::size_t max_le
+     throw Error("Unterminated guest string at " + hex32(address));
+ }
+ const std::vector<std::uint8_t> &GuestMemory::bytes() const noexcept { return bytes_; }
++bool GuestMemory::overlaps_code(std::uint32_t address, std::size_t length) const noexcept {
++    if (!length) return false;
++    const auto first = canonical(address);
++    for (const auto &range : protected_code_)
++        if (first < range.end && (first >= range.first || length > range.first - first)) return true;
++    return false;
++}
++void GuestMemory::check_write(std::uint32_t address, std::size_t length) const {
++    if (overlaps_code(address, length))
++        throw Error("Unprepared executable write at " + hex32(address) + "; offline code variant required");
++}
++void GuestMemory::protect_executable(std::uint32_t address, std::size_t length) {
++    const auto first = canonical(address);
++    if (first < kPhysicalBase || !contains(first, length) || length > bytes_.size())
++        throw Error("Executable protection outside main RAM at " + hex32(address));
++    if (length) protected_code_.push_back({first, static_cast<std::uint64_t>(first) + length});
++}
+ const std::vector<std::uint8_t> &GuestMemory::vram_bytes() const noexcept { return vram_; }
+ 
+ } // namespace psprecomp
+diff --git a/include/psprecomp/codegen_policy.hpp b/include/psprecomp/codegen_policy.hpp
+index 66bca70..418bdd3 100644
+--- a/include/psprecomp/codegen_policy.hpp
++++ b/include/psprecomp/codegen_policy.hpp
+@@ -6,16 +6,13 @@
+ 
+ namespace psprecomp::codegen {
+ 
+-// PSP cache-maintenance instructions operate on a cache that does not exist in
+-// the native host mapping.  Guest RAM is already coherent, so CACHE is only a
+-// hint here and must not become a host synchronization point.  SYNC remains a
+-// real ordering operation.
++// Unknown guest cache visibility must never silently inherit host coherence.
+ [[nodiscard]] constexpr std::string_view memory_ordering_statement(OpcodeKind kind) noexcept {
+     switch (kind) {
+     case OpcodeKind::Sync:
+         return "    rt.memory().memory_barrier();\n";
+     case OpcodeKind::Cache:
+-        return "    // PSP CACHE is a no-op in coherent host memory.\n";
++        return "    rt.stop(\"Unsupported guest CACHE contract\"); return;\n";
+     default:
+         return {};
+     }
+diff --git a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+index 1300223..6d0d373 100644
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -1,4 +1,5 @@
+ #include "psprecomp/common.hpp"
++#include "psprecomp/sha256.hpp"
+ #include "psprecomp/decoder.hpp"
+ #include "psprecomp/codegen_policy.hpp"
+ #include "psprecomp/elf32.hpp"
+@@ -90,7 +91,10 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
+     switch (d.kind) {
+     case psprecomp::OpcodeKind::Nop: out << "    // nop\n"; break;
+     case psprecomp::OpcodeKind::Sync:
++        out << psprecomp::codegen::memory_ordering_statement(d.kind);
++        break;
+     case psprecomp::OpcodeKind::Cache:
++        out << "    ctx.pc = " << psprecomp::hex32(pc) << "u;\n";
+         out << psprecomp::codegen::memory_ordering_statement(d.kind);
+         break;
+     case psprecomp::OpcodeKind::Addiu: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " + static_cast<std::uint32_t>(" << imm << "));\n"; break;
+@@ -1596,6 +1600,8 @@ int generate_auto(const std::filesystem::path &elf_path,
+ 
+     std::ostringstream report;
+     report << "{\n"
++           << "  \"source_sha256\": \"" << psprecomp::sha256_file(elf_path) << "\",\n"
++           << "  \"load_base\": \"" << psprecomp::hex32(load_base) << "\",\n"
+            << "  \"mode\": \"automatic_global_cfg\",\n"
+            << "  \"emission\": \"single_copy_basic_blocks\",\n"
+            << "  \"partitioning\": \"fixed_executable_address_span\",\n"
+diff --git a/tests/test_main.cpp b/tests/test_main.cpp
+index 79d190a..bd6739a 100644
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -901,8 +901,8 @@ int main() {
+         const auto cache_codegen = psprecomp::codegen::memory_ordering_statement(psprecomp::OpcodeKind::Cache);
+         require(sync_codegen.find("memory_barrier") != std::string_view::npos,
+                 "SYNC codegen must retain a host memory fence");
+-        require(cache_codegen.find("memory_barrier") == std::string_view::npos,
+-                "CACHE codegen must remain a coherent-memory no-op");
++        require(cache_codegen.find("rt.stop") != std::string_view::npos,
++                "Unimplemented CACHE must stop explicitly");
+         const auto bltzal = psprecomp::decode_allegrex(0x05500027u);
+         require(bltzal.kind == psprecomp::OpcodeKind::Bltzal && bltzal.rs == 10u && bltzal.has_delay_slot(),
+                 "BLTZAL decode failed");

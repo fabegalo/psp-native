@@ -14,6 +14,9 @@ core without title profiles, authentic firmware plus explicit faithful HLE, one
 machine process and software GE first. Present alternatives and wait for validation
 before NEW architectural choices. Record decisions in docs/architecture.md.
 Do not request renewed approval for settled choices or routine fixes.
+The maintainer also approved A4 on 2026-12-07: a separate replaceable ATRAC
+LGPL-2.1-or-later DLL with corresponding source/notices, and Windows Media
+Foundation for H.264. This does not authorize PPSSPP's GPL execution/HLE/GE code.
 
 ## Shared architecture
 

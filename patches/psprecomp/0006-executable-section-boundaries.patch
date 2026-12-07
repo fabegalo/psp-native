@@ -1,0 +1,51 @@
+diff --git a/src/program_analysis.cpp b/src/program_analysis.cpp
+index 6442e69..f52b980 100644
+--- a/src/program_analysis.cpp
++++ b/src/program_analysis.cpp
+@@ -1,4 +1,5 @@
+ #include "psprecomp/program_analysis.hpp"
++#include "psprecomp/common.hpp"
+ 
+ #include "psprecomp/decoder.hpp"
+ 
+@@ -13,17 +14,37 @@ namespace psprecomp {
+ namespace {
+ 
+ std::vector<ExecutableRange> executable_ranges_for(const Elf32Image &elf, std::uint32_t load_base) {
+-    std::vector<ExecutableRange> ranges;
++    std::vector<ExecutableRange> segments;
+     for (std::size_t i = 0; i < elf.segments().size(); ++i) {
+         const auto &segment = elf.segments()[i];
+         if (segment.type != 1u || (segment.flags & 1u) == 0u || segment.file_size == 0u) continue;
+         const std::uint32_t start = elf.segment_runtime_address(i, load_base);
+         const std::uint64_t end64 = static_cast<std::uint64_t>(start) + segment.file_size;
+         if (end64 > std::numeric_limits<std::uint32_t>::max()) continue;
+-        ranges.push_back({start, static_cast<std::uint32_t>(end64)});
++        segments.push_back({start, static_cast<std::uint32_t>(end64)});
++    }
++    std::vector<ExecutableRange> ranges;
++    for (const auto &section : elf.sections()) {
++        if ((section.flags & 6u) != 6u || section.size == 0u) continue;
++        const auto first = elf.section_runtime_address(section, load_base);
++        const std::uint64_t last = std::uint64_t(first) + section.size;
++        if (section.type != 1u || (first & 3u) || (section.size & 3u) ||
++            std::none_of(segments.begin(), segments.end(), [&](const auto &segment) {
++                return first >= segment.start && last <= segment.end;
++            })) throw Error("Executable ELF section is not backed by a loaded executable segment");
++        ranges.push_back({first, static_cast<std::uint32_t>(last)});
+     }
++    // PSP PRX segments may contain writable .data as well as .text. Section
++    // flags refine the executable contract; stripped images retain the segment.
++    if (ranges.empty()) ranges = std::move(segments);
+     std::sort(ranges.begin(), ranges.end(), [](const auto &a, const auto &b) { return a.start < b.start; });
+-    return ranges;
++    std::vector<ExecutableRange> merged;
++    for (const auto &range : ranges) {
++        if (!merged.empty() && range.start <= merged.back().end)
++            merged.back().end = std::max(merged.back().end, range.end);
++        else merged.push_back(range);
++    }
++    return merged;
+ }
+ 
+ std::uint32_t direct_jump_target(std::uint32_t pc, const DecodedInstruction &decoded) {

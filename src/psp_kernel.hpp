@@ -1,0 +1,96 @@
+#pragma once
+#include "psprecomp/elf32.hpp"
+#include "psprecomp/runtime.hpp"
+#include <chrono>
+#include <deque>
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+
+namespace pspnative {
+class Kernel {
+public:
+    explicit Kernel(psprecomp::Runtime& machine, const psprecomp::Elf32Image& image, unsigned base);
+    ~Kernel();
+    void boot(unsigned entry, std::string_view arguments);
+    void bind(std::string library, unsigned nid, std::string name, std::function<void()> function);
+    unsigned arg(unsigned index) const;
+    void result(std::uint64_t value);
+    std::uint64_t now() const;
+    unsigned allocate(unsigned size, unsigned alignment=256, bool high=false);
+    void release(unsigned address, unsigned size);
+    void tick();
+    void delay(std::uint64_t usec, bool callbacks=false);
+    void wait_device(std::function<std::optional<unsigned>()> poll,bool callbacks=false);
+    void notify(unsigned callback, unsigned argument);
+    bool has_callback(unsigned id) const {return callbacks_.contains(id);}
+    void invoke(unsigned entry, unsigned a0, unsigned a1, unsigned a2,std::function<void(unsigned)> finish={});
+    bool interrupt(unsigned entry,unsigned a0,unsigned a1,unsigned gp);
+    std::function<void()> pump;
+    psprecomp::Runtime& machine;
+    psprecomp::GuestMemory& memory;
+    bool exited{};
+    bool interrupts_enabled{true};
+    unsigned compiled_sdk{}, compiler_version{}, exit_callback{};
+    unsigned pll_mhz{222},cpu_mhz{222},bus_mhz{111};
+private:
+    enum class State { Dormant, Ready, Running, Waiting, Dead };
+    enum class Wait { None, Delay, Semaphore, Event, ThreadEnd, Mailbox, Sleep, Device };
+    struct WaitState {
+        Wait type{};unsigned id{},count{},mode{},out{},timeout{};std::uint64_t due{};bool callbacks{};
+        std::function<std::optional<unsigned>()> poll;
+    };
+    struct CallbackFrame {
+        psprecomp::AllegrexContext cpu;
+        std::optional<WaitState> wait;
+        std::function<void(unsigned)> finish;
+    };
+    struct Thread {
+        std::string name;
+        psprecomp::AllegrexContext cpu{};
+        State state{State::Dormant};
+        Wait wait{Wait::None};
+        unsigned entry{}, gp{}, stack{}, stack_size{}, priority{}, attributes{}, wakeups{};
+        unsigned wait_id{}, count{}, mode{}, out{}, timeout{};
+        std::uint64_t due{}, order{};
+        bool callbacks{};
+        int exit_status{};
+        std::vector<CallbackFrame> returns;
+        std::function<std::optional<unsigned>()> poll;
+        bool replace_context{};
+    };
+    struct Semaphore { int count{}, maximum{}; unsigned attributes{}; };
+    struct Event { unsigned bits{}, attributes{}; };
+    struct Callback { unsigned owner{}, entry{}, argument{}, count{}, notify_arg{}; };
+    struct Pool { unsigned base{}, stride{}, count{}; std::set<unsigned> free; };
+    struct Mailbox { unsigned attributes{}; std::deque<unsigned> messages; };
+    std::map<unsigned, unsigned> free_;
+    std::map<unsigned, std::pair<unsigned,unsigned>> blocks_;
+    std::map<unsigned, Thread> threads_;
+    std::map<unsigned, Semaphore> semaphores_;
+    std::map<unsigned, Event> events_;
+    std::map<unsigned, Callback> callbacks_;
+    std::map<unsigned, Pool> pools_;
+    std::map<unsigned, Mailbox> mailboxes_;
+    std::set<std::string> traced_;
+    unsigned current_{}, next_id_{0x100}, gp_{}, return_pc_{}, callback_return_pc_{};
+    unsigned interrupt_thread_{};
+    std::uint64_t order_{};
+    std::chrono::steady_clock::time_point epoch_{std::chrono::steady_clock::now()};
+    unsigned new_thread(std::string name, unsigned entry, unsigned priority, unsigned stack_size, unsigned attributes);
+    void start(unsigned id, unsigned size, unsigned pointer);
+    void reserve(unsigned first, unsigned size);
+    void schedule(bool rotate=false);
+    void update_waiters();
+    void wait(Wait type, unsigned id, unsigned count, unsigned mode, unsigned out, unsigned timeout, bool cb);
+    void wake(Thread& thread, unsigned result);
+    bool event_match(Event& event, Thread& thread);
+    void exit_thread(int status);
+    void check_callbacks();
+    void waiting_callback(unsigned id,Thread& thread);
+    void register_services();
+    static void trampoline(psprecomp::Runtime&, psprecomp::AllegrexContext&);
+    static void dispatch_tick(psprecomp::Runtime&, psprecomp::AllegrexContext&);
+};
+}

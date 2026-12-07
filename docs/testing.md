@@ -3,8 +3,13 @@
 Current evidence (2026-12-07): Windows x64 Release builds of the content CLI and
 approved upstream tools; bounded content regressions and upstream regressions;
 read-only inspection of the user's three game ISOs and two firmware PBPs; import
-and analysis of LEGO Batman's original plain ELF/PRX entry. No PSP game session,
-rendering, audio/input, original firmware execution or gameplay has been demonstrated.
+and native execution of LEGO Batman's original plain ELF/PRX startup through kernel,
+AV modules, audio-device reservation, controller configuration and GE initialization.
+Codec checks decoded original authorized ATRAC/PSMF media. The original copyright/
+legal screen and later original 3D DC intro scene were visually inspected in the
+software-rendered output. Guest-driven ATRAC now supplies nonzero PCM to Windows
+playback. Sustained correctness, auditory quality, input-driven progression, firmware execution and gameplay remain
+unqualified.
 The acceptance matrices below remain requirements, not passes.
 
 ## Observed integration evidence
@@ -12,13 +17,17 @@ The acceptance matrices below remain requirements, not passes.
 | Check | Actual result / limit |
 | --- | --- |
 | ISO content | Chains of Olympus, Ghost of Sparta and LEGO Batman were read without mounting or copying whole game trees. Their main EBOOTs are packaged; LEGO's BOOT.BIN is plain ELF. |
-| Real ELF analysis | LEGO module nu2api_psp: 183 imports; 70,376 relocations, zero invalid/unsupported relocations; 17,019 discovered function seeds. Analysis reports unsupported instruction occurrences too; these are not implemented merely because code generation exists. |
-| Offline AOT | The corrected emitter generated 216 C++ units and 183 import wrappers from that original module, then compiled all units into an unoptimized Windows x64 diagnostic static library. Its hashed receipt explicitly says runnable=false; this is not original-software execution or gameplay evidence. |
+| Real ELF analysis | LEGO module nu2api_psp: 183 imports; 70,376 relocations, zero invalid/unsupported relocations; 9,280 function seeds after executable-section refinement. Analysis reports unsupported instruction occurrences too; these are not implemented merely because code generation exists. |
+| Offline AOT | The initial corpus contained 216 units. Refining mixed code/data segments now produces 199 C++ units and 183 import wrappers from the same original module, compiled into an unoptimized Windows x64 diagnostic static library. The compiled-module receipt is not a gameplay certificate. |
+| Native startup | Original startup exercised memory/thread synchronization, AV modules, Memory Stick callbacks, async disc reads, GE lists and controller reads. The original legal screen and later 3D DC intro scene were visually inspected. One measured session presented 1,182 frames (926 colored) and submitted 520,064 PCM frames, with 519,808 consumed by Windows and 361,962 nonzero. The next explicit stop was four-weight vertex skinning. These counts do not qualify sustained correctness, auditory quality, input-driven progression or gameplay. This is direct game-module startup, not firmware boot. |
+| Codec backends | A4-approved standalone ATRAC DLL decoded 65,536 samples/channel with nonzero PCM from original media; Windows Media Foundation decoded 32 original AVC frames. These were codec probes, not guest-produced playback or game rendering. |
+| Memory and scheduling | Executable writes are rejected through aliases, AOT views, bulk writes and device paths. Focused checks cover thread-local ABI, native-loop preemption, CB/device waits and interrupts restoring the original context. |
+| Data-cache visibility | Focused checks require cached writes to remain hidden from physical devices until writeback, stale CPU reads after device writes until invalidation, and dirty lines overwriting uncached writes. Replacement/locking/cycle behavior and all-model geometry remain unqualified. |
 | Shared blocker | Before the patch, generation repeated one direct-import call indefinitely. Same-unit/cross-unit ELF fixtures now require correct import handoff and termination within five seconds. |
 | VFPU compile blocker | The real module reached a register-255 static assertion. A second emitter patch preserves its synchronous interlock boundary and emits explicit stops for other reserved transfers; assertions remain intact. Native optimized compilation was interrupted after the failure; diagnostic modules use `/Od /Ob0`, without a performance claim. |
 | Unprepared-target blocker | Native compilation exposed references to units absent from the emitted corpus. Exact native target handoff replaces those references; independent J/JAL fixtures verify the target PC and absence of phantom unit symbols. No interpreter is introduced. |
 | Firmware inputs | Both supplied PBP packages declare UPDATER_VER 6.61; ordinary/Go inputs have different payloads and BOOTABLE metadata. PBP bounds and metadata were inspected; signatures, PSAR extraction, installed flash modules and boot were not validated. |
-| Persistence/output | No save/reload, HOME return, audio device playback, guest rendering or physical controller evidence yet. |
+| Persistence/output | No save/reload, original HOME return, auditory-quality check, input-driven progression or physical controller qualification yet. Initial directory/callback/capacity services use the local Memory Stick state folder. |
 
 Local source identities, module analysis, catalogs, translations and build receipts
 remain ignored. Metadata/version inspection does not establish firmware authenticity.
@@ -45,7 +54,8 @@ PPSSPP reference observations remain distinct from physical PSP observations.
 
 ## Real-software matrix
 
-Every original-software execution scenario below is **not run**. Titles/revisions,
+The acceptance scenarios below are **not passed**. LEGO has partial native startup
+evidence as listed above; it has no gameplay qualification. Titles/revisions,
 firmware and durations use authorized local inputs; no compatibility is inherited
 from upstream or from successful import/compilation.
 

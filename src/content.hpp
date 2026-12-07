@@ -21,6 +21,7 @@ public:
     const std::string& container() const { return container_; }
     std::string format(const Entry& entry);
     void extract(const Entry& entry, const std::filesystem::path& destination);
+    std::size_t read_entry(std::size_t index, std::uint64_t offset, std::span<std::uint8_t> destination);
 private:
     std::vector<std::uint8_t> read(std::uint64_t offset, std::size_t size);
     void directory(std::uint64_t offset, std::uint32_t size, const std::string& prefix, unsigned depth);

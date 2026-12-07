@@ -69,8 +69,8 @@ $receipt = [ordered]@{
     aot_optimization='disabled for diagnostic module validation'
     compiler_cache_sha256=(Get-FileHash -LiteralPath (Join-Path $build 'CMakeCache.txt')).Hash.ToLowerInvariant()
     artifact_sha256=(Get-FileHash -LiteralPath (Join-Path $work 'module.lib')).Hash.ToLowerInvariant()
-    remaining='Runtime services, executable-variant guards, GE/audio/input and original-software validation are not implemented'
+    remaining='Native runtime integration continues; original-software video/audio/input, gameplay, firmware/XMB and timing are not qualified'
 }
 $receipt | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $work 'receipt.json') -Encoding utf8
 Write-Output "Compiled offline module: $work"
-Write-Output 'This is a static library, not a runnable PSP session or gameplay evidence.'
+Write-Output 'This is an offline AOT library; build psp-session for bounded native bring-up. It is not gameplay evidence.'

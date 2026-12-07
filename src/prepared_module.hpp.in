@@ -1,0 +1,7 @@
+#pragma once
+namespace pspnative {
+inline constexpr char module_sha256[] = "@module_hash@";
+inline constexpr unsigned module_load_base = @module_base@u;
+inline constexpr char memory_stick_root[] = R"state(@CMAKE_CURRENT_SOURCE_DIR@/.local/state/psp-1000/ms0)state";
+inline constexpr char capture_root[] = R"state(@CMAKE_CURRENT_SOURCE_DIR@/.local/captures)state";
+}
