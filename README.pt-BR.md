@@ -44,7 +44,9 @@ Uma comparação no cenário original reduziu o custo do GE por lista em cerca d
 isso não comprova gameplay em velocidade plena. A candidata AOT `/O2` com o GE
 corrigido já chega ao gameplay/HUD original de Gotham pela navegação automatizada;
 comandos temporizados do analógico e X movem Batman e produzem um salto visível.
-Desempenho e estabilidade continuam pendentes.
+Leituras de 16/32 bits da CPU com validação, seleção de filtros iguais e consultas limitadas
+à fila do Windows reduziram custos medidos; o runtime atualizado voltou ao gameplay
+interativo pela automação. Desempenho e estabilidade continuam pendentes.
 
 ## Experiência obrigatória
 
@@ -132,3 +134,8 @@ antes de iniciar a sessão. O adaptador opcional mantém botões/analógico do P
 tempo solicitado, sem depender do foco da janela; teclado/gamepad voltam ao encerrar
 o comando. Consulte [automação de controles](docs/testing.md#controller-automation)
 para o formato local e `scripts/send-input.ps1`. A lógica original do jogo é preservada.
+
+A preparação offline usa `-Optimization release` por padrão para `/O2`, com
+`-Optimization diagnostic` disponível para `/Od /Ob0`. O modo escolhido fica
+registrado no novo recibo. Alterar o lock de dependências exige nova preparação;
+bibliotecas e recibos anteriores são preservados, sem trocar sua identificação.

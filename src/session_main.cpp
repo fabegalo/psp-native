@@ -101,6 +101,7 @@ int wmain(int argc, wchar_t** argv) {
             if(display.nonzero_frames>=30&&(!captured||now>=next_capture)){
                 captured=true;next_capture=now+std::chrono::seconds(15);
                 std::cout<<"Progress: pc="<<psprecomp::hex32(cpu.pc)<<" thread="<<psprecomp::runtime_thread_uid()<<" disc_bytes="<<storage->read_bytes<<" last_open="<<storage->last_open<<" display="<<display.presentations<<" buttons="<<controller.button_samples
+                    <<" scanout_changes="<<display.changed_images<<" framebuffer_sets="<<display.framebuffer_sets
                     <<" ge_lists="<<ge.completed_lists<<" ge_draws="<<ge.draws<<" ge_pixels="<<ge.pixels<<" ge_triangles="<<ge.triangles<<" ge_ns="<<ge.pump_nanoseconds<<" parallel="<<ge.parallel_enabled()<<" parallel_jobs="<<ge.parallel_jobs<<" lanes="<<ge.raster_lanes()<<'\n';
                 try{window.capture(pspnative::capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}
             }

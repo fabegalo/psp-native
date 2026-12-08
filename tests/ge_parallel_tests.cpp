@@ -151,6 +151,20 @@ RenderResult render(bool direct_memory,unsigned raster_threads){
     for(unsigned i=0;i<4;++i){memory.store32(vertices+i*24,std::bit_cast<unsigned>(i&1?2.0f:0.0f));memory.store32(vertices+i*24+4,std::bit_cast<unsigned>(i&2?2.0f:0.0f));memory.store32(vertices+i*24+8,0x807fffff);memory.store32(vertices+i*24+12,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));memory.store32(vertices+i*24+16,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));memory.store32(vertices+i*24+20,std::bit_cast<unsigned>(i&1?0.5f:-0.5f));}
     memory.dcache_range(vertices,96,true,false);
     cursor=list;command(1,vertices&0xffffff);command(0x12,0x19f);command(0x15,0);command(0x16,127|(127<<10));command(0xd4,0);command(0xd5,127|(127<<10));command(0x9c,0);command(0x9d,512);command(0x9e,0x100000);command(0x9f,512);command(0xd2,3);command(0xd3,0);command(0x17,0);command(0x1c,1);command(0x1d,0);command(0x50,1);command(0x22,1);command(0xdb,0xff4006);command(0x23,1);command(0xde,1);command(0x24,1);command(0xdc,0xff4a01);command(0xdd,0x020000);command(0x21,1);command(0xdf,0x32);command(0x1e,1);command(0xc0,0);fp(0x48,1);fp(0x49,1);fp(0x4a,0);fp(0x4b,0);command(0xa0,texture&0xffffff);command(0xa8,0x080002);command(0xb8,0x0101);command(0xc2,0);command(0xc3,3);command(0xc6,0x101);command(0xc9,0x100);fp(0x42,64);fp(0x43,64);fp(0x45,64);fp(0x46,64);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
+    // Perspective minification/magnification must select the same image as its uniform filter.
+    const std::vector<std::uint8_t> blank(memory.vram_size());
+    for(unsigned i=0;i<4;++i)memory.store32(texture+i*4,colors[i]);memory.dcache_range(texture,16,true,false);
+    for(bool minifying:{false,true}){
+        std::array<std::vector<std::uint8_t>,4> images;
+        for(unsigned variant=0;variant<4;++variant){
+            memory.device_copy_in(0x04000000,blank);
+            for(unsigned i=0;i<4;++i){memory.store32(vertices+i*24,std::bit_cast<unsigned>(i&1?(minifying?137.0f:2.0f):0.0f));memory.store32(vertices+i*24+4,std::bit_cast<unsigned>(i&2?(minifying?137.0f:2.0f):0.0f));}
+            memory.dcache_range(vertices,96,true,false);
+            cursor=list;fp(0x42,40);fp(0x43,40);command(1,vertices&0xffffff);command(0x21,0);command(0x22,0);command(0x23,0);command(0x24,0);command(0xc9,3);command(0xc6,(variant&1)|((variant&2)<<7));command(0x3e,0);for(unsigned i=0;i<16;++i)fp(0x3f,i%5==0?1.0f:i==11?0.5f:0.0f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();images[variant]=memory.vram_bytes();
+        }
+        require(images[0]!=images[3]);require(images[1]==images[minifying?3:0]&&images[2]==images[minifying?0:3]);
+    }
+    cursor=list;fp(0x42,64);fp(0x43,64);command(0x21,1);command(0x22,1);command(0x23,1);command(0x24,1);command(0xc9,0x100);command(0xc6,0x101);command(0x3e,0);for(unsigned i=0;i<16;++i)fp(0x3f,i%5==0?1.0f:0.0f);command(15,0);command(12,0);submit();
     for(unsigned i=0;i<2;++i){memory.store16(vertices+16*i,i*2);memory.store16(vertices+16*i+2,i*2);memory.store32(vertices+16*i+4,0x80335577);memory.store16(vertices+16*i+8,i*128);memory.store16(vertices+16*i+10,i*128);memory.store16(vertices+16*i+12,50);}
     cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011e);command(4,(6<<16)|2);command(15,0);command(12,0);submit();
     if(direct_memory&&raster_threads>1)require(ge.parallel_jobs>=2&&ge.raster_lanes()==raster_threads);

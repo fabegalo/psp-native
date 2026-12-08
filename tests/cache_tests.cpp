@@ -1,5 +1,6 @@
 #include "psprecomp/guest_memory.hpp"
 #include <array>
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 #include <utility>
@@ -43,6 +44,22 @@ int main() {
         memory.device_copy_in(0x041ffffe,edge);std::array<std::uint8_t,4> mirrored{};
         memory.device_copy_out(0x445ffffe,mirrored);require(mirrored==edge);
         require(memory.device_load16(0x04000000)==0x7856&&memory.device_load16(0x041ffffe)==0x3412);
+        // Compare wide reads with bytes across cache lines, aliases and physical mirrors.
+        for(unsigned base:{0x08820000u,0x041fffc0u,0x00010000u}){
+            for(unsigned i=0;i<128;++i)memory.device_store8(base+i,std::uint8_t(i*37));
+            for(unsigned alias:{0u,0x40000000u,0x80000000u,0xa0000000u})for(unsigned offset=0;offset<124;++offset){
+                const auto at=(base+offset)|alias;
+                const auto word=unsigned(memory.load8(at))|(unsigned(memory.load8(at+1))<<8)|(unsigned(memory.load8(at+2))<<16)|(unsigned(memory.load8(at+3))<<24);
+                require(memory.load16(at)==(word&65535)&&memory.load32(at)==word);
+            }
+        }
+        for(unsigned at:{0x09fffffeu,0x00013ffeu,0x04fffffeu}){
+            rejected=false;try{(void)memory.load32(at);}catch(const std::exception&){rejected=true;}require(rejected);
+        }
+        memory.store32(address+1024,0x12345678);const auto begin=std::chrono::steady_clock::now();std::uint64_t sum=0;
+        for(unsigned i=0;i<1'000'000;++i)sum+=memory.load32(address+1024);
+        require(sum==std::uint64_t{0x12345678}*1'000'000);
+        std::cout<<"Cached word probe ns="<<std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-begin).count()<<'\n';
         std::cout<<"Cached/uncached aliases, physical DMA visibility, writeback/invalidate, AOT/bulk paths and executable guards passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

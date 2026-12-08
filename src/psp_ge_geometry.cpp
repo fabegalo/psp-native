@@ -149,10 +149,15 @@ void GeServices::geometry(unsigned type,unsigned count) {
                 for(unsigned channel=0;channel<4;++channel){const auto component=(registers_[0x50]&1)?float(w0*a.color[channel]+w1*b.color[channel]+w2*c.color[channel]):item.flat_color[channel];color|=unsigned(std::clamp(component,0.0f,255.0f))<<(8*channel);}
                 if(textured) {
                     const auto [u,v]=uv(w0,w1,w2);
-                    const auto [ux,vx]=uv(w0+double(-(c.y-b.y)*16)/area,w1+double(-(a.y-c.y)*16)/area,w2+double(-(b.y-a.y)*16)/area);
-                    const auto [uy,vy]=uv(w0+double((c.x-b.x)*16)/area,w1+double((a.x-c.x)*16)/area,w2+double((b.x-a.x)*16)/area);
-                    const bool minifying=std::max(std::max(std::max(std::abs(ux-u),std::abs(vx-v)),std::abs(uy-u)),std::abs(vy-v))>1;
-                    color=shade(color,u,v,((filter>>(minifying?0:8))&1)!=0);
+                    bool linear=(filter&1)!=0;
+                    // Derivatives cannot change the sampler when min/mag filters agree.
+                    if(((filter^(filter>>8))&1)!=0){
+                        const auto [ux,vx]=uv(w0+double(-(c.y-b.y)*16)/area,w1+double(-(a.y-c.y)*16)/area,w2+double(-(b.y-a.y)*16)/area);
+                        const auto [uy,vy]=uv(w0+double((c.x-b.x)*16)/area,w1+double((a.x-c.x)*16)/area,w2+double((b.x-a.x)*16)/area);
+                        const bool minifying=std::max(std::max(std::max(std::abs(ux-u),std::abs(vx-v)),std::abs(uy-u)),std::abs(vy-v))>1;
+                        linear=((filter>>(minifying?0:8))&1)!=0;
+                    }
+                    color=shade(color,u,v,linear);
                 }
                 if(lighting&&(registers_[0x5e]&1)) {
                     unsigned result=color&0xff000000;

@@ -149,6 +149,13 @@ streaming stores still stop explicitly. All twelve patches replay from the pinne
 pristine source with intermediate/final hashes checked. VFPU flush/sync are ordering
 boundaries in the synchronous backend, not evidence of hardware pipeline timing.
 
+The thirteenth patch coalesces 16/32-bit CPU reads within one cache line into one
+checked lookup. Uncached contiguous reads use the same physical storage; cache-line
+crossings and EDRAM mirror wraps retain byte-wise fallback. It does not remove the
+CPU cache or make device writes coherent with dirty CPU lines. All thirteen patches
+replay from the pinned source with intermediate/final hashes verified. A fresh AOT
+preparation is required by the changed dependency lock; old receipts are preserved.
+
 The independently written software GE uses hardware observations documented in the
 [vertex pipeline](https://www.ppsspp.org/docs/psp-hardware/gpu/ge-vertex-pipeline/),
 [lighting](https://www.ppsspp.org/docs/psp-hardware/gpu/lighting/) and

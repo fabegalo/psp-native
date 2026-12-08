@@ -265,6 +265,18 @@ allocation change. The optimized offline AOT candidate with this corrected rende
 has reached the original Gotham HUD and responded to automated movement/jump inputs.
 Sustained correctness and performance qualification remain required.
 
+CPU 16/32-bit reads now reuse a single checked cache-line lookup when the complete
+access fits that line. Uncached contiguous reads access the same physical bytes;
+boundary cases retain checked byte reads. Cache writeback/invalidation, dirty data
+and executable protection remain intact. GE texture derivatives are evaluated only
+when the configured minification/magnification filters differ; equal filters select
+the same sampler directly. No texture filtering, geometry or effect is skipped.
+
+The host window checks its Windows message queue at most once per millisecond;
+kernel observations can occur much more often. Rendering/presentation, PSP clocks
+and guest controller sampling keep their existing paths. Timed controller command
+expiry is still observed on every host pump, independently of message polling.
+
 The PC keyboard adapter retains a queued down/up tap until one host observation.
 Controller catch-up samples share that observation so a latest-sample read cannot
 discard the tap; losing focus clears held and pending keys. This fixes short native

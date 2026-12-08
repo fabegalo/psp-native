@@ -15,6 +15,7 @@ struct HostWindow::State {
     HWND window{};HostKeyboard keyboard;bool home{},close{},raster_toggle{};
     std::optional<HostAutomation> automation;
     std::optional<ControllerState> automated_input;
+    HostAutomation::Clock::time_point next_message_poll{};
     std::vector<std::uint32_t> pixels=std::vector<std::uint32_t>(480*272);
     HMODULE xinput{};using GetState=DWORD(WINAPI*)(DWORD,XINPUT_STATE*);GetState get_state{};
     static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM data) {
@@ -57,8 +58,13 @@ void HostWindow::show() {
     if(!window)throw psprecomp::Error("Cannot create framebuffer window");ShowWindow(window,SW_SHOW);UpdateWindow(window);
 }
 void HostWindow::pump(){
-    MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}
-    if(state_->automation)state_->automated_input=state_->automation->update(HostAutomation::Clock::now());
+    const auto now=HostAutomation::Clock::now();
+    // Kernel observations outnumber host input samples; avoid an empty Windows syscall each time.
+    if(now>=state_->next_message_poll){
+        state_->next_message_poll=now+std::chrono::milliseconds(1);
+        MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}
+    }
+    if(state_->automation)state_->automated_input=state_->automation->update(now);
 }
 void HostWindow::present(std::span<const std::uint32_t> pixels) {
     if(pixels.size()!=480*272)throw psprecomp::Error("Invalid host framebuffer size");

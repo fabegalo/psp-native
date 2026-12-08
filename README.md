@@ -42,8 +42,10 @@ Software memory views, CPU row workers and batched scanout are opt-in candidates
 One original-scene comparison reduced GE work per list by about 12%; it does not
 establish full-speed gameplay. The `/O2` AOT candidate with the corrected renderer
 now reaches original Gotham gameplay/HUD through automated menu navigation; timed
-analog holds and cross visibly move Batman and produce a jump. Performance and
-sustained correctness remain unresolved.
+analog holds and cross visibly move Batman and produce a jump. Checked wide CPU
+reads, sampling with matching texture filters and bounded Windows message polling reduce measured
+host costs; the updated runtime again reaches interactive gameplay by automation.
+Performance and sustained correctness remain unresolved.
 
 ## Required experience
 
@@ -129,3 +131,8 @@ the session. The opt-in controller adapter accepts timed PSP button/analog holds
 without desktop focus; normal keyboard/gamepad input resumes when the hold expires.
 See [controller automation](docs/testing.md#controller-automation) for the local command
 format and `scripts/send-input.ps1`. It does not change original game logic.
+
+Offline preparation defaults to `-Optimization release` for `/O2`, with
+`-Optimization diagnostic` available for `/Od /Ob0`. The selected mode is
+recorded in the new receipt. A dependency-lock change requires a new preparation;
+existing libraries and receipts are preserved rather than relabeled.

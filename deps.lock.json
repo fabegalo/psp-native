@@ -250,6 +250,17 @@
               "after_sha256": "063b980e802e0064605546478f57e78294fd220f04447e7c9fade9fd51c4ca3b"
             }
           ]
+        },
+        {
+          "path": "patches/psprecomp/0013-wide-memory-reads.patch",
+          "sha256": "a434b469f046895e8afff3f06472b4488667d249bc26dae2adb835c897aab012",
+          "files": [
+            {
+              "path": "src/guest_memory.cpp",
+              "before_sha256": "422a956f96692ddc10c39ae24ff6952b1a50703c47426cd236af9b8cc530365b",
+              "after_sha256": "8242e9bbeb3fbe018a18dae163f1234dc48368739edc49430c1f51d0c871bc5c"
+            }
+          ]
         }
       ],
       "source_sha256": {
@@ -269,7 +280,7 @@
         "src/decoder.cpp": "030b0f1f84f65c0f122abd216bdd6cd065dae12d8246fe129004d95333ed3bd3",
         "src/deflate.cpp": "c95c569f0f56a339aca4ab18f80da1c3818c8745fb91f41be0368f1b60cba1a5",
         "src/elf32.cpp": "7ef2970020938280d8037865f856d54057eb969da2e619f8992aaf5230ef36af",
-        "src/guest_memory.cpp": "422a956f96692ddc10c39ae24ff6952b1a50703c47426cd236af9b8cc530365b",
+        "src/guest_memory.cpp": "8242e9bbeb3fbe018a18dae163f1234dc48368739edc49430c1f51d0c871bc5c",
         "src/nid_registry.cpp": "e2a46eb4b24c010e8d17ec64c3939396ea29a0d60feee2879322f2524956bcf6",
         "src/program_analysis.cpp": "b598a36969d9501f5abe15eff0794b860b4ef8583e7c50348b4acfa1a79ba35d",
         "src/runtime.cpp": "719c7046d519c2d33ab3eda15c846df6ca5d4e067e72f92ef3b725e91386b22a",
