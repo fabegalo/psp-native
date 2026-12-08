@@ -40,8 +40,10 @@ continued slowness. A shared GE return-type bug was then reproduced and fixed:
 negative signed-short vertices had been promoted to huge unsigned coordinates.
 Software memory views, CPU row workers and batched scanout are opt-in candidates.
 One original-scene comparison reduced GE work per list by about 12%; it does not
-establish full-speed gameplay. The `/O2` AOT corpus is being retested with the fixed
-renderer. Performance and sustained correctness remain unresolved.
+establish full-speed gameplay. The `/O2` AOT candidate with the corrected renderer
+now reaches original Gotham gameplay/HUD through automated menu navigation; timed
+analog holds and cross visibly move Batman and produce a jump. Performance and
+sustained correctness remain unresolved.
 
 ## Required experience
 
@@ -121,3 +123,9 @@ the exact module compiled into the executable. A supplied ISO must contain that
 same original module. Session startup or an opened host audio device is not a
 playability result. See the
 [approved architecture](docs/architecture.md#approved-decisions) and [acceptance criteria](docs/testing.md).
+
+For automated original-menu navigation, set `PSP_NATIVE_INPUT_FILE` before starting
+the session. The opt-in controller adapter accepts timed PSP button/analog holds
+without desktop focus; normal keyboard/gamepad input resumes when the hold expires.
+See [controller automation](docs/testing.md#controller-automation) for the local command
+format and `scripts/send-input.ps1`. It does not change original game logic.

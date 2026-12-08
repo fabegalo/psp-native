@@ -35,11 +35,12 @@ The acceptance matrices below remain requirements, not passes.
 | First-level GE blocker | Loading the first level reached enabled fog and stopped explicitly. The shared GE now has vertex fog saturation, screen-linear interpolation, RGB blend and through-mode bypass regressions. The original flow then reached the Gotham street with HUD/characters; the maintainer confirmed gameplay, with very slow execution. Full float24/plane arithmetic and sustained correctness remain unqualified. |
 | Performance investigation | The initial diagnostic AOT/software runtime reached gameplay but was slow. Subsequent optimized AOT, Direct3D and software optimization experiments did not establish an equivalent gameplay image or controlled speedup; the maintainer reported corruption and rejected Direct3D. The previous runtime and preserved diagnostic library were restored together in a clean build: 14 focused tests passed and the original DC intro rendered. A receipt with a deliberately incorrect library SHA-256 was rejected before linking. All 202 generated output hashes match between diagnostic and optimized preparations. On 2026-12-08 the restored diagnostic AOT plus opt-in read candidate again reached Gotham gameplay; the maintainer confirmed gameplay and continuing slowness. The street/HUD/characters were captured and inspected without the large Direct3D deformation. This establishes restoration of that observed scene, not full graphics or speed qualification. Intro profiling indicated software GE dominates, but changing-scene intervals are not comparative FPS measurements. |
 | Candidate GE reads | Const contiguous physical reads match scalar device reads over unaligned RAM, EDRAM mirrors and scratchpad aliases, cache writeback and live device updates. Region-boundary failures and executable-write guards remain intact. The two GE modes produce the same rolling RAM/VRAM sequence digest and counters across the focused graphics suite. The candidate remains opt-in. It reached original Gotham gameplay with recognizable street/HUD/characters; the maintainer reported continued slowness. No controlled gameplay speedup is established. |
-| Signed GE vertices | A new 256�128 scene reproduced the fast accessor's return-type defect: float vertices rendered 18,432 pixels while equivalent negative signed-short vertices rendered none. Restoring `uint16_t` makes negative 8/16-bit XYZ match the float image in checked/direct and serial/four-lane paths. A through-mode case covers negative X/Y with depth 65,534. All 20 focused tests pass after the fix. Native corrected-scene/gameplay verification continues separately. |
+| Signed GE vertices | A new 256×128 scene reproduced the fast accessor's return-type defect: float vertices rendered 18,432 pixels while equivalent negative signed-short vertices rendered none. Restoring `uint16_t` makes negative 8/16-bit XYZ match the float image in checked/direct and serial/four-lane paths. A through-mode case covers negative X/Y with depth 65,534. All 20 focused tests pass after the fix. Native corrected-scene/gameplay verification continues separately. |
 | Software worker candidate | Checked serial, live-view serial and four-lane rendering produce identical complete RAM/VRAM and counters in the graphics/feedback fixture. It covers indexed palettes/reload, depth/stencil/blend, horizontal/vertical feedback, CPU cache visibility, executable guards, worker exceptions/reuse and floating-environment propagation. The older graphics sequence also retains its prior rolling RAM/VRAM digest. Real-scene throughput and sustained correctness remain separate gates. |
 | Same-session GE timing | In a stationary original Gotham scene, four-lane GE work averaged about 151 ms per completed list versus 171 ms serial (roughly 12% lower GE cost). The two sampled windows had about 438k/434k written pixels and 59.1k/58.3k triangles per list. This is an approximate scene comparison with small animation changes, not bit-identical benchmark input or guest FPS. Whole-game performance remains insufficient/unqualified. |
-| Clipping allocations / Release candidate | One/two/three vertices behind the near plane produce 6,912 / 2,304 / 0 pixels before replacing heap polygons with four bounded stack vertices. The new path passes those cases, the prior rolling RAM/VRAM image digest and all 20 focused tests. A separate native executable links the receipt-verified `/O2` corpus; its corrected original intro/title/media output is visible, while menu-to-gameplay/input qualification of this Release candidate is still pending. |
+| Clipping allocations / Release candidate | One/two/three vertices behind the near plane produce 6,912 / 2,304 / 0 pixels before replacing heap polygons with four bounded stack vertices. The new path passes those cases, the prior rolling RAM/VRAM image digest and all 20 focused tests. A separate native executable links the receipt-verified `/O2` corpus; on 2026-12-08 timed controller automation reached original Gotham gameplay/HUD and produced visible left/right movement, camera tracking and a jump. This establishes that observed interactive scene, not sustained correctness or a controlled performance gain. |
 | PC keyboard delivery | Queued taps, held keys, simultaneous input and focus-loss tests pass. The original native game consumed six button samples after a short tool-generated press with the corrected adapter; previously the counter stayed zero. Tool-generated input then selected the original New Game flow and reached the chapter introduction and Gotham gameplay. |
+| Timed controller automation | On 2026-12-08 the opt-in adapter drove the receipt-verified `/O2` candidate through original title START, New Game/cross, the original movie and chapter introduction, and loading-screen START into Gotham gameplay with the original HUD. Held analog right/left visibly moved Batman and tracked the camera; cross produced a visible jump. Native acceptance logs and fresh window captures confirm those actions without manual key presses. START/cross/analog timeout and parser/publisher regressions pass. Execution remains slow; no physical-controller or full gameplay certification follows from this virtual-input check. |
 | Memory and scheduling | Executable writes are rejected through aliases, AOT views, bulk writes and device paths. Focused checks cover thread-local ABI, native-loop preemption, CB/device waits and interrupts restoring the original context. |
 | Data-cache visibility | Focused checks require cached writes to remain hidden from physical devices until writeback, stale CPU reads after device writes until invalidation, and dirty lines overwriting uncached writes. Replacement/locking/cycle behavior and all-model geometry remain unqualified. |
 | Shared blocker | Before the patch, generation repeated one direct-import call indefinitely. Same-unit/cross-unit ELF fixtures now require correct import handoff and termination within five seconds. |
@@ -50,6 +51,42 @@ The acceptance matrices below remain requirements, not passes.
 
 Local source identities, module analysis, catalogs, translations and build receipts
 remain ignored. Metadata/version inspection does not establish firmware authenticity.
+
+## Controller automation
+
+Set an absolute `PSP_NATIVE_INPUT_FILE` path before launching `psp-session`. Use a
+fresh file for each session. The adapter reads at most 256 bytes every 50 ms when
+the host pump runs. Commands are five unsigned decimal fields:
+
+```text
+SEQUENCE BUTTONS ANALOG_X ANALOG_Y DURATION_MS
+1 8 128 128 700
+```
+
+Sequences must increase within a session. Buttons use the PSP mask (START=8,
+cross=16384, up=16, right=32, down=64, left=128); analog axes range from 0 to 255,
+with 128 neutral. Holds last 1–10000 ms from acceptance. Duration zero requires
+buttons=0 and both axes=128 and immediately restores physical input. A timed neutral
+command suppresses physical input until expiry. Holds expire even if the file is
+removed; unchanged files never repeat a hold. Invalid input is explicitly rejected.
+
+Publish atomically with PowerShell 7, using a private path under `.local/automation`:
+
+```powershell
+./scripts/send-input.ps1 -File "$PWD/.local/automation/session.input" -Sequence 1 -Buttons 8 -DurationMs 700
+```
+
+The script reports submission. Wait for `Host automation accepted: id=1` in the
+native session log, allow the hold to expire, and inspect a fresh original-game
+capture before issuing a state-dependent command. A single command slot is used;
+overwriting it before acceptance may discard the previous command. This is virtual
+controller evidence, separate from physical-controller qualification. No original
+menu, game logic, HLE result or progression flag is replaced.
+
+The focused test covers START/cross holds, axis limits, expiry, stale/replayed IDs,
+neutral release, missing/deleted files and malformed/oversized commands. The command
+publisher is checked for atomic output, rejected button/release values and path
+containment. Real original-menu progression is recorded separately from these checks.
 
 ## Focused correctness checks
 

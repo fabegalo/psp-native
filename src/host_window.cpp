@@ -1,5 +1,6 @@
 #include "host_window.hpp"
 #include "host_keyboard.hpp"
+#include "host_automation.hpp"
 #include "psprecomp/common.hpp"
 #define NOMINMAX
 #include <windows.h>
@@ -7,10 +8,13 @@
 #include <algorithm>
 #include <array>
 #include <vector>
+#include <cstdlib>
 
 namespace pspnative {
 struct HostWindow::State {
     HWND window{};HostKeyboard keyboard;bool home{},close{},raster_toggle{};
+    std::optional<HostAutomation> automation;
+    std::optional<ControllerState> automated_input;
     std::vector<std::uint32_t> pixels=std::vector<std::uint32_t>(480*272);
     HMODULE xinput{};using GetState=DWORD(WINAPI*)(DWORD,XINPUT_STATE*);GetState get_state{};
     static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM data) {
@@ -39,6 +43,7 @@ struct HostWindow::State {
     }
 };
 HostWindow::HostWindow():state_(std::make_unique<State>()) {
+    if(const auto* file=std::getenv("PSP_NATIVE_INPUT_FILE");file&&*file)state_->automation.emplace(std::filesystem::path(file));
     state_->xinput=LoadLibraryExW(L"xinput1_4.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(state_->xinput)state_->get_state=reinterpret_cast<State::GetState>(GetProcAddress(state_->xinput,"XInputGetState"));
 }
@@ -51,7 +56,10 @@ void HostWindow::show() {
     const auto window=CreateWindowExW(0,type.lpszClassName,L"psp-native | PSP-1000 native session",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,size.right-size.left,size.bottom-size.top,nullptr,nullptr,instance,state_.get());
     if(!window)throw psprecomp::Error("Cannot create framebuffer window");ShowWindow(window,SW_SHOW);UpdateWindow(window);
 }
-void HostWindow::pump(){MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}}
+void HostWindow::pump(){
+    MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}
+    if(state_->automation)state_->automated_input=state_->automation->update(HostAutomation::Clock::now());
+}
 void HostWindow::present(std::span<const std::uint32_t> pixels) {
     if(pixels.size()!=480*272)throw psprecomp::Error("Invalid host framebuffer size");
     std::copy(pixels.begin(),pixels.end(),state_->pixels.begin());show();InvalidateRect(state_->window,nullptr,FALSE);UpdateWindow(state_->window);
@@ -73,6 +81,7 @@ bool HostWindow::take_home(){const bool value=state_->home;state_->home=false;re
 bool HostWindow::take_raster_toggle(){const bool value=state_->raster_toggle;state_->raster_toggle=false;return value;}
 bool HostWindow::closing() const{return state_->close;}
 ControllerState HostWindow::controls() const {
+    if(state_->automated_input)return *state_->automated_input;
     ControllerState result;
     if(!state_->window||GetForegroundWindow()!=state_->window)return result;
     // A down/up pair may queue during a slow GE draw; preserve the tap for one input sample.

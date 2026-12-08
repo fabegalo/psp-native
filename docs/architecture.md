@@ -241,7 +241,7 @@ live color/depth/texture views once per draw. A writable view is refused across
 executable protection, noncontiguous mirrors or invalid ranges; scalar accesses
 retain all guards. Write-watch diagnostics disable these views. Indexed palettes
 are decoded only after CLUT load/format changes. Optional `PSP_NATIVE_RASTER_THREADS`
-(1–8, default 1) partitions independent destination rows, preserving primitive order
+(1â€“8, default 1) partitions independent destination rows, preserving primitive order
 within every row. Texture feedback and overlapping color/depth writes remain serial.
 Workers share canonical memory, inherit the caller's floating environment and join
 before the guest CPU, callbacks or display resume. F8 toggles worker dispatch for
@@ -261,14 +261,24 @@ Software clipping now uses four bounded stack vertices for the single near plane
 with prepared-triangle capacity reserved once per draw. The previous arithmetic,
 vertex ordering and interpolation are retained. Reference cases with one, two and
 three vertices behind the near plane establish coverage before and after the
-allocation change. The optimized offline AOT corpus is being retested with this
-corrected renderer; it is not a substitute for original gameplay validation.
+allocation change. The optimized offline AOT candidate with this corrected renderer
+has reached the original Gotham HUD and responded to automated movement/jump inputs.
+Sustained correctness and performance qualification remain required.
 
 The PC keyboard adapter retains a queued down/up tap until one host observation.
 Controller catch-up samples share that observation so a latest-sample read cannot
 discard the tap; losing focus clears held and pending keys. This fixes short native
 window inputs lost while software GE blocks the host message pump. It does not
 establish calibrated PSP sampling or cycle timing.
+
+An opt-in `PSP_NATIVE_INPUT_FILE` adapter supplies timed button/analog states through
+the same host controller observation and guest sampling queue. Each locally issued
+command has an increasing sequence and a bounded wall-clock hold, starting when the
+host pump accepts it. Expiry restores physical input; unchanged or stale commands
+cannot retrigger. The adapter never changes guest execution, memory or service
+results. It permits reliable automated original-menu navigation while slow software
+rendering makes short desktop key taps unreliable. Normal launches do not poll files.
+See the [command contract](testing.md#controller-automation).
 
 UMD file I/O reads the inspected original ISO without mounting or modifying it.
 Async open/read/seek/close use queued operations, explicit 64-bit completion results,

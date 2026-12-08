@@ -41,8 +41,10 @@ Depois foi reproduzido e corrigido um erro de tipo no GE: coordenadas negativas 
 vértices de 16 bits eram promovidas a números positivos enormes. Views de memória,
 rasterização por núcleos da CPU e cópia de scanout em blocos são candidatas opcionais.
 Uma comparação no cenário original reduziu o custo do GE por lista em cerca de 12%;
-isso não comprova gameplay em velocidade plena. O corpus AOT `/O2` está sendo
-retestado com o renderizador corrigido. Desempenho e estabilidade continuam pendentes.
+isso não comprova gameplay em velocidade plena. A candidata AOT `/O2` com o GE
+corrigido já chega ao gameplay/HUD original de Gotham pela navegação automatizada;
+comandos temporizados do analógico e X movem Batman e produzem um salto visível.
+Desempenho e estabilidade continuam pendentes.
 
 ## Experiência obrigatória
 
@@ -124,3 +126,9 @@ aceita inteiros de 1 a 3600 para execuções mais longas. Exigem exatamente o m�
 compilado no executável. A ISO fornecida deve conter esse mesmo módulo original.
 Inicializar a sessão ou abrir o dispositivo de áudio não comprova jogabilidade. Consulte a
 [arquitetura aprovada](docs/architecture.md#approved-decisions) e os [critérios de aceitação](docs/testing.md).
+
+Para automatizar a navegação nos menus originais, defina `PSP_NATIVE_INPUT_FILE`
+antes de iniciar a sessão. O adaptador opcional mantém botões/analógico do PSP pelo
+tempo solicitado, sem depender do foco da janela; teclado/gamepad voltam ao encerrar
+o comando. Consulte [automação de controles](docs/testing.md#controller-automation)
+para o formato local e `scripts/send-input.ps1`. A lógica original do jogo é preservada.
