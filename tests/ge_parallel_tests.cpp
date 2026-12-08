@@ -1,0 +1,188 @@
+#include "fixture_elf.hpp"
+#include "psp_ge.hpp"
+#include "psp_pixels.hpp"
+#include "psprecomp/common.hpp"
+#include <iostream>
+#include <bit>
+#include <source_location>
+#include <stdexcept>
+#include <cfenv>
+#include <cmath>
+
+void require(bool value,const std::source_location where=std::source_location::current()){if(!value)throw std::runtime_error("GE state/VRAM regression at line "+std::to_string(where.line()));}
+void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&) {}
+struct RenderResult {std::vector<std::uint8_t> vram,ram;std::array<std::uint64_t,8> counts;};
+RenderResult render(bool direct_memory,unsigned raster_threads){
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
+    auto& memory=runtime.memory();memory.enable_data_cache();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,direct_memory,raster_threads);
+    auto call=[&](unsigned nid,std::initializer_list<unsigned> args){auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;unsigned i=4;for(auto value:args)cpu.gpr[i++]=value;runtime.invoke_import("sceGe_user",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];};
+    constexpr unsigned list=0x08900000,vertices=0x08901000,color=0xff332211;
+    unsigned cursor=list;auto command=[&](unsigned op,unsigned value){memory.store32(cursor,(op<<24)|(value&0xffffff));cursor+=4;};
+    command(0x10,0x080000);command(1,vertices&0xffffff);command(0x12,0x80011c);
+    command(0x15,0);command(0x16,1|(1<<10));command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0xd4,0);command(0xd5,1|(1<<10));command(0xd3,0x301);command(4,(6<<16)|2);command(0xd3,0);command(15,0);command(12,0);
+    for(unsigned i=0;i<2;++i){memory.store32(vertices+i*12,color);memory.store16(vertices+i*12+4,i*2);memory.store16(vertices+i*12+6,i*2);memory.store16(vertices+i*12+8,0xffff);}
+    require(memory.load32(0x04000000)==0);
+    const auto id=call(0xAB49E76A,{list,list|0x40000000,UINT32_MAX,0});ge.pump();require(call(0x03444EB4,{id,1})==3&&ge.commands==0);
+    memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,24,true,false);
+    require(call(0xE0D68148,{id,0})==0);ge.pump();require(call(0x03444EB4,{id,1})==0&&ge.clears==1);
+    require(memory.device_load32(0x04000000)==color&&memory.device_load32(0x04000000+512*4+4)==color&&memory.device_load32(0x04000000+8)==0);
+    require(memory.load32(0x04000000)==0);memory.cache_operation(0x19,0x04000000);require(memory.load32(0x04000000)==color);
+    require(pspnative::rgba_from_pixel(12,0)==0xff000063&&pspnative::rgba_from_pixel(0xffff,2)==0xffffffff);
+    constexpr unsigned texture=0x08902000;
+    const unsigned colors[4]={0xff0000ff,0xff00ff00,0xffff0000,0xffffffff};
+    for(unsigned i=0;i<4;++i)memory.store32(texture+4*i,colors[i]);
+    for(unsigned i=0;i<2;++i){memory.store16(vertices+16*i,i*2);memory.store16(vertices+16*i+2,i*2);memory.store32(vertices+16*i+4,0xffffffff);memory.store16(vertices+16*i+8,i*2);memory.store16(vertices+16*i+10,i*2);memory.store16(vertices+16*i+12,0);}
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011e);command(0x1e,1);command(0xa0,texture&0xffffff);command(0xa8,0x080002);command(0xb8,0x0101);command(0xc3,3);command(0xc6,0);command(0xc7,0);command(0xc9,0x100);command(4,(6<<16)|2);command(15,0);command(12,0);
+    memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,32,true,false);memory.dcache_range(texture,16,true,false);
+    call(0xAB49E76A,{list,0,UINT32_MAX,0});ge.pump();
+    require(memory.device_load32(0x04000000)==colors[0]&&memory.device_load32(0x04000004)==colors[1]&&memory.device_load32(0x04000000+512*4)==colors[2]&&memory.device_load32(0x04000000+512*4+4)==colors[3]);
+    for(unsigned i=0;i<2;++i){memory.store16(vertices+16*i,1);memory.store16(vertices+16*i+2,1);}
+    cursor=list;command(1,vertices&0xffffff);command(0xc6,0x101);command(4,(6<<16)|2);command(15,0);command(12,0);
+    memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,32,true,false);call(0xAB49E76A,{list,0,UINT32_MAX,0});ge.pump();
+    require(memory.device_load32(0x04000000)==0xff7f7f7f&&ge.colored_pixels==8);
+    cursor=list;
+    auto fp=[&](unsigned op,float value){command(op,std::bit_cast<unsigned>(value)>>8);};
+    const float affine[12]={1,0,0,0,1,0,0,0,1,0,0,0};
+    command(0x3a,0);for(float v:affine)fp(0x3b,v);command(0x3c,0);for(float v:affine)fp(0x3d,v);
+    command(0x3e,0);for(unsigned i=0;i<16;++i)fp(0x3f,i%5==0?1.0f:0.0f);
+    fp(0x42,1);fp(0x43,1);fp(0x44,1);fp(0x45,1);fp(0x46,1);fp(0x47,100);command(0x4c,0);command(0x4d,0);
+    command(0x1e,0);command(0x12,0x19c);command(0x9e,0x010000);command(0x9f,512);command(0xd6,0);command(0xd7,65535);
+    command(0x22,1);command(0xdb,0xff0406);command(0x23,1);command(0xde,7);command(0x24,1);command(0xdc,0xff5a01);command(0xdd,0x020000);
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*16,0xff0000ff);memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));memory.store32(vertices+i*16+12,0);}
+    command(1,vertices&0xffffff);command(4,(4<<16)|4);command(15,0);command(12,0);
+    auto submit=[&]{memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,64,true,false);call(0xAB49E76A,{list,0,UINT32_MAX,0});ge.pump();};
+    submit();require(ge.triangles==2&&ge.culled_triangles==0&&ge.colored_pixels==12);
+    require(memory.device_load32(0x04000000)==0x5a0000ff&&memory.device_load32(0x04000000+512*4+4)==0x5a0000ff&&memory.device_load16(0x04010000)==100);
+    const auto pixels_before_cull=ge.pixels;
+    cursor=list;command(1,vertices&0xffffff);command(0x1d,1);command(0x9b,1);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require(ge.pixels==pixels_before_cull+4&&ge.culled_triangles==0);
+    cursor=list;command(1,vertices&0xffffff);command(0x9b,0);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require(ge.pixels==pixels_before_cull+4&&ge.culled_triangles==2);
+    cursor=list;command(0x1d,0);command(15,0);command(12,0);submit();
+    cursor=list;command(1,vertices&0xffffff);command(0x22,0);command(0xdc,0xff0000);command(0xdd,1);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
+    require(memory.device_load32(0x04000000)==0x000000ff&&memory.device_load16(0x04010000)==100);
+    cursor=list;command(1,vertices&0xffffff);command(0xdc,0xff3301);command(0xdd,0x000200);command(0xde,4);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
+    require(memory.device_load32(0x04000000)==0x330000ff&&memory.device_load16(0x04010000)==100);
+    for(unsigned y=0;y<2;++y)for(unsigned x=0;x<2;++x)memory.device_store32(0x04000000+(y*512+x)*4,0x44ff0000);
+    for(unsigned i=0;i<4;++i)memory.store32(vertices+i*16,0x800000ff);
+    cursor=list;command(1,vertices&0xffffff);command(0x23,0);command(0x24,0);command(0x21,1);command(0xdf,0x32);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
+    require(memory.device_load32(0x04000000)==0x447f0080);
+    constexpr unsigned clut=0x08903000;
+    memory.zero(texture,128);memory.store8(texture,0x21);memory.store8(texture+16,0x43);
+    for(unsigned i=0;i<4;++i)memory.store32(clut+4*(i+1),colors[i]);
+    for(unsigned i=0;i<2;++i){memory.store16(vertices+16*i,i*2);memory.store16(vertices+16*i+2,i*2);memory.store32(vertices+16*i+4,0xffffffff);memory.store16(vertices+16*i+8,i*2);memory.store16(vertices+16*i+10,i*2);memory.store16(vertices+16*i+12,0);}
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011e);command(0x21,0);command(0x1e,1);command(0xa8,0x080020);command(0xb8,0x0305);command(0xb0,clut&0xffffff);command(0xb1,0x080000);command(0xc5,0xff03);command(0xc4,2);command(0xc2,1);command(0xc3,4);command(0xc6,0);command(4,(6<<16)|2);command(15,0);command(12,0);
+    memory.dcache_range(texture,128,true,false);memory.dcache_range(clut,64,true,false);submit();
+    require(memory.device_load32(0x04000000)==0x440000ff&&memory.device_load32(0x04000004)==0x4400ff00&&memory.device_load32(0x04000000+512*4)==0x44ff0000&&memory.device_load32(0x04000000+512*4+4)==0x44ffffff);
+    memory.store32(clut+4,0xffabcdef);memory.dcache_range(clut,64,true,false);
+    cursor=list;command(1,vertices&0xffffff);command(0xc4,2);command(4,(6<<16)|2);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xabcdef);
+    memory.store32(clut+4,colors[0]);memory.dcache_range(clut,64,true,false);
+    cursor=list;command(1,vertices&0xffffff);command(0xc4,2);command(4,(6<<16)|2);command(15,0);command(12,0);submit();
+    for(unsigned i=0;i<4;++i)memory.store32(texture+4*i,colors[i]);memory.dcache_range(texture,16,true,false);
+    for(unsigned i=0;i<2;++i){memory.store32(vertices+12*i,0xffffffff);memory.store16(vertices+12*i+4,i*2);memory.store16(vertices+12*i+6,i*2);memory.store16(vertices+12*i+8,0);}
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011c);command(0xa8,0x080002);command(0xb8,0x0101);command(0xc2,0);command(0xc3,3);command(0xc6,0x101);command(4,(6<<16)|2);command(15,0);command(12,0);submit();
+    require(memory.device_load32(0x04000000)==0x447f7f7f);
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*16,0xff0000ff);memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?2.0f:-2.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));memory.store32(vertices+i*16+12,0);}
+    for(unsigned y=0;y<2;++y)for(unsigned x=0;x<2;++x)memory.device_store32(0x04000000+(y*512+x)*4,0);
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x19c);command(0x1e,0);fp(0x42,0.25f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
+    require(memory.device_load32(0x04000000)==0x000000ff&&memory.device_load32(0x04000004)==0&&memory.device_load32(0x04000000+512*4)==0x000000ff);
+    const auto fragments_before_cull=ge.fragment_inputs;
+    for(unsigned i=0;i<4;++i)memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?3.0f:2.0f));
+    cursor=list;command(1,vertices&0xffffff);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require(ge.fragment_inputs==fragments_before_cull);
+    for(unsigned i=0;i<4;++i)memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?2.0f:-2.0f));
+    cursor=list;command(1,vertices&0xffffff);fp(0x45,4096);command(0x4c,65520);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require(ge.fragment_inputs==fragments_before_cull);
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*28,0xffffffff);memory.store32(vertices+i*28+4,0);memory.store32(vertices+i*28+8,0);memory.store32(vertices+i*28+12,std::bit_cast<unsigned>(1.0f));memory.store32(vertices+i*28+16,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));memory.store32(vertices+i*28+20,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));memory.store32(vertices+i*28+24,0);}
+    memory.dcache_range(vertices,112,true,false);
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x1fc);fp(0x42,1);fp(0x45,1);command(0x4c,0);command(0x17,1);command(0x18,1);command(0x53,0);command(0x54,0);command(0x55,0);command(0x56,0xffffff);command(0x57,0);command(0x58,255);command(0x5c,0);command(0x5d,255);command(0x5f,0);fp(0x63,0);fp(0x64,0);fp(0x65,1);command(0x8f,0);command(0x90,0x0000ff);command(0x91,0);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
+    require((memory.device_load32(0x04000000)&0xffffff)==0xff);
+    cursor=list;command(1,vertices&0xffffff);command(0x51,1);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0);
+    cursor=list;command(1,vertices&0xffffff);command(0x51,0);command(0x5f,0x100);fp(0x7b,2);fp(0x7c,0);fp(0x7d,0);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==74);
+    cursor=list;command(1,vertices&0xffffff);command(0x5f,0x200);fp(0x6f,0);fp(0x70,0);fp(0x71,1);fp(0x87,0);fp(0x8b,0.75f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0);
+    cursor=list;command(1,vertices&0xffffff);fp(0x8b,0.5f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==74);
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*28+8,std::bit_cast<unsigned>(3.0f));memory.store32(vertices+i*28+12,std::bit_cast<unsigned>(4.0f));}memory.dcache_range(vertices,112,true,false);
+    cursor=list;command(1,vertices&0xffffff);command(0x5f,1);command(0x56,0);command(0x57,0xffffff);command(0x90,0);command(0x91,0x00ff00);command(0x5e,1);fp(0x5b,4);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0x005900);
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*28+4,std::bit_cast<unsigned>(1.0f));memory.store32(vertices+i*28+8,0);memory.store32(vertices+i*28+12,std::bit_cast<unsigned>(1.0f));}memory.dcache_range(vertices,112,true,false);
+    cursor=list;command(1,vertices&0xffffff);command(0x5f,0);command(0x5e,0);command(0x56,0xffffff);command(0x57,0);command(0x90,0x0000ff);fp(0x63,1);fp(0x65,0);fp(0x42,0.5f);command(0x3a,0);for(unsigned i=0;i<12;++i)fp(0x3b,i==0?2.0f:affine[i]);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==228);
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*16,0xffffffff);memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));memory.store32(vertices+i*16+12,0);}
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x19c);fp(0x42,1);command(0x3a,0);for(float v:affine)fp(0x3b,v);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==181);
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*24,std::bit_cast<unsigned>(0.75f));memory.store32(vertices+i*24+4,std::bit_cast<unsigned>(0.75f));memory.store32(vertices+i*24+8,0xffffffff);memory.store32(vertices+i*24+12,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));memory.store32(vertices+i*24+16,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));memory.store32(vertices+i*24+20,0);}memory.dcache_range(vertices,96,true,false);
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x19f);command(0x17,0);command(0x1e,1);command(0x23,0);command(0x24,0);command(0xc0,0x101);command(0xc6,0);command(0xc9,3);fp(0x48,100);fp(0x49,100);fp(0x4a,100);fp(0x4b,100);command(0x40,0);for(unsigned i=0;i<12;++i)fp(0x41,i==0||i==4?1.0f:i==11?2.0f:0.0f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff);
+    cursor=list;command(1,vertices&0xffffff);command(0x40,11);fp(0x41,1);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xffffff);
+    cursor=list;command(1,vertices&0xffffff);command(0x40,11);fp(0x41,-1);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xffffff);
+    cursor=list;command(1,vertices&0xffffff);command(0xc0,1);command(0x40,0);for(unsigned i=0;i<12;++i)fp(0x41,i==0||i==4||i==9||i==10?0.5f:i==11?1.0f:0.0f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff&&(memory.device_load32(0x04000004)&0xffffff)==0xff00);
+    cursor=list;command(1,vertices&0xffffff);command(0xc0,0x201);command(0x40,0);for(unsigned i=0;i<12;++i)fp(0x41,i==0||i==11?1.0f:0.0f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff00);
+    cursor=list;command(1,vertices&0xffffff);command(0xc0,0x301);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff);
+    constexpr unsigned indices=0x08904000;const unsigned order[8]={3,2,1,0,0,1,2,3};
+    for(unsigned i=0;i<8;++i)memory.store8(indices+i,order[i]);memory.dcache_range(indices,8,true,false);
+    const auto indexed_before=ge.fragment_inputs;
+    cursor=list;command(1,vertices&0xffffff);command(2,indices&0xffffff);command(0x12,0x99f);command(0x1e,0);command(4,(4<<16)|4);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require(ge.fragment_inputs==indexed_before+8);
+    for(unsigned i=0;i<8;++i)memory.store16(indices+2*i,order[i]);memory.dcache_range(indices,16,true,false);
+    cursor=list;command(2,indices&0xffffff);command(0x12,0x119f);command(4,(4<<16)|4);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require(ge.fragment_inputs==indexed_before+16);
+    auto clear_pixels=[&]{for(unsigned y=0;y<2;++y)for(unsigned x=0;x<2;++x)memory.device_store32(0x04000000+(y*512+x)*4,0);};
+    for(unsigned kind=1;kind<=3;++kind){
+        const unsigned weight_bytes=kind==3?16:kind*4,stride=weight_bytes+28;
+        for(unsigned i=0;i<4;++i){memory.zero(vertices+i*stride,stride);if(kind==1)memory.store8(vertices+i*stride,64);else if(kind==2)memory.store16(vertices+i*stride,16384);else memory.store32(vertices+i*stride,std::bit_cast<unsigned>(0.5f));const auto p=vertices+i*stride+weight_bytes;memory.store32(p,0xffffffff);memory.store32(p+12,std::bit_cast<unsigned>(1.0f));memory.store32(p+16,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));memory.store32(p+20,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));}
+        memory.dcache_range(vertices,4*stride,true,false);clear_pixels();
+        cursor=list;command(1,vertices&0xffffff);command(0x12,0xc1fc|(kind<<9));command(0x2a,0);for(unsigned bone=0;bone<4;++bone)for(float v:affine)fp(0x2b,v);command(0x17,1);command(0x18,1);command(0x5f,0);fp(0x63,0);fp(0x64,0);fp(0x65,1);command(0x56,0xffffff);command(0x90,0x0000ff);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
+        require((memory.device_load32(0x04000000)&0xffffff)==0xff&&memory.device_load32(0x04000004)==0&&memory.device_load32(0x04000000+512*4)==0);
+    }
+    clear_pixels();cursor=list;command(1,vertices&0xffffff);command(0x2a,9);fp(0x2b,2);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require(memory.device_load32(0x04000000)==0&&(memory.device_load32(0x04000004)&0xffffff)==0xff);
+    cursor=list;command(0x14,0);command(0x10,0);command(10,0x5000);command(8,0x80);
+    cursor=0x08905000;command(0x13,0);command(0x10,0x080000);command(10,0x905100);command(0x56,0xb);command(0x10,0x010000);command(11,0);
+    cursor=0x08905100;command(0x13,0x1000);command(0x10,0);command(10,0);command(0x55,0xa);command(11,0);
+    cursor=0x09900080;command(0x57,0xc);command(15,0);command(12,0);
+    memory.dcache_range(list,16,true,false);memory.dcache_range(0x08905000,24,true,false);memory.dcache_range(0x08905100,20,true,false);memory.dcache_range(0x09900080,12,true,false);
+    const auto nested=call(0xAB49E76A,{list|0x40000000,0,UINT32_MAX,0});ge.pump();require(call(0x03444EB4,{nested,1})==0&&call(0xDC93CFEF,{0x55})==0xa&&call(0xDC93CFEF,{0x56})==0xb&&call(0xDC93CFEF,{0x57})==0xc);
+    // Fog clamps at vertices, interpolates in screen space, and preserves alpha.
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*16,0x810000ff);memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));memory.store32(vertices+i*16+12,0);}
+    cursor=list;command(0x10,0x080000);command(1,vertices&0xffffff);command(0x12,0x19c);command(0x17,0);command(0x1e,0);command(0x1d,0);command(0x21,0);command(0x22,1);command(0xdb,0xff8102);command(0x23,0);command(0x24,0);command(0x1f,1);command(0xcf,0xff0000);fp(0xcd,0.5f);fp(0xce,1);command(0x3a,0);for(float v:affine)fp(0x3b,v);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
+    require((memory.device_load32(0x04000000)&0xffffff)==0x7f0080);
+    for(float end:{-1.0f,2.0f}){cursor=list;command(1,vertices&0xffffff);fp(0xcd,end);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==(end<0?0xff0000u:0xffu));}
+    for(unsigned i=0;i<4;++i)memory.store32(vertices+i*16+12,std::bit_cast<unsigned>(i&1?0.75f:-0.75f));
+    cursor=list;command(1,vertices&0xffffff);fp(0xcd,0.5f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xc0003f&&(memory.device_load32(0x04000004)&0xffffff)==0x4000bf);
+    // Through mode ignores fog even when enabled in persistent state.
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?2.0f:0.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(i&2?2.0f:0.0f));}
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x80019c);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff);
+    constexpr unsigned protected_target=0x08908000;
+    // Feedback must read previous pixel writes through the live physical view.
+    for(unsigned i=0;i<4;++i)memory.device_store32(0x04000000+i*4,colors[i]);
+    for(unsigned i=0;i<2;++i){memory.store16(vertices+16*i,i*3);memory.store16(vertices+16*i+2,i);memory.store32(vertices+16*i+4,0xffffffff);memory.store16(vertices+16*i+8,1+i*3);memory.store16(vertices+16*i+10,i);memory.store16(vertices+16*i+12,0);}
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011e);command(0x15,0);command(0x16,3);command(0xd4,0);command(0xd5,3);command(0x22,0);command(0x23,0);command(0x24,0);command(0x21,0);command(0x1e,1);command(0xa0,0);command(0xa8,0x040200);command(0xb8,2);command(0xc2,0);command(0xc3,3);command(0xc6,0);command(0xc9,3);command(4,(6<<16)|2);command(15,0);command(12,0);submit();
+    for(unsigned i=0;i<4;++i)require((memory.device_load32(0x04000000+i*4)&0xffffff)==0xff);
+    // Large independent triangles and an alpha-blended sprite exercise row workers.
+    for(unsigned i=0;i<4;++i){memory.store32(vertices+i*24,std::bit_cast<unsigned>(i&1?2.0f:0.0f));memory.store32(vertices+i*24+4,std::bit_cast<unsigned>(i&2?2.0f:0.0f));memory.store32(vertices+i*24+8,0x807fffff);memory.store32(vertices+i*24+12,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));memory.store32(vertices+i*24+16,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));memory.store32(vertices+i*24+20,std::bit_cast<unsigned>(i&1?0.5f:-0.5f));}
+    memory.dcache_range(vertices,96,true,false);
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x19f);command(0x15,0);command(0x16,127|(127<<10));command(0xd4,0);command(0xd5,127|(127<<10));command(0x9c,0);command(0x9d,512);command(0x9e,0x100000);command(0x9f,512);command(0xd2,3);command(0xd3,0);command(0x17,0);command(0x1c,1);command(0x1d,0);command(0x50,1);command(0x22,1);command(0xdb,0xff4006);command(0x23,1);command(0xde,1);command(0x24,1);command(0xdc,0xff4a01);command(0xdd,0x020000);command(0x21,1);command(0xdf,0x32);command(0x1e,1);command(0xc0,0);fp(0x48,1);fp(0x49,1);fp(0x4a,0);fp(0x4b,0);command(0xa0,texture&0xffffff);command(0xa8,0x080002);command(0xb8,0x0101);command(0xc2,0);command(0xc3,3);command(0xc6,0x101);command(0xc9,0x100);fp(0x42,64);fp(0x43,64);fp(0x45,64);fp(0x46,64);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
+    for(unsigned i=0;i<2;++i){memory.store16(vertices+16*i,i*2);memory.store16(vertices+16*i+2,i*2);memory.store32(vertices+16*i+4,0x80335577);memory.store16(vertices+16*i+8,i*128);memory.store16(vertices+16*i+10,i*128);memory.store16(vertices+16*i+12,50);}
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011e);command(4,(6<<16)|2);command(15,0);command(12,0);submit();
+    if(direct_memory&&raster_threads>1)require(ge.parallel_jobs>=2&&ge.raster_lanes()==raster_threads);
+    // Overlapping triangles within one command retain blend/stencil order in every lane.
+    for(unsigned i=0;i<6;++i){const unsigned corner=i%3;memory.store32(vertices+i*16,i<3?0x800000ff:0x8000ff00);memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(corner==0?-1.0f:corner==1?1.0f:0.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(corner==2?1.0f:-1.0f));memory.store32(vertices+i*16+12,0);}
+    memory.dcache_range(vertices,96,true,false);
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x19c);command(0x1e,0);command(4,(3<<16)|6);command(15,0);command(12,0);submit();
+    // Vertical framebuffer feedback must retain sequential row order, even for large draws.
+    for(unsigned y=0;y<129;++y)for(unsigned x=0;x<128;++x)memory.device_store32(0x04000000+(y*512+x)*4,y?0xff00ff00:0xff0000ff);
+    for(unsigned i=0;i<2;++i){memory.store16(vertices+16*i,i*128);memory.store16(vertices+16*i+2,i*128);memory.store32(vertices+16*i+4,0xffffffff);memory.store16(vertices+16*i+8,i*128);memory.store16(vertices+16*i+10,1+i*128);memory.store16(vertices+16*i+12,0);}
+    const auto before_feedback=ge.parallel_jobs;
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011e);command(0x1e,1);command(0x16,127|(128<<10));command(0xd5,127|(128<<10));command(0x22,0);command(0x23,0);command(0x24,0);command(0x21,0);command(0xa0,0);command(0xa8,0x040200);command(0xb8,0x709);command(0xc6,0);command(0xc9,3);command(4,(6<<16)|2);command(15,0);command(12,0);submit();
+    require(ge.parallel_jobs==before_feedback);
+    for(unsigned y=0;y<129;++y)for(unsigned x=0;x<128;++x)require((memory.device_load32(0x04000000+(y*512+x)*4)&0xffffff)==0xff);
+    constexpr unsigned ram_framebuffer=0x08910000;
+    require(memory.load32(ram_framebuffer)==0);
+    for(unsigned i=0;i<2;++i){memory.store32(vertices+i*12,0xff335577);memory.store16(vertices+i*12+4,i*2);memory.store16(vertices+i*12+6,i*2);memory.store16(vertices+i*12+8,0);}
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011c);command(0x9c,ram_framebuffer&0xffffff);command(0x9d,0x080200);command(0xd3,0x101);command(4,(6<<16)|2);command(15,0);command(12,0);submit();
+    require(memory.device_load32(ram_framebuffer)==0x335577&&memory.load32(ram_framebuffer)==0);
+    memory.cache_operation(0x19,ram_framebuffer);require(memory.load32(ram_framebuffer)==0x335577);
+    memory.device_store32(protected_target,0x12345678);memory.protect_executable(protected_target,64);
+    for(unsigned i=0;i<2;++i){memory.store32(vertices+i*12,0xffffffff);memory.store16(vertices+i*12+4,i*2);memory.store16(vertices+i*12+6,i*2);memory.store16(vertices+i*12+8,0);}
+    cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011c);command(0x9c,protected_target&0xffffff);command(0x9d,0x080200);command(0xd3,0x101);command(4,(6<<16)|2);command(15,0);command(12,0);
+    bool write_rejected=false;try{submit();}catch(const psprecomp::Error& error){write_rejected=std::string(error.what()).find("Unprepared executable write")!=std::string::npos;}require(write_rejected&&memory.device_load32(protected_target)==0x12345678);
+    return {memory.vram_bytes(),memory.bytes(),{ge.fragment_inputs,ge.colored_inputs,ge.pixels,ge.colored_pixels,ge.commands,ge.draws,ge.triangles,ge.completed_lists}};
+}
+int main(){try{
+    const auto reference=render(false,1),direct=render(true,1),parallel=render(true,4);require(reference.vram==direct.vram&&reference.vram==parallel.vram&&reference.ram==direct.ram&&reference.ram==parallel.ram&&reference.counts==direct.counts&&reference.counts==parallel.counts);
+    pspnative::RasterWorkers workers(4);bool failed=false;try{workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){if(first)throw std::runtime_error("worker failure");counts.inputs+=last-first;});}catch(const std::runtime_error&){failed=true;}require(failed);
+    require(workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){counts.inputs+=last-first;}).inputs==32);
+    const int previous_rounding=std::fegetround();require(std::fesetround(FE_DOWNWARD)==0);
+    const auto rounded=workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){volatile double value=1.75;counts.inputs+=static_cast<unsigned>(std::nearbyint(value))*(last-first);});
+    require(std::fesetround(previous_rounding)==0&&rounded.inputs==32);
+    std::cout<<"GE checked/direct/four-lane paths: complete VRAM/depth/stencil and counters match; independent rows, sequential feedback, cache visibility and executable guards passed\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

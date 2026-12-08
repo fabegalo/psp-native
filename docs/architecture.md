@@ -236,6 +236,27 @@ writes, cache policy, AOT code or geometry math. `PSP_NATIVE_GE_READS=direct` se
 the candidate; the default remains `checked` until original gameplay is qualified.
 Tests compare unaligned aliases, physical cache visibility and loaded GE sequences.
 
+An additional software-only candidate (`PSP_NATIVE_RASTER_MEMORY=direct`) resolves
+live color/depth/texture views once per draw. A writable view is refused across
+executable protection, noncontiguous mirrors or invalid ranges; scalar accesses
+retain all guards. Write-watch diagnostics disable these views. Indexed palettes
+are decoded only after CLUT load/format changes. Optional `PSP_NATIVE_RASTER_THREADS`
+(1–8, default 1) partitions independent destination rows, preserving primitive order
+within every row. Texture feedback and overlapping color/depth writes remain serial.
+Workers share canonical memory, inherit the caller's floating environment and join
+before the guest CPU, callbacks or display resume. F8 toggles worker dispatch for
+same-session measurements; it does not change guest code or effects. Default raster
+memory stays checked pending original-software qualification.
+
+The 2026-12-08 regression investigation found an unsigned return-type widening in
+the GE's 16-bit fast accessor. A conditional expression combining unsigned depth
+with signed vertex coordinates then promoted negative X/Y/Z to huge positive values.
+The accessor again returns `uint16_t`, matching `GuestMemory::device_load16`.
+A new fixture first reproduced missing signed-short geometry and now compares
+negative 8/16-bit vertices against float vertices byte-for-byte, in serial and
+parallel, including through-mode signed X/Y and unsigned Z. This is a shared GE
+fix; the observed deformation must not be attributed to AOT `/O2` without evidence.
+
 The PC keyboard adapter retains a queued down/up tap until one host observation.
 Controller catch-up samples share that observation so a latest-sample read cannot
 discard the tap; losing focus clears held and pending keys. This fixes short native

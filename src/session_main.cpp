@@ -65,7 +65,18 @@ int wmain(int argc, wchar_t** argv) {
         pspnative::DeviceServices devices(kernel,argc==3);
         pspnative::HostWindow window;
         pspnative::ControllerServices controller(kernel,window);
-        pspnative::GeServices ge(kernel);
+        bool direct_raster_memory=false;unsigned raster_threads=1;
+        if(const auto* text=std::getenv("PSP_NATIVE_RASTER_MEMORY")){
+            const std::string_view value{text};if(value=="direct")direct_raster_memory=true;
+            else if(value!="checked")throw psprecomp::Error("PSP_NATIVE_RASTER_MEMORY must be checked or direct");
+        }
+        if(const auto* text=std::getenv("PSP_NATIVE_RASTER_THREADS")){
+            const std::string_view value{text};const auto parsed=std::from_chars(value.data(),value.data()+value.size(),raster_threads);
+            if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||raster_threads<1||raster_threads>8)
+                throw psprecomp::Error("PSP_NATIVE_RASTER_THREADS must be from 1 to 8");
+        }
+        pspnative::GeServices ge(kernel,direct_raster_memory,raster_threads);
+        std::cout<<"GE: software; raster memory="<<(direct_raster_memory?"validated live views":"checked")<<" requested CPU lanes="<<raster_threads<<'\n';
         pspnative::DisplayServices display(kernel,window);
         std::optional<pspnative::Content> disc;
         std::unique_ptr<pspnative::StorageServices> storage;
@@ -82,10 +93,15 @@ int wmain(int argc, wchar_t** argv) {
         storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,pspnative::memory_stick_root);
         bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         kernel.pump=[&]{
-            window.pump();storage->pump();controller.pump();ge.pump();display.pump();const auto now=std::chrono::steady_clock::now();
+            window.pump();
+            if(window.take_raster_toggle()){
+                ge.toggle_parallel();std::cout<<"GE parallel="<<ge.parallel_enabled()<<" lists="<<ge.completed_lists<<" ge_ns="<<ge.pump_nanoseconds<<'\n';
+            }
+            storage->pump();controller.pump();ge.pump();display.pump();const auto now=std::chrono::steady_clock::now();
             if(display.nonzero_frames>=30&&(!captured||now>=next_capture)){
                 captured=true;next_capture=now+std::chrono::seconds(15);
-                std::cout<<"Progress: pc="<<psprecomp::hex32(cpu.pc)<<" thread="<<psprecomp::runtime_thread_uid()<<" disc_bytes="<<storage->read_bytes<<" last_open="<<storage->last_open<<" display="<<display.presentations<<" buttons="<<controller.button_samples<<'\n';
+                std::cout<<"Progress: pc="<<psprecomp::hex32(cpu.pc)<<" thread="<<psprecomp::runtime_thread_uid()<<" disc_bytes="<<storage->read_bytes<<" last_open="<<storage->last_open<<" display="<<display.presentations<<" buttons="<<controller.button_samples
+                    <<" ge_lists="<<ge.completed_lists<<" ge_draws="<<ge.draws<<" ge_pixels="<<ge.pixels<<" ge_triangles="<<ge.triangles<<" ge_ns="<<ge.pump_nanoseconds<<" parallel="<<ge.parallel_enabled()<<" parallel_jobs="<<ge.parallel_jobs<<" lanes="<<ge.raster_lanes()<<'\n';
                 try{window.capture(pspnative::capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}
             }
             if(window.take_home()&&kernel.exit_callback)kernel.notify(kernel.exit_callback,0);

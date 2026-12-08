@@ -16,6 +16,7 @@ public:
     void capture(const std::filesystem::path& directory) const;
     ControllerState controls() const;
     bool take_home();
+    bool take_raster_toggle();
     bool closing() const;
 private:
     struct State;

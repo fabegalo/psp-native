@@ -10,7 +10,7 @@
 
 namespace pspnative {
 struct HostWindow::State {
-    HWND window{};HostKeyboard keyboard;bool home{},close{};
+    HWND window{};HostKeyboard keyboard;bool home{},close{},raster_toggle{};
     std::vector<std::uint32_t> pixels=std::vector<std::uint32_t>(480*272);
     HMODULE xinput{};using GetState=DWORD(WINAPI*)(DWORD,XINPUT_STATE*);GetState get_state{};
     static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM data) {
@@ -18,7 +18,7 @@ struct HostWindow::State {
         if(message==WM_NCCREATE){self=static_cast<State*>(reinterpret_cast<CREATESTRUCTW*>(data)->lpCreateParams);self->window=window;SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}
         if(!self)return DefWindowProcW(window,message,key,data);
         switch(message) {
-        case WM_KEYDOWN:case WM_SYSKEYDOWN:self->keyboard.key(unsigned(key),true);if(key==VK_ESCAPE&&!(data&(1LL<<30)))self->home=true;return 0;
+        case WM_KEYDOWN:case WM_SYSKEYDOWN:self->keyboard.key(unsigned(key),true);if(key==VK_ESCAPE&&!(data&(1LL<<30)))self->home=true;if(key==VK_F8&&!(data&(1LL<<30)))self->raster_toggle=true;return 0;
         case WM_KEYUP:case WM_SYSKEYUP:self->keyboard.key(unsigned(key),false);return 0;
         case WM_KILLFOCUS:self->keyboard.release_all();return 0;
         case WM_CLOSE:self->close=true;self->home=true;return 0;
@@ -70,6 +70,7 @@ void HostWindow::capture(const std::filesystem::path& directory) const {
     CloseHandle(file);if(!ok)throw psprecomp::Error("Cannot finish private frame capture");
 }
 bool HostWindow::take_home(){const bool value=state_->home;state_->home=false;return value;}
+bool HostWindow::take_raster_toggle(){const bool value=state_->raster_toggle;state_->raster_toggle=false;return value;}
 bool HostWindow::closing() const{return state_->close;}
 ControllerState HostWindow::controls() const {
     ControllerState result;

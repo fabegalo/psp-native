@@ -1,18 +1,25 @@
 #pragma once
 #include "psp_kernel.hpp"
+#include "psp_ge_workers.hpp"
 #include "psp_device_reads.hpp"
 #include <array>
 #include <deque>
 #include <map>
+#include <cstring>
+#include <type_traits>
 
 namespace pspnative {
 class GeServices {
 public:
-    explicit GeServices(Kernel& kernel);
+    explicit GeServices(Kernel& kernel,bool direct_memory=false,unsigned raster_threads=1);
     void pump();
     std::uint64_t commands{},clears{},draws{};
     std::uint64_t pixels{},colored_pixels{};
     std::uint64_t triangles{},culled_triangles{},fragment_inputs{},colored_inputs{};
+    std::uint64_t parallel_jobs{},completed_lists{},pump_nanoseconds{};
+    bool parallel_enabled()const{return parallel_enabled_;}
+    void toggle_parallel(){parallel_enabled_=!parallel_enabled_;}
+    unsigned raster_lanes() const {return workers_?workers_->lanes():1;}
 private:
     struct List {unsigned pc{},stall{},callback{},status{1},finish{};bool finished{},paused{},started{};std::vector<std::pair<unsigned,unsigned>> stack;};
     struct Callback {unsigned signal{},signal_arg{},finish{},finish_arg{},gp{};};
@@ -20,6 +27,18 @@ private:
     struct Vertex {float x{},y{},z{},u{},v{},nx{},ny{},nz{};unsigned color{};};
     Kernel& kernel_;
     DeviceReads reads_;
+    bool parallel_enabled_{true};
+    struct ReadView {const std::uint8_t* bytes{};unsigned address{},size{};};
+    struct WriteView {std::uint8_t* bytes{};unsigned address{},size{};};
+    ReadView texture_memory_;
+    WriteView color_memory_,depth_memory_;
+    bool direct_memory_{};
+    bool parallel_raster_{};
+    unsigned raster_threads_{};
+    std::unique_ptr<RasterWorkers> workers_;
+    std::array<unsigned,512> decoded_palette_{};
+    unsigned decoded_palette_format_{UINT32_MAX},decoded_palette_size_{};
+    bool palette_dirty_{true};
     std::array<unsigned,256> registers_{};
     std::array<float,148> matrices_{};
     std::array<std::uint8_t,1024> palette_{};
@@ -34,13 +53,51 @@ private:
     std::array<float,3> carried_normal_{};
     float zero_normal_sign_{1};
     unsigned relative(unsigned value) const;
+    void prepare_raster_memory();
+    bool independent_rows(int first,int last,int left,int right)const;
+    template<class Body>void raster_rows(int first,int last,int left,int right,Body&& body,std::uint64_t work=0){
+        RasterCounters counts{};
+        if(!work&&right>left&&last>first)work=std::uint64_t(right-left)*(last-first);
+        if(parallel_enabled_&&parallel_raster_&&raster_threads_!=1&&right>left&&last-first>=8&&work>=16384&&independent_rows(first,last,left,right)){
+            if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
+            ++parallel_jobs;
+            counts=workers_->run(first,last,&body,[](void* context,int begin,int end,RasterCounters& counters){(*static_cast<std::remove_reference_t<Body>*>(context))(begin,end,counters);});
+        }else body(first,last,counts);
+        fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;
+    }
+    const std::uint8_t* read_pointer(unsigned address,unsigned size) const {
+        const auto physical=psprecomp::GuestMemory::canonical(address);
+        auto pointer=[&](const auto& view)->const std::uint8_t*{const auto offset=physical-view.address;return view.bytes&&view.size>=size&&offset<=view.size-size?view.bytes+offset:nullptr;};
+        if(const auto* p=pointer(texture_memory_))return p;if(const auto* p=pointer(color_memory_))return p;return pointer(depth_memory_);
+    }
+    std::uint8_t* write_pointer(unsigned address,unsigned size) {
+        const auto physical=psprecomp::GuestMemory::canonical(address);
+        auto pointer=[&](auto& view)->std::uint8_t*{const auto offset=physical-view.address;return view.bytes&&view.size>=size&&offset<=view.size-size?view.bytes+offset:nullptr;};
+        if(auto* p=pointer(color_memory_))return p;return pointer(depth_memory_);
+    }
+    std::uint8_t read8(unsigned address) const {if(const auto* p=read_pointer(address,1))return *p;return reads_.load8(address);}
+    // Keep device_load16's narrow type: widening makes signed vertex ternaries unsigned.
+    std::uint16_t read16(unsigned address) const {
+        if(const auto* p=read_pointer(address,2))return unsigned(p[0])|(unsigned(p[1])<<8);
+        return reads_.load16(address);
+    }
+    unsigned read32(unsigned address) const {
+        if(const auto* p=read_pointer(address,4))return unsigned(p[0])|(unsigned(p[1])<<8)|(unsigned(p[2])<<16)|(unsigned(p[3])<<24);
+        return reads_.load32(address);
+    }
+    void write16(unsigned address,unsigned value) {
+        const std::array<std::uint8_t,2> bytes{std::uint8_t(value),std::uint8_t(value>>8)};if(auto* p=write_pointer(address,2)){std::memcpy(p,bytes.data(),2);return;}kernel_.memory.device_store16(address,static_cast<std::uint16_t>(value));
+    }
+    void write32(unsigned address,unsigned value) {
+        const std::array<std::uint8_t,4> bytes{std::uint8_t(value),std::uint8_t(value>>8),std::uint8_t(value>>16),std::uint8_t(value>>24)};if(auto* p=write_pointer(address,4)){std::memcpy(p,bytes.data(),4);return;}kernel_.memory.device_store32(address,value);
+    }
     unsigned framebuffer(unsigned pointer,unsigned width) const;
     void enqueue(bool head);
     void primitive(unsigned value);
     void rectangles(unsigned count);
     void geometry(unsigned type,unsigned count);
     std::pair<unsigned,unsigned> light(const Vertex& vertex) const;
-    void fragment(int x,int y,float z,unsigned color,unsigned fog=255);
+    void fragment(RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog=255);
     unsigned texture(float u,float v,bool linear) const;
     unsigned shade(unsigned color,float u,float v,bool linear) const;
     [[noreturn]] void unsupported(const std::string& reason) const;

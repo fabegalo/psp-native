@@ -3,6 +3,7 @@
 #include "psp_clock.hpp"
 #include "psprecomp/common.hpp"
 #include <vector>
+#include <array>
 
 namespace pspnative {
 DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kernel),window_(window),blank_(kernel.now()) {
@@ -11,6 +12,7 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
     bind(0x289D82FE,"sceDisplaySetFrameBuf",[this]{
         const auto address=kernel_.arg(0),stride=kernel_.arg(1),format=kernel_.arg(2),sync=kernel_.arg(3);
         if(sync>1||format>3||(address&&((address&15)||stride<480||stride>2048||(stride&63)||!kernel_.memory.contains(address,(271*stride+480)*(format==3?4:2))))){kernel_.result(0x80000107);return;}
+        if(address)++framebuffer_sets;
         Framebuffer buffer{address,stride,format};if(sync){pending_=buffer;latched_=true;}else{framebuffer_=buffer;latched_=false;}kernel_.result(0);
     });
     auto wait=[this](bool callbacks){const auto next=vblank_index(kernel_.now())+1;kernel_.wait_device([this,next]()->std::optional<unsigned>{return vcount_>=next?std::optional<unsigned>{0}:std::optional<unsigned>{};},callbacks);};
@@ -32,9 +34,19 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
 }
 void DisplayServices::present() {
     if(!mode_set_||!framebuffer_.address)return;
-    std::vector<std::uint32_t> pixels(480*272);bool nonzero=false;
-    for(unsigned y=0;y<272;++y)for(unsigned x=0;x<480;++x){const auto address=framebuffer_.address+(y*framebuffer_.stride+x)*(framebuffer_.format==3?4:2);const auto raw=framebuffer_.format==3?kernel_.memory.device_load32(address):kernel_.memory.device_load16(address);const auto color=rgba_from_pixel(raw,framebuffer_.format);pixels[y*480+x]=((color&255)<<16)|(color&0xff00)|((color>>16)&255);if(color&0xffffff)nonzero=true;}
-    window_.present(pixels);++presentations;if(nonzero)++nonzero_frames;
+    std::array<std::uint8_t,480*4> row;bool nonzero=false,changed=false;
+    const unsigned bytes=framebuffer_.format==3?4:2;
+    for(unsigned y=0;y<272;++y){
+        kernel_.memory.device_copy_out(framebuffer_.address+y*framebuffer_.stride*bytes,std::span(row).first(480*bytes));
+        for(unsigned x=0;x<480;++x){
+            const auto p=x*bytes;unsigned raw=unsigned(row[p])|(unsigned(row[p+1])<<8);
+            if(bytes==4)raw|=(unsigned(row[p+2])<<16)|(unsigned(row[p+3])<<24);
+            const auto color=rgba_from_pixel(raw,framebuffer_.format),pixel=((color&255)<<16)|(color&0xff00)|((color>>16)&255);
+            auto& previous=pixels_[y*480+x];changed|=previous!=pixel;previous=pixel;if(color&0xffffff)nonzero=true;
+        }
+    }
+    if(changed||!presentations)window_.present(pixels_);
+    ++presentations;if(nonzero)++nonzero_frames;if(changed)++changed_images;
 }
 void DisplayServices::pump() {
     const auto time=kernel_.now();
