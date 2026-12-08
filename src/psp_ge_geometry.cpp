@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <iostream>
+#include <span>
 
 namespace pspnative {
 namespace {
@@ -71,19 +72,21 @@ void GeServices::geometry(unsigned type,unsigned count) {
     const int min_x=std::max(int(clip1&1023),int(region1&1023)),min_y=std::max(int((clip1>>10)&1023),int((region1>>10)&1023));
     const int max_x=std::min({int(registers_[0x9d]&0x7ff),int((clip2&1023)+1),int((region2&1023)+1)}),max_y=std::min(int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1));
     std::vector<RasterTriangle> prepared;std::uint64_t raster_work=0;
+    prepared.reserve(count>=3?(type==3?count/3:count-2):0);
     int batch_x0=max_x,batch_y0=max_y,batch_x1=min_x,batch_y1=min_y;
     auto raster=[&](const Transformed& v0,const Transformed& v1,const Transformed& v2){
-        std::vector<Transformed> polygon{v0,v1,v2};
+        // A triangle clipped against one plane has at most four vertices.
+        std::array<Transformed,4> polygon{v0,v1,v2};unsigned polygon_size=3;
         const bool clipping=registers_[0x1c]&1;
         if(!through) {
-            for(unsigned axis=0;axis<3;++axis)for(int sign:{-1,1})if(std::all_of(polygon.begin(),polygon.end(),[&](const auto& v){return sign*v.position[axis]>v.position[3];}))return;
-            if(!clipping&&std::any_of(polygon.begin(),polygon.end(),[](const auto& v){return v.position[3]<=0;}))return;
+            for(unsigned axis=0;axis<3;++axis)for(int sign:{-1,1})if(std::all_of(polygon.begin(),polygon.begin()+polygon_size,[&](const auto& v){return sign*v.position[axis]>v.position[3];}))return;
+            if(!clipping&&std::any_of(polygon.begin(),polygon.begin()+polygon_size,[](const auto& v){return v.position[3]<=0;}))return;
         }
         // GE clips only the near Z plane. Partial X/Y/far-plane crossings retain their geometry.
         if(!through&&clipping) {
             auto distance=[](const Transformed& v){return v.position[3]+v.position[2];};
-            std::vector<Transformed> output;auto previous=polygon.back();auto previous_distance=distance(previous);
-            for(const auto& next:polygon) {
+            std::array<Transformed,4> output;unsigned output_size=0;auto previous=polygon[polygon_size-1];auto previous_distance=distance(previous);
+            for(const auto& next:std::span(polygon).first(polygon_size)) {
                 const auto next_distance=distance(next);
                 if((previous_distance>=0)!=(next_distance>=0)) {
                     const auto t=previous_distance/(previous_distance-next_distance);Transformed cut;
@@ -91,13 +94,13 @@ void GeServices::geometry(unsigned type,unsigned count) {
                     for(unsigned c=0;c<3;++c)cut.secondary[c]=previous.secondary[c]+(next.secondary[c]-previous.secondary[c])*t;
                     const int fog_weight=std::clamp(int(std::round(t*256)),0,256);
                     cut.fog=float((int(previous.fog)*(256-fog_weight)+int(next.fog)*fog_weight)>>8);
-                    cut.u=previous.u+(next.u-previous.u)*t;cut.v=previous.v+(next.v-previous.v)*t;cut.q=previous.q+(next.q-previous.q)*t;output.push_back(cut);
+                    cut.u=previous.u+(next.u-previous.u)*t;cut.v=previous.v+(next.v-previous.v)*t;cut.q=previous.q+(next.q-previous.q)*t;output.at(output_size++)=cut;
                 }
-                if(next_distance>=0)output.push_back(next);previous=next;previous_distance=next_distance;
+                if(next_distance>=0)output.at(output_size++)=next;previous=next;previous_distance=next_distance;
             }
-            polygon=std::move(output);
+            polygon=output;polygon_size=output_size;
         }
-        if(polygon.size()<3)return;
+        if(polygon_size<3)return;
         bool invalid_screen=false;
         auto screen=[&](const Transformed& v){
             Screen out;out.color=v.color;out.secondary=v.secondary;out.fog=v.fog;out.invw=through?1.0f:1.0f/v.position[3];out.u=v.u*out.invw;out.v=v.v*out.invw;out.q=v.q*out.invw;
@@ -110,8 +113,8 @@ void GeServices::geometry(unsigned type,unsigned count) {
             if(!through){out.x-=registers_[0x4c]&0xffff;out.y-=registers_[0x4d]&0xffff;}return out;
         };
         const auto root=screen(polygon.front());
-        std::vector<Screen> projected;projected.reserve(polygon.size());for(const auto& v:polygon)projected.push_back(screen(v));if(invalid_screen)return;
-        for(std::size_t i=1;i+1<polygon.size();++i) {
+        std::array<Screen,4> projected;for(unsigned i=0;i<polygon_size;++i)projected[i]=screen(polygon[i]);if(invalid_screen)return;
+        for(std::size_t i=1;i+1<polygon_size;++i) {
             Screen a=root,b=projected[i],c=projected[i+1];auto area=edge(a,b,c.x,c.y);if(!area)continue;
             if(!triangles)std::cout<<"GE first triangle: xy16="<<a.x<<','<<a.y<<' '<<b.x<<','<<b.y<<' '<<c.x<<','<<c.y<<" area="<<area<<" rgba="<<a.color[0]<<','<<a.color[1]<<','<<a.color[2]<<','<<a.color[3]<<" uv="<<a.u<<','<<a.v<<" z="<<a.z<<" near="<<registers_[0xd6]<<" far="<<registers_[0xd7]<<'\n';
             ++triangles;

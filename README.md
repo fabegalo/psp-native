@@ -36,7 +36,12 @@ without a demonstrated gameplay speedup. Direct3D has been removed, and the prio
 software runtime and diagnostic `/Od /Ob0` AOT library have been restored.
 The restored software path again reaches the original Gotham gameplay with
 recognizable HUD, scenery and characters. The maintainer confirmed gameplay and
-continued slowness. Performance is unresolved.
+continued slowness. A shared GE return-type bug was then reproduced and fixed:
+negative signed-short vertices had been promoted to huge unsigned coordinates.
+Software memory views, CPU row workers and batched scanout are opt-in candidates.
+One original-scene comparison reduced GE work per list by about 12%; it does not
+establish full-speed gameplay. The `/O2` AOT corpus is being retested with the fixed
+renderer. Performance and sustained correctness remain unresolved.
 
 ## Required experience
 

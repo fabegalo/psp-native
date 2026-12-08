@@ -257,6 +257,13 @@ negative 8/16-bit vertices against float vertices byte-for-byte, in serial and
 parallel, including through-mode signed X/Y and unsigned Z. This is a shared GE
 fix; the observed deformation must not be attributed to AOT `/O2` without evidence.
 
+Software clipping now uses four bounded stack vertices for the single near plane,
+with prepared-triangle capacity reserved once per draw. The previous arithmetic,
+vertex ordering and interpolation are retained. Reference cases with one, two and
+three vertices behind the near plane establish coverage before and after the
+allocation change. The optimized offline AOT corpus is being retested with this
+corrected renderer; it is not a substitute for original gameplay validation.
+
 The PC keyboard adapter retains a queued down/up tap until one host observation.
 Controller catch-up samples share that observation so a latest-sample read cannot
 discard the tap; losing focus clears held and pending keys. This fixes short native
