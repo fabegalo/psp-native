@@ -31,9 +31,12 @@ controller samples reach original code, and the maintainer confirmed working con
 The maintainer confirmed reaching gameplay and reported very slow execution.
 Sustained correctness and performance remain integration requirements. Firmware/XMB execution
 and all-model support remain unqualified. A1–A4 were approved on 2026-12-07.
-Release preparation now uses the toolchain's normal optimization (MSVC `/O2`),
-replacing the earlier `/Od /Ob0` diagnostic corpus. Optimized gameplay and performance
-are being validated; this is not a full-speed compatibility claim.
+The later optimization/Direct3D experiment produced reported image corruption
+without a demonstrated gameplay speedup. Direct3D has been removed, and the prior
+software runtime and diagnostic `/Od /Ob0` AOT library have been restored.
+The restored software path again reaches the original Gotham gameplay with
+recognizable HUD, scenery and characters. The maintainer confirmed gameplay and
+continued slowness. Performance is unresolved.
 
 ## Required experience
 

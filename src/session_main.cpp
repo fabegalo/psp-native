@@ -40,7 +40,7 @@ int wmain(int argc, wchar_t** argv) {
         const std::filesystem::path input = argv[1];
         if (psprecomp::sha256_file(input) != pspnative::module_sha256)
             throw psprecomp::Error("Module differs from the compiled AOT source");
-        // Bound native stack use; deeper optimized chaining still needs separate qualification.
+        // shortcut: /Od corpus frames overflow a 1 MiB host stack at the SDK's 48-level default; qualify optimized chaining separately.
         if(!std::getenv("PSPRECOMP_CHAIN_DEPTH"))_putenv_s("PSPRECOMP_CHAIN_DEPTH","1");
         psprecomp::Runtime machine;
         auto image = psprecomp::Elf32Image::from_file(input);
@@ -80,18 +80,12 @@ int wmain(int argc, wchar_t** argv) {
             if(!matched)throw psprecomp::Error("Mounted disc does not contain the compiled original module");
         }
         storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,pspnative::memory_stick_root);
-        bool captured=false;auto interval_start=std::chrono::steady_clock::now(),next_capture=interval_start+std::chrono::seconds(15);
-        std::chrono::steady_clock::duration ge_time{},display_time{};std::uint64_t previous_sets=0,previous_images=0;
+        bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         kernel.pump=[&]{
-            window.pump();storage->pump();controller.pump();const auto ge_start=std::chrono::steady_clock::now();
-            ge.pump();const auto display_start=std::chrono::steady_clock::now();ge_time+=display_start-ge_start;
-            display.pump();const auto now=std::chrono::steady_clock::now();display_time+=now-display_start;
+            window.pump();storage->pump();controller.pump();ge.pump();display.pump();const auto now=std::chrono::steady_clock::now();
             if(display.nonzero_frames>=30&&(!captured||now>=next_capture)){
                 captured=true;next_capture=now+std::chrono::seconds(15);
                 std::cout<<"Progress: pc="<<psprecomp::hex32(cpu.pc)<<" thread="<<psprecomp::runtime_thread_uid()<<" disc_bytes="<<storage->read_bytes<<" last_open="<<storage->last_open<<" display="<<display.presentations<<" buttons="<<controller.button_samples<<'\n';
-                const auto elapsed=std::chrono::duration<double>(now-interval_start).count();
-                std::cout<<"Performance: interval_s="<<elapsed<<" guest_framebuffer_sets_per_s="<<(display.framebuffer_sets-previous_sets)/elapsed<<" changed_images_per_s="<<(display.changed_images-previous_images)/elapsed<<" ge_ms="<<std::chrono::duration<double,std::milli>(ge_time).count()<<" display_ms="<<std::chrono::duration<double,std::milli>(display_time).count()<<'\n';
-                interval_start=now;previous_sets=display.framebuffer_sets;previous_images=display.changed_images;ge_time={};display_time={};
                 try{window.capture(pspnative::capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}
             }
             if(window.take_home()&&kernel.exit_callback)kernel.notify(kernel.exit_callback,0);

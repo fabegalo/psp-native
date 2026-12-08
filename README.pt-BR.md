@@ -32,9 +32,11 @@ O mantenedor confirmou a chegada ao gameplay e relatou execução muito lenta.
 Estabilidade, fidelidade e desempenho continuam requisitos de integração. Firmware/XMB e suporte
 aos cinco modelos não estão validados.
 A1–A4 foram aprovadas em 07/12/2026.
-A preparação em Release usa agora a otimização normal do compilador (MSVC `/O2`),
-substituindo o corpus diagnóstico `/Od /Ob0`. Gameplay otimizado e desempenho estão
-em validação; isso não significa compatibilidade em velocidade plena.
+O experimento posterior de otimização/Direct3D apresentou corrupção visual relatada
+sem ganho demonstrado de desempenho no gameplay. O Direct3D foi retirado, e o runtime
+em software anterior e a biblioteca AOT diagnóstica `/Od /Ob0` foram restaurados.
+A compilação limpa passou nos testes focados e renderizou a introdução original;
+a imagem do gameplay restaurado ainda exige conferência. O desempenho continua pendente.
 
 ## Experiência obrigatória
 

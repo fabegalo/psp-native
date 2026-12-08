@@ -20,6 +20,9 @@ ControllerServices::ControllerServices(Kernel& kernel,HostWindow& window):kernel
 }
 void ControllerServices::pump() {
     const auto now=kernel_.now();
-    while(cycle_?now>=next_:vblank_index(now)>vblank_){auto state=window_.controls();if(!mode_)state.x=state.y=128;if(samples_.size()==64)samples_.pop_front();const auto timestamp=cycle_?next_:vblank_time(++vblank_);samples_.push_back({static_cast<unsigned>(timestamp),state});if(cycle_)next_+=cycle_;}
+    if(!(cycle_?now>=next_:vblank_index(now)>vblank_))return;
+    auto state=window_.controls();if(!mode_)state.x=state.y=128;
+    // Catch-up samples share the host observation; consuming its tap midway loses it on latest-sample reads.
+    while(cycle_?now>=next_:vblank_index(now)>vblank_){if(samples_.size()==64)samples_.pop_front();const auto timestamp=cycle_?next_:vblank_time(++vblank_);samples_.push_back({static_cast<unsigned>(timestamp),state});if(cycle_)next_+=cycle_;}
 }
 }

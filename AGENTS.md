@@ -17,6 +17,9 @@ Do not request renewed approval for settled choices or routine fixes.
 The maintainer also approved A4 on 2026-12-07: a separate replaceable ATRAC
 LGPL-2.1-or-later DLL with corresponding source/notices, and Windows Media
 Foundation for H.264. This does not authorize PPSSPP's GPL execution/HLE/GE code.
+The maintainer rejected the experimental Direct3D renderer after testing and asked
+to restore the previous software renderer and improve its performance. Keep the
+software renderer; do not reintroduce Direct3D without a new explicit request.
 
 ## Shared architecture
 

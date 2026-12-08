@@ -5,6 +5,8 @@
 #include <bit>
 #include <cmath>
 #include <sstream>
+#include <cstdlib>
+#include <string_view>
 
 namespace pspnative {
 unsigned GeServices::relative(unsigned value) const {return (((registers_[0x10]&0x000f0000)<<8)+(value&0x00ffffff)+offset_)&0x0fffffffu;}
@@ -15,7 +17,12 @@ void GeServices::unsupported(const std::string& message) const {
     reason<<" recent GE commands:";for(auto i=recent_count_>16?recent_count_-16:0;i<recent_count_;++i){const auto [address,word]=recent_commands_[i%16];reason<<' '<<psprecomp::hex32(address)<<'='<<psprecomp::hex32(word);}
     throw psprecomp::Error(reason.str());
 }
-GeServices::GeServices(Kernel& kernel):kernel_(kernel) {
+GeServices::GeServices(Kernel& kernel):kernel_(kernel),reads_(kernel.memory,[]{
+    const auto* setting=std::getenv("PSP_NATIVE_GE_READS");
+    if(!setting||std::string_view(setting)=="checked")return false;
+    if(std::string_view(setting)=="direct")return true;
+    throw psprecomp::Error("PSP_NATIVE_GE_READS must be checked or direct");
+}()) {
     auto bind=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("sceGe_user",nid,name,std::move(function));};
     bind(0xE47E40E4,"sceGeEdramGetAddr",[this]{kernel_.result(0x04000000);});
     bind(0x1F6752AD,"sceGeEdramGetSize",[this]{kernel_.result(0x00200000);});
@@ -60,7 +67,7 @@ void GeServices::pump() {
         if(!list.started){offset_=0;list.started=true;}
         if(list.stall&&list.pc==list.stall){list.status=3;break;}
         list.status=2;const auto address=list.pc;unsigned word{};
-        try{word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(list.stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
+        try{word=reads_.load32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(list.stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
         recent_commands_[recent_count_++%16]={address,word};const auto op=word>>24,value=word&0x00ffffff;list.pc+=4;++commands;
         registers_[op]=value;
         try{switch(op) {
@@ -106,20 +113,20 @@ GeServices::Vertex GeServices::vertex(unsigned address,unsigned& stride,unsigned
     address=static_cast<unsigned>(indexed_address);
     Vertex v;v.u=carried_u_;v.v=carried_v_;v.color=registers_[0x55]|((registers_[0x58]&255)<<24);
     if(uv_kind) {
-        auto read=[&](unsigned i){const auto p=address+uv_offset+i*(uv_kind==3?4:uv_kind);return uv_kind==3?std::bit_cast<float>(read32(p)):uv_kind==2?float(read16(p)):float(kernel_.memory.device_load8(p));};
+        auto read=[&](unsigned i){const auto p=address+uv_offset+i*(uv_kind==3?4:uv_kind);return uv_kind==3?std::bit_cast<float>(reads_.load32(p)):uv_kind==2?float(reads_.load16(p)):float(reads_.load8(p));};
         v.u=read(0);v.v=read(1);if(!std::isfinite(v.u)||!std::isfinite(v.v))throw psprecomp::Error("Nonfinite GE texture coordinate");
         if(!(type&(1u<<23))&&uv_kind!=3){const auto scale=uv_kind==1?128.0f:32768.0f;v.u/=scale;v.v/=scale;}
         carried_u_=v.u;carried_v_=v.v;
     }
     if(normal_kind)for(unsigned i=0;i<3;++i) {
         const auto p=address+normal_offset+i*(normal_kind==3?4:normal_kind);
-        const auto value=normal_kind==3?std::bit_cast<float>(read32(p)):normal_kind==2?float(static_cast<std::int16_t>(read16(p)))/32768.0f:float(static_cast<std::int8_t>(kernel_.memory.device_load8(p)))/128.0f;
+        const auto value=normal_kind==3?std::bit_cast<float>(reads_.load32(p)):normal_kind==2?float(static_cast<std::int16_t>(reads_.load16(p)))/32768.0f:float(static_cast<std::int8_t>(reads_.load8(p)))/128.0f;
         if(!std::isfinite(value))throw psprecomp::Error("Nonfinite GE vertex normal");carried_normal_[i]=value;
     }
     v.nx=carried_normal_[0];v.ny=carried_normal_[1];v.nz=carried_normal_[2];
-    if(color_kind==7)v.color=read32(address+color_offset);
-    else if(color_kind){if(color_kind<4||color_kind>6)throw psprecomp::Error("Invalid GE vertex color format");v.color=rgba_from_pixel(read16(address+color_offset),color_kind-4);}
-    float values[3]{};for(unsigned i=0;i<3;++i){const auto p=address+position+i*(position_kind==3?4:position_kind);if(position_kind==3)values[i]=std::bit_cast<float>(read32(p));else if(position_kind==2)values[i]=(i==2&&(type&(1u<<23)))?read16(p):static_cast<std::int16_t>(read16(p));else values[i]=(i==2&&(type&(1u<<23)))?kernel_.memory.device_load8(p):static_cast<std::int8_t>(kernel_.memory.device_load8(p));if(!std::isfinite(values[i]))throw psprecomp::Error("Nonfinite GE vertex position");}
+    if(color_kind==7)v.color=reads_.load32(address+color_offset);
+    else if(color_kind){if(color_kind<4||color_kind>6)throw psprecomp::Error("Invalid GE vertex color format");v.color=rgba_from_pixel(reads_.load16(address+color_offset),color_kind-4);}
+    float values[3]{};for(unsigned i=0;i<3;++i){const auto p=address+position+i*(position_kind==3?4:position_kind);if(position_kind==3)values[i]=std::bit_cast<float>(reads_.load32(p));else if(position_kind==2)values[i]=(i==2&&(type&(1u<<23)))?reads_.load16(p):static_cast<std::int16_t>(reads_.load16(p));else values[i]=(i==2&&(type&(1u<<23)))?reads_.load8(p):static_cast<std::int8_t>(reads_.load8(p));if(!std::isfinite(values[i]))throw psprecomp::Error("Nonfinite GE vertex position");}
     if(!(type&(1u<<23))&&position_kind!=3){const auto scale=position_kind==1?128.0f:32768.0f;for(auto& value:values)value/=scale;}
     v.x=values[0];v.y=values[1];v.z=values[2];
     if(weight_kind&&!(type&(1u<<23))) {
@@ -127,7 +134,7 @@ GeServices::Vertex GeServices::vertex(unsigned address,unsigned& stride,unsigned
         std::array<float,3> position{},normal{};const std::array<float,3> input_normal{v.nx,v.ny,v.nz};
         for(unsigned bone=0;bone<weight_count;++bone) {
             const auto p=address+weight_offset+bone*(weight_kind==3?4:weight_kind);
-            const float weight=weight_kind==3?std::bit_cast<float>(read32(p)):weight_kind==2?float(read16(p))/32768.0f:float(kernel_.memory.device_load8(p))/128.0f;
+            const float weight=weight_kind==3?std::bit_cast<float>(reads_.load32(p)):weight_kind==2?float(reads_.load16(p))/32768.0f:float(reads_.load8(p))/128.0f;
             if(!std::isfinite(weight))unsupported("Nonfinite GE skinning weight");
             for(unsigned row=0;row<3;++row) {
                 const auto start=bone*12+row;
@@ -162,7 +169,7 @@ void GeServices::primitive(unsigned value) {
         else if(format==0){color=((color&255)>>3)|((((color>>8)&255)>>2)<<5)|((((color>>16)&255)>>3)<<11);if(registers_[0xd3]&0x100)mask=0xffff;}
         else if(format==1){color=((color&255)>>3)|((((color>>8)&255)>>3)<<5)|((((color>>16)&255)>>3)<<10)|((color>>16)&0x8000);if(registers_[0xd3]&0x100)mask|=0x7fff;if(registers_[0xd3]&0x200)mask|=0x8000;}
         else {color=((color&255)>>4)|((((color>>8)&255)>>4)<<4)|((((color>>16)&255)>>4)<<8)|((color>>16)&0xf000);if(registers_[0xd3]&0x100)mask|=0xfff;if(registers_[0xd3]&0x200)mask|=0xf000;}
-        for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){const auto address=color_base+(y*width+x)*(format==3?4:2);if(mask){if(format==3)write32(address,(read32(address)&~mask)|(color&mask));else write16(address,(read16(address)&~mask)|(color&mask));}if(registers_[0xd3]&0x400){if(!depth_width)throw psprecomp::Error("GE clear has no depth stride");write16(depth_base+(y*depth_width+x)*2,static_cast<std::uint16_t>(std::clamp(second.z,0.0f,65535.0f)));}}
+        for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){const auto address=color_base+(y*width+x)*(format==3?4:2);if(mask){if(format==3)kernel_.memory.device_store32(address,(reads_.load32(address)&~mask)|(color&mask));else kernel_.memory.device_store16(address,(reads_.load16(address)&~mask)|(color&mask));}if(registers_[0xd3]&0x400){if(!depth_width)throw psprecomp::Error("GE clear has no depth stride");kernel_.memory.device_store16(depth_base+(y*depth_width+x)*2,static_cast<std::uint16_t>(std::clamp(second.z,0.0f,65535.0f)));}}
     }
     ++clears;
 }

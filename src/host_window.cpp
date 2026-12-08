@@ -1,4 +1,5 @@
 #include "host_window.hpp"
+#include "host_keyboard.hpp"
 #include "psprecomp/common.hpp"
 #define NOMINMAX
 #include <windows.h>
@@ -9,7 +10,7 @@
 
 namespace pspnative {
 struct HostWindow::State {
-    HWND window{};std::array<bool,256> keys{};bool home{},close{};
+    HWND window{};HostKeyboard keyboard;bool home{},close{};
     std::vector<std::uint32_t> pixels=std::vector<std::uint32_t>(480*272);
     HMODULE xinput{};using GetState=DWORD(WINAPI*)(DWORD,XINPUT_STATE*);GetState get_state{};
     static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM key,LPARAM data) {
@@ -17,9 +18,9 @@ struct HostWindow::State {
         if(message==WM_NCCREATE){self=static_cast<State*>(reinterpret_cast<CREATESTRUCTW*>(data)->lpCreateParams);self->window=window;SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}
         if(!self)return DefWindowProcW(window,message,key,data);
         switch(message) {
-        case WM_KEYDOWN:case WM_SYSKEYDOWN:if(key<256)self->keys[key]=true;if(key==VK_ESCAPE&&!(data&(1LL<<30)))self->home=true;return 0;
-        case WM_KEYUP:case WM_SYSKEYUP:if(key<256)self->keys[key]=false;return 0;
-        case WM_KILLFOCUS:self->keys.fill(false);return 0;
+        case WM_KEYDOWN:case WM_SYSKEYDOWN:self->keyboard.key(unsigned(key),true);if(key==VK_ESCAPE&&!(data&(1LL<<30)))self->home=true;return 0;
+        case WM_KEYUP:case WM_SYSKEYUP:self->keyboard.key(unsigned(key),false);return 0;
+        case WM_KILLFOCUS:self->keyboard.release_all();return 0;
         case WM_CLOSE:self->close=true;self->home=true;return 0;
         case WM_ERASEBKGND:return 1;
         case WM_PAINT: {
@@ -73,7 +74,8 @@ bool HostWindow::closing() const{return state_->close;}
 ControllerState HostWindow::controls() const {
     ControllerState result;
     if(!state_->window||GetForegroundWindow()!=state_->window)return result;
-    const auto& keys=state_->keys;
+    // A down/up pair may queue during a slow GE draw; preserve the tap for one input sample.
+    const auto keys=state_->keyboard.sample();
     constexpr std::pair<unsigned,unsigned> mapping[]={{VK_SHIFT,1},{VK_RETURN,8},{VK_UP,16},{VK_RIGHT,32},{VK_DOWN,64},{VK_LEFT,128},{'Q',256},{'W',512},{'S',0x1000},{'X',0x2000},{'Z',0x4000},{'A',0x8000}};
     for(auto [key,button]:mapping)if(keys[key])result.buttons|=button;
     if(state_->get_state){XINPUT_STATE pad{};if(state_->get_state(0,&pad)==ERROR_SUCCESS){

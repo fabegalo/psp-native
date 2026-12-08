@@ -27,7 +27,7 @@ if (($base -band 3) -ne 0 -or $base -lt 0x08800000 -or $base -ge 0x0A000000) { t
 $loadAddress = '0x{0:X8}' -f $base
 $tools = Join-Path $root 'build\external\psprecomp\Release'
 $build = Join-Path $root 'build'
-Invoke-Checked $CMake @('-S',$root,'-B',$build,'-G','Visual Studio 17 2022','-A','x64','-DPSP_NATIVE_AOT_DIR=')
+Invoke-Checked $CMake @('-S',$root,'-B',$build,'-G','Visual Studio 17 2022','-A','x64','-DPSP_NATIVE_AOT_DIR=','-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=OFF')
 Invoke-Checked $CMake @('--build',$build,'--config','Release','--target','psp_analyze','psp_recomp','--parallel','3')
 foreach ($tool in @('psp_analyze.exe','psp_recomp.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $tools $tool))) { throw 'Build the project in Release first' }
@@ -66,7 +66,7 @@ $receipt = [ordered]@{
     source_module_sha256=$sourceHash;load_base=$loadAddress
     recompiler_revision=$lock.dependencies[0].revision;host='windows-x64'
     configuration='Release';integration_inputs=@($inputs);tools=@($toolHashes);generated_outputs=@($outputs)
-    aot_optimization='Release toolchain defaults; MSVC /O2'
+    aot_optimization='disabled for diagnostic module validation'
     compiler_cache_sha256=(Get-FileHash -LiteralPath (Join-Path $build 'CMakeCache.txt')).Hash.ToLowerInvariant()
     artifact_sha256=(Get-FileHash -LiteralPath (Join-Path $work 'module.lib')).Hash.ToLowerInvariant()
     remaining='Native runtime integration continues; original-software video/audio/input, gameplay, firmware/XMB and timing are not qualified'
