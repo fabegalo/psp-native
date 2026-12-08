@@ -35,8 +35,14 @@ A1–A4 foram aprovadas em 07/12/2026.
 O experimento posterior de otimização/Direct3D apresentou corrupção visual relatada
 sem ganho demonstrado de desempenho no gameplay. O Direct3D foi retirado, e o runtime
 em software anterior e a biblioteca AOT diagnóstica `/Od /Ob0` foram restaurados.
-A compilação limpa passou nos testes focados e renderizou a introdução original;
-a imagem do gameplay restaurado ainda exige conferência. O desempenho continua pendente.
+O caminho restaurado voltou ao gameplay original de Gotham com HUD, cenário e
+personagens reconhecíveis. O mantenedor confirmou o gameplay e a lentidão persistente.
+Depois foi reproduzido e corrigido um erro de tipo no GE: coordenadas negativas de
+vértices de 16 bits eram promovidas a números positivos enormes. Views de memória,
+rasterização por núcleos da CPU e cópia de scanout em blocos são candidatas opcionais.
+Uma comparação no cenário original reduziu o custo do GE por lista em cerca de 12%;
+isso não comprova gameplay em velocidade plena. O corpus AOT `/O2` está sendo
+retestado com o renderizador corrigido. Desempenho e estabilidade continuam pendentes.
 
 ## Experiência obrigatória
 
