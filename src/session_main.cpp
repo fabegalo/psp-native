@@ -14,6 +14,7 @@
 #include "psprecomp/runtime.hpp"
 #include "psprecomp/program_analysis.hpp"
 #include "psprecomp/sha256.hpp"
+#include <limits>
 #include <algorithm>
 #include <chrono>
 #include <charconv>
@@ -173,7 +174,8 @@ int wmain(int argc, wchar_t** argv) {
         const auto audio_stats=audio.statistics();std::cout<<"Audio: submitted="<<audio_stats.submitted<<" played="<<audio_stats.played<<" nonzero="<<audio_stats.nonzero<<'\n';
         std::cout<<"GE: commands="<<ge.commands<<" draws="<<ge.draws<<" clears="<<ge.clears<<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<" triangles="<<ge.triangles<<" culled="<<ge.culled_triangles<<" inputs="<<ge.fragment_inputs<<" colored_inputs="<<ge.colored_inputs<<"; display="<<display.presentations<<" colored="<<display.nonzero_frames<<"; controls="<<controller.reads<<" active="<<controller.active_samples<<" buttons="<<controller.button_samples<<'\n';
         };
-        try{machine.run(cpu.pc,100'000'000);}catch(...){capture();report();throw;}
+        // The session deadline bounds execution; a dispatch count would end faster sessions early.
+        try{machine.run(cpu.pc,std::numeric_limits<std::uint64_t>::max());}catch(...){capture();report();throw;}
         capture();report();
         std::cerr << machine.stop_reason() << " pc=" << psprecomp::hex32(cpu.pc) << " ra=" << psprecomp::hex32(cpu.gpr[31])
             << " a0=" << psprecomp::hex32(cpu.gpr[4]) << " a1=" << psprecomp::hex32(cpu.gpr[5])
