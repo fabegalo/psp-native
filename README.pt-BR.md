@@ -59,8 +59,11 @@ de 16 KiB; o tempo de CPU do guest por lista ali caiu mais da metade, chegando a
 recargas de paleta e blocos finais de raster menores levaram essa introdução a cerca de
 19 fps com quatro lanes de raster; oito lanes, que rasterizam um lote enquanto o GE
 decodifica o próximo, chegam a cerca de 24 fps. O gameplay real andando pela rua, depois
-dessa introdução, roda a cerca de 15–16 fps com oito lanes, após o skinning vetorizado e o
-preparo de triângulos com dados por vértice em cache.
+dessa introdução, rodava a cerca de 15–16 fps com oito lanes, após o skinning vetorizado e
+o preparo de triângulos com dados por vértice em cache. Com a geometria dos desenhos em
+lote também transformada nas lanes, um lock de áudio que não bloqueia mais a thread da
+máquina e esperas ociosas que terminam no próximo prazo do guest, o gameplay parado e
+andando chega a cerca de 21 fps e a introdução a cerca de 26–27 fps.
 A velocidade original do gameplay ainda não foi atingida. Desempenho e estabilidade
 continuam pendentes.
 

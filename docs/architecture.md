@@ -263,9 +263,20 @@ workers start it while the caller decodes the next draws into a second job, whic
 starts only after the first lands; draws whose pixels could reach an unsupported
 operation stay serial, so no worker reports an error beside the decoder. Queued
 indexed draws keep the CLUT colors decoded for them; a reload or format change
-decodes into a new version. Jobs land first when a draw would sample memory a queued
-draw writes or write a texture it samples, when color and depth ranges of different
-draws meet, before clears and transfers, before the GE fetches commands, vertices,
+decodes into a new version. A queued triangle draw whose vertices and indices resolve
+to one checked live run leaves its geometry (decoding, skinning, transforms, lighting,
+clipping and setup) to the workers: the caller performs the draw's hazard checks and
+index reads at its place in the list, copies the registers and matrices it reads,
+carries its last vertex's uv/normal into the next draw, and covers the scissor
+rectangle in the job's overlap ranges. A job also starts once it holds 32 such
+draws. In one wake-up the workers (and a landing caller) first transform its queued
+draws in any order, each into its own triangles; the last transformed draw opens the
+rows they cover, which are then rasterized, so every row still sees primitive order.
+An unsupported state found by deferred geometry is reported when its job lands,
+before pump() returns and before any guest code, callback or display update; the
+session stops as for a serial draw. Jobs land first when a draw would sample memory
+a queued draw writes or write a texture it samples, when color and depth ranges of
+different draws meet, before clears and transfers, before the GE fetches commands, vertices,
 indices or CLUT entries overlapping their writes, and before pump() returns, also
 after a failed command.
 Workers share canonical memory, inherit the caller's floating environment and join
@@ -326,8 +337,12 @@ Guest-only AOT stretches observe host devices at most every 50 µs of host time;
 every kernel call still ticks immediately. This bounds the added device/interrupt
 observation delay inside guest-only code to 50 µs; it is not calibrated PSP interrupt
 latency. When every guest thread waits while executable GE commands are queued, the
-scheduler keeps pumping the GE instead of sleeping 1 ms. The session requests a 1 ms
-Windows timer period for its lifetime. PSP clocks remain wall-clock based.
+scheduler keeps pumping the GE instead of sleeping. Otherwise it sleeps until the
+earliest thread deadline, at most 1 ms between device polls; on Windows a
+high-resolution waitable timer does so, because `Sleep` rounded each 1 ms request
+up to about 2 ms even at the 1 ms timer period the session requests for its lifetime.
+PSP clocks remain wall-clock based. Perf lines name the imports holding threads
+during these sleeps (`idle_waits`).
 
 The PC keyboard adapter retains a queued down/up tap until one host observation.
 Controller catch-up samples share that observation so a latest-sample read cannot
