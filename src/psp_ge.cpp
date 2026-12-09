@@ -8,8 +8,41 @@
 #include <cstdlib>
 #include <string_view>
 #include <chrono>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
 
 namespace pspnative {
+void skin(const float* bones,const float* weights,unsigned count,const std::array<float,3>& position,const std::array<float,3>& normal,
+    std::array<float,3>& skinned_position,std::array<float,3>& skinned_normal){
+#if defined(_M_X64) || defined(__x86_64__)
+    // The three rows run side by side; every lane repeats its row's scalar operations in the same order.
+    const auto exponent=_mm_set1_epi32(0x7f800000),kept=_mm_set1_epi32(int(0xffffff00u)),sign=_mm_set1_epi32(int(0x80000000u));
+    auto f24=[&](__m128 value){
+        const auto bits=_mm_castps_si128(value),flushed=_mm_cmpeq_epi32(_mm_and_si128(bits,exponent),_mm_setzero_si128());
+        return _mm_castsi128_ps(_mm_or_si128(_mm_andnot_si128(flushed,_mm_and_si128(bits,kept)),_mm_and_si128(flushed,_mm_and_si128(bits,sign))));
+    };
+    auto rows=[](const float* p){return _mm_setr_ps(p[0],p[1],p[2],0.0f);};
+    __m128 p=_mm_setzero_ps(),n=_mm_setzero_ps();
+    for(unsigned bone=0;bone<count;++bone) {
+        const float* m=bones+bone*12;const auto weight=_mm_set1_ps(weights[bone]);
+        p=f24(_mm_add_ps(p,f24(_mm_mul_ps(weight,rows(m+9)))));
+        for(unsigned col=0;col<3;++col) {
+            const auto matrix=f24(_mm_mul_ps(weight,rows(m+col*3)));
+            p=f24(_mm_add_ps(p,f24(_mm_mul_ps(_mm_set1_ps(position[col]),matrix))));n=f24(_mm_add_ps(n,f24(_mm_mul_ps(_mm_set1_ps(normal[col]),matrix))));
+        }
+    }
+    alignas(16) float out[4];_mm_store_ps(out,p);skinned_position={out[0],out[1],out[2]};_mm_store_ps(out,n);skinned_normal={out[0],out[1],out[2]};
+#else
+    auto f24=[](float value){const auto bits=std::bit_cast<unsigned>(value);return std::bit_cast<float>((bits&0x7f800000)?bits&0xffffff00u:bits&0x80000000u);};
+    skinned_position={};skinned_normal={};
+    for(unsigned bone=0;bone<count;++bone)for(unsigned row=0;row<3;++row) {
+        const auto start=bone*12+row;const float weight=weights[bone];
+        skinned_position[row]=f24(skinned_position[row]+f24(weight*bones[start+9]));
+        for(unsigned col=0;col<3;++col){const auto matrix=f24(weight*bones[start+col*3]);skinned_position[row]=f24(skinned_position[row]+f24(position[col]*matrix));skinned_normal[row]=f24(skinned_normal[row]+f24(normal[col]*matrix));}
+    }
+#endif
+}
 unsigned GeServices::relative(unsigned value) const {return (((registers_[0x10]&0x000f0000)<<8)+(value&0x00ffffff)+offset_)&0x0fffffffu;}
 unsigned GeServices::framebuffer(unsigned pointer,unsigned width) const {const auto address=(pointer&0x00fffff0)|((width&0x00ff0000)<<8);return address<0x00200000?address|0x04000000:address;}
 void GeServices::unsupported(const std::string& message) const {
@@ -156,18 +189,13 @@ GeServices::Vertex GeServices::vertex(unsigned address,unsigned& stride,unsigned
     if(!(type&(1u<<23))&&position_kind!=3){const auto scale=position_kind==1?128.0f:32768.0f;for(auto& value:values)value/=scale;}
     v.x=values[0];v.y=values[1];v.z=values[2];
     if(weight_kind&&!(type&(1u<<23))) {
-        auto f24=[](float value){const auto bits=std::bit_cast<unsigned>(value);return std::bit_cast<float>((bits&0x7f800000)?bits&0xffffff00u:bits&0x80000000u);};
-        std::array<float,3> position{},normal{};const std::array<float,3> input_normal{v.nx,v.ny,v.nz};
+        std::array<float,8> weights;
         for(unsigned bone=0;bone<weight_count;++bone) {
             const auto p=address+weight_offset+bone*(weight_kind==3?4:weight_kind);
-            const float weight=weight_kind==3?std::bit_cast<float>(read_u32(p)):weight_kind==2?float(read_u16(p))/32768.0f:float(read_u8(p))/128.0f;
-            if(!finite(weight))unsupported("Nonfinite GE skinning weight");
-            for(unsigned row=0;row<3;++row) {
-                const auto start=bone*12+row;
-                position[row]=f24(position[row]+f24(weight*matrices_[start+9]));
-                for(unsigned col=0;col<3;++col){const auto matrix=f24(weight*matrices_[start+col*3]);position[row]=f24(position[row]+f24(values[col]*matrix));normal[row]=f24(normal[row]+f24(input_normal[col]*matrix));}
-            }
+            weights[bone]=weight_kind==3?std::bit_cast<float>(read_u32(p)):weight_kind==2?float(read_u16(p))/32768.0f:float(read_u8(p))/128.0f;
+            if(!finite(weights[bone]))unsupported("Nonfinite GE skinning weight");
         }
+        std::array<float,3> position,normal;skin(matrices_.data(),weights.data(),weight_count,{values[0],values[1],values[2]},{v.nx,v.ny,v.nz},position,normal);
         for(unsigned c=0;c<3;++c)if(!finite(position[c])||!finite(normal[c]))unsupported("Nonfinite GE skinned vertex");
         v.x=position[0];v.y=position[1];v.z=position[2];v.nx=normal[0];v.ny=normal[1];v.nz=normal[2];
     }

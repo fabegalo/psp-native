@@ -24,6 +24,10 @@ PSP_NATIVE_FORCEINLINE std::pair<int,unsigned> bilinear_split(float coordinate){
     const float s=coordinate-0.5f;const int scaled=floor_int(s*16),texel=scaled>>4;
     return {texel,unsigned(s>=0?scaled&15:std::min(std::max(floor_int((s-texel)*16),0),15))};
 }
+// Skinned position and normal: each bone's weighted 3x4 matrix (12 floats, translation last) accumulates into both,
+// truncating to 24 bits after every multiply and add in the GE's per-row order.
+void skin(const float* bones,const float* weights,unsigned count,const std::array<float,3>& position,const std::array<float,3>& normal,
+    std::array<float,3>& skinned_position,std::array<float,3>& skinned_normal);
 class GeServices {
 public:
     explicit GeServices(Kernel& kernel,bool direct_memory=false,unsigned raster_threads=1);
