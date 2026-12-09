@@ -304,6 +304,8 @@ watches keep the out-of-line paths.
 Generated MUL.S, FPU compares and VFPU float-to-integer conversion test NaN by
 self-comparison instead of out-of-line classification calls; MUL.S still writes the
 default NaN when infinity meets zero.
+The per-block scheduler checkpoint stays inline with the same counters and stop checks
+in the same order; one boundary per scheduler interval leaves it.
 
 The host window checks its Windows message queue at most once per millisecond;
 kernel observations can occur much more often. Rendering/presentation, PSP clocks

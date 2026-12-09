@@ -1,0 +1,51 @@
+diff --git a/include/psprecomp/runtime.hpp b/include/psprecomp/runtime.hpp
+index 3804d5e..a623537 100644
+--- a/include/psprecomp/runtime.hpp
++++ b/include/psprecomp/runtime.hpp
+@@ -95,7 +95,21 @@ public:
+     [[nodiscard]] const std::string &stop_reason() const noexcept;
+ 
+     void unsupported(std::uint32_t pc, std::uint32_t instruction, const std::string &reason);
+-    [[nodiscard]] bool aot_checkpoint(AllegrexContext &ctx, std::uint32_t pc);
++    // Every generated block entry passes here; all but one boundary per scheduler interval
++    // stay inline, with account_dispatch_work()'s counters and stop checks in the same order.
++    [[nodiscard]] PSPRECOMP_RUNTIME_FORCEINLINE bool aot_checkpoint(AllegrexContext &ctx, std::uint32_t pc) {
++        ctx.pc = pc;
++        if (stopped_) {
++            chain_context_invalidated_ = true;
++            return false;
++        }
++#if !defined(PSPRECOMP_AOT_PRODUCTION_FASTPATHS)
++        if (track_dispatch_counters_) ++dispatch_work_count_;
++#endif
++        const std::uint64_t interval = g_runtime_starvation_interval_fast;
++        if (interval == 0u || ++dispatches_since_import_ < interval) return true;
++        return aot_checkpoint_boundary(ctx);
++    }
+     void arithmetic_overflow(std::uint32_t pc, std::uint32_t instruction);
+     void invoke_import(std::string_view library, std::uint32_t nid, AllegrexContext &ctx);
+     // Generated import wrappers have a stable numeric slot. Resolve the
+@@ -282,6 +296,7 @@ private:
+     // direct-chain fast path. Keeping hook/context-token work here leaves the
+     // other ~4095 boundaries as a counter increment + predictable compare.
+     [[nodiscard]] bool run_starvation_boundary(AllegrexContext &ctx);
++    [[nodiscard]] bool aot_checkpoint_boundary(AllegrexContext &ctx);
+ 
+     GuestMemory memory_;
+     NidRegistry nids_;
+diff --git a/src/runtime.cpp b/src/runtime.cpp
+index 5414efe..f346b72 100644
+--- a/src/runtime.cpp
++++ b/src/runtime.cpp
+@@ -205,9 +205,8 @@ bool Runtime::account_dispatch_work(AllegrexContext &ctx, bool allow_preemption)
+     return run_starvation_boundary(ctx);
+ }
+ 
+-bool Runtime::aot_checkpoint(AllegrexContext &ctx, std::uint32_t pc) {
+-    ctx.pc = pc;
+-    if (stopped_ || !account_dispatch_work(ctx, true) || stopped_) {
++bool Runtime::aot_checkpoint_boundary(AllegrexContext &ctx) {
++    if (!run_starvation_boundary(ctx) || stopped_) {
+         chain_context_invalidated_ = true;
+         return false;
+     }

@@ -8,6 +8,7 @@ void require(bool value) {if(!value) throw std::runtime_error("AOT checkpoint re
 void switch_thread(psprecomp::Runtime&,psprecomp::AllegrexContext& cpu) {
     ++pumps;
     require(cpu.pc==0x08800010);
+    require(cpu.gpr[16]==3);  // the fourth checkpoint of a four-dispatch interval reaches the boundary
     cpu.pc=0x08800020;
     cpu.gpr[16]=42;
     psprecomp::set_runtime_thread_identity(2,"next");

@@ -177,6 +177,10 @@ infinity times zero yields NaN, and only NaN compares unequal to itself. MUL.S s
 writes Allegrex's default NaN for that product. All sixteen patches replay with
 intermediate/final hashes verified.
 
+The seventeenth keeps the per-block scheduler checkpoint inline with the same counter
+and stop checks in the same order, leaving one out-of-line boundary per scheduler
+interval. All seventeen patches replay with intermediate/final hashes verified.
+
 The independently written software GE uses hardware observations documented in the
 [vertex pipeline](https://www.ppsspp.org/docs/psp-hardware/gpu/ge-vertex-pipeline/),
 [lighting](https://www.ppsspp.org/docs/psp-hardware/gpu/lighting/) and
