@@ -229,6 +229,10 @@ std::vector<std::uint8_t> batch_hazards(unsigned lanes,std::uint64_t& parallel){
     cursor=list;command(0x10,0x080000);command(0x12,0x80011e);command(0x1e,0);sprite(300,100,364,164,0x00400020,0);
     command(0x10,0x040000);command(0x12,0x800100);command(1,100*row+300*4);command(4,(6<<16)|2);command(15,0);command(12,0);submit();
     require(memory.device_load32(vram+40*row+40*4)==0xff0000ff&&memory.device_load32(vram+100*row+300*4)==0x00400020);
+    // J opens a pump too; a triangle run reads J's last row, which the lanes write last, as int8 positions: (64,80)-(0,64)-(96,0).
+    cursor=list;command(0x10,0x080000);command(0x12,0x80011e);sprite(64,70,512,200,0x00605040,0);
+    command(0x10,0x040000);command(0x12,0x800080);command(1,199*row+300*4);command(0x55,0x00ff00);command(4,(3<<16)|3);command(15,0);command(12,0);submit();
+    require(memory.device_load32(vram+48*row+53*4)==0xff00ff00);
     parallel=ge.parallel_jobs;std::vector<std::uint8_t> image_bytes(0x200000);memory.device_copy_out(vram,image_bytes);
     require(memory.device_load32(vram+200*row+100*4)==0x000055aa&&memory.device_load32(vram+20*row+20*4)==0xff33cc11&&memory.device_load32(vram)==0xff0000ff&&memory.device_load32(vram+16*row+16*4)==0xff33cc11&&memory.device_load32(vram+100*row)==0xff300010);
     // Without a stencil test the 8888 alpha (stencil) bits keep the cleared destination's zero.

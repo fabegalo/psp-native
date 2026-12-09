@@ -111,20 +111,29 @@ void GeServices::pump() {
     if(!callbacks_pending_.empty()){const auto& callback=callbacks_pending_.front();if(kernel_.interrupt(callback.entry,callback.value,callback.argument,callback.gp))callbacks_pending_.pop_front();}
     pump_nanoseconds+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count();
 }
-GeServices::Vertex GeServices::vertex(unsigned address,unsigned& stride,unsigned index) {
-    const auto type=registers_[0x12];if(type&(7u<<18))unsupported("GE morphed vertex contract requires implementation");
+const GeServices::VertexLayout& GeServices::vertex_layout() {
+    const auto type=registers_[0x12];if(type==vertex_layout_.type)return vertex_layout_;
+    if(type&(7u<<18))unsupported("GE morphed vertex contract requires implementation");
     unsigned offset=0,alignment=1;
     auto component=[&](unsigned count,unsigned kind){if(!kind)return 0u;const unsigned size=kind==3?4:kind;offset=(offset+size-1)&~(size-1);alignment=std::max(alignment,size);const auto start=offset;offset+=count*size;return start;};
-    const auto weight_kind=(type>>9)&3,weight_count=((type>>14)&7)+1,weight_offset=component(weight_count,weight_kind);
-    const auto uv_kind=type&3,uv_offset=component(2,uv_kind);const unsigned color_kind=(type>>2)&7;
-    unsigned color_offset=0;if(color_kind){const unsigned size=color_kind==7?4:2;offset=(offset+size-1)&~(size-1);color_offset=offset;offset+=size;alignment=std::max(alignment,size);}
-    const auto normal_kind=(type>>5)&3,normal_offset=component(3,normal_kind);const auto position_kind=(type>>7)&3,position=component(3,position_kind);stride=(offset+alignment-1)&~(alignment-1);
-    if(!position_kind)throw psprecomp::Error("GE vertex has no position");
-    const auto indexed_address=std::uint64_t(address)+std::uint64_t(index)*stride;
-    if(indexed_address>UINT32_MAX||!kernel_.memory.contains(static_cast<unsigned>(indexed_address),stride))throw psprecomp::Error("GE vertex range exceeds physical memory");
-    address=static_cast<unsigned>(indexed_address);hazard(address,stride);
-    // Direct mode decodes the whole vertex from one live range; checked mode keeps per-component device reads.
-    const auto* raw=reads_.pointer(address,stride);
+    VertexLayout layout;layout.type=type;layout.weight=component(((type>>14)&7)+1,(type>>9)&3);layout.uv=component(2,type&3);
+    if(const unsigned color_kind=(type>>2)&7){const unsigned size=color_kind==7?4:2;offset=(offset+size-1)&~(size-1);layout.color=offset;offset+=size;alignment=std::max(alignment,size);}
+    layout.normal=component(3,(type>>5)&3);layout.position=component(3,(type>>7)&3);layout.stride=(offset+alignment-1)&~(alignment-1);
+    if(!((type>>7)&3))throw psprecomp::Error("GE vertex has no position");
+    return vertex_layout_=layout;
+}
+GeServices::Vertex GeServices::vertex(unsigned address,unsigned& stride,unsigned index,const std::uint8_t* raw) {
+    const auto& layout=vertex_layout();const auto type=layout.type;stride=layout.stride;
+    const auto weight_kind=(type>>9)&3,weight_count=((type>>14)&7)+1,weight_offset=layout.weight;
+    const auto uv_kind=type&3,uv_offset=layout.uv;const unsigned color_kind=(type>>2)&7,color_offset=layout.color;
+    const auto normal_kind=(type>>5)&3,normal_offset=layout.normal;const auto position_kind=(type>>7)&3,position=layout.position;
+    if(!raw) {
+        const auto indexed_address=std::uint64_t(address)+std::uint64_t(index)*stride;
+        if(indexed_address>UINT32_MAX||!kernel_.memory.contains(static_cast<unsigned>(indexed_address),stride))throw psprecomp::Error("GE vertex range exceeds physical memory");
+        address=static_cast<unsigned>(indexed_address);hazard(address,stride);
+        // Direct mode decodes the whole vertex from one live range; checked mode keeps per-component device reads.
+        raw=reads_.pointer(address,stride);
+    }
     auto read_u8=[&](unsigned p)->std::uint8_t{return raw?raw[p-address]:kernel_.memory.device_load8(p);};
     auto read_u16=[&](unsigned p)->std::uint16_t{return raw?std::uint16_t(raw[p-address]|(raw[p-address+1]<<8)):read16(p);};
     auto read_u32=[&](unsigned p)->unsigned{return raw?unsigned(raw[p-address])|(unsigned(raw[p-address+1])<<8)|(unsigned(raw[p-address+2])<<16)|(unsigned(raw[p-address+3])<<24):read32(p);};

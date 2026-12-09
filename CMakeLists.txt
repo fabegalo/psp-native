@@ -111,6 +111,8 @@ set_tests_properties(psp_ge_direct_reads PROPERTIES ENVIRONMENT "PSP_NATIVE_GE_R
 add_executable(ge_parallel_tests tests/ge_parallel_tests.cpp)
 target_link_libraries(ge_parallel_tests PRIVATE psp_runtime)
 add_test(NAME software_ge_parallel_equivalence COMMAND ge_parallel_tests)
+add_test(NAME software_ge_parallel_direct_reads COMMAND ge_parallel_tests)
+set_tests_properties(software_ge_parallel_direct_reads PROPERTIES ENVIRONMENT "PSP_NATIVE_GE_READS=direct")
 add_executable(ge_bilinear_tests tests/ge_bilinear_tests.cpp)
 target_link_libraries(ge_bilinear_tests PRIVATE psp_runtime)
 add_test(NAME ge_bilinear_split COMMAND ge_bilinear_tests)

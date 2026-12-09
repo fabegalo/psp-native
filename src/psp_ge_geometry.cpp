@@ -37,9 +37,15 @@ void GeServices::geometry(unsigned type,unsigned count) {
     // Scratch storage reused across draws; raster workers reach it through these local references.
     static thread_local std::vector<Transformed> vertex_scratch;auto& vertices=vertex_scratch;vertices.clear();vertices.reserve(count);
     LightCache light_cache;
+    // Direct mode checks a non-indexed draw's vertices as one run and decodes them from one live pointer.
+    const std::uint8_t* run=nullptr;unsigned run_stride=0;
+    if(!index_kind&&count){
+        run_stride=vertex_layout().stride;const auto bytes=std::uint64_t(count)*run_stride;
+        if(vertex_address_+bytes-1<=UINT32_MAX&&kernel_.memory.contains(vertex_address_,bytes)&&(run=reads_.pointer(vertex_address_,unsigned(bytes))))hazard(vertex_address_,unsigned(bytes));
+    }
     for(unsigned i=0;i<count;++i) {
         unsigned index=0;if(index_kind){hazard(index_address_,index_kind);index=index_kind==1?kernel_.memory.device_load8(index_address_):read16(index_address_);if(index_address_>UINT32_MAX-index_kind)unsupported("GE index address overflow");index_address_+=index_kind;}
-        unsigned stride{};const auto input=vertex(vertex_address_,stride,index);if(!index_kind)vertex_address_+=stride;
+        unsigned stride{};const auto input=vertex(vertex_address_,stride,index,run?run+std::size_t(i)*run_stride:nullptr);if(!index_kind)vertex_address_+=stride;
         Transformed v;v.position={input.x,input.y,input.z,1};v.u=input.u;v.v=input.v;
         for(unsigned channel=0;channel<4;++channel)v.color[channel]=float((input.color>>(8*channel))&255);
         if(!through) {

@@ -241,10 +241,11 @@ module/base, library SHA-256, pinned recompiler and complete dependency lock bef
 reuse. This does not regenerate code or enable compilation during a session.
 
 A candidate GE physical-read path uses the existing const `GuestMemory::raw_pointer`
-for one checked contiguous access, with scalar device-read fallback for mirror/region
-boundaries. It reads live canonical storage, not a texture snapshot, and changes no
-writes, cache policy, AOT code or geometry math. `PSP_NATIVE_GE_READS=direct` selects
-the candidate; the default remains `checked` until original gameplay is qualified.
+for one checked contiguous access per vertex, or once for all vertices of a non-indexed
+draw, with scalar device-read fallback for mirror/region boundaries. It reads live
+canonical storage, not a texture snapshot, and changes no writes, cache policy, AOT code
+or geometry math. `PSP_NATIVE_GE_READS=direct` selects the candidate; the default
+remains `checked` until original gameplay is qualified.
 Tests compare unaligned aliases, physical cache visibility and loaded GE sequences.
 
 An additional software-only candidate (`PSP_NATIVE_RASTER_MEMORY=direct`) resolves

@@ -42,6 +42,9 @@ private:
     struct Callback {unsigned signal{},signal_arg{},finish{},finish_arg{},gp{};};
     struct Pending {unsigned entry{},value{},argument{},gp{};};
     struct Vertex {float x{},y{},z{},u{},v{},nx{},ny{},nz{};unsigned color{};};
+    // Attribute offsets of the vertex type in register 0x12, recomputed only when that register changes.
+    struct VertexLayout {unsigned type{~0u},stride{},weight{},uv{},color{},normal{},position{};};
+    VertexLayout vertex_layout_;
     Kernel& kernel_;
     DeviceReads reads_;
     bool parallel_enabled_{true};
@@ -166,6 +169,8 @@ private:
     unsigned shade(const TextureState& state,unsigned color,float u,float v,bool linear) const;
     [[noreturn]] void unsupported(const std::string& reason) const;
     void transfer(unsigned value);
-    Vertex vertex(unsigned address,unsigned& stride,unsigned index=0);
+    const VertexLayout& vertex_layout();
+    // raw, when given, holds this vertex's bytes inside a run the caller already range- and hazard-checked.
+    Vertex vertex(unsigned address,unsigned& stride,unsigned index=0,const std::uint8_t* raw=nullptr);
 };
 }
