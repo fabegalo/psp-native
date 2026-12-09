@@ -51,17 +51,20 @@ void GeServices::unsupported(const std::string& message) const {
     reason<<" recent GE commands:";for(auto i=recent_count_>16?recent_count_-16:0;i<recent_count_;++i){const auto [address,word]=recent_commands_[i%16];reason<<' '<<psprecomp::hex32(address)<<'='<<psprecomp::hex32(word);}
     throw psprecomp::Error(reason.str());
 }
-GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads):kernel_(kernel),reads_(kernel.memory,[]{
+GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads,bool threaded):kernel_(kernel),reads_(kernel.memory,[]{
     const auto* setting=std::getenv("PSP_NATIVE_GE_READS");
     if(!setting||std::string_view(setting)=="checked")return false;
     if(std::string_view(setting)=="direct")return true;
     throw psprecomp::Error("PSP_NATIVE_GE_READS must be checked or direct");
-}()),direct_memory_(direct_memory&&!std::getenv("PSPRECOMP_WATCH_WRITE")),raster_threads_(raster_threads) {
+}()),threaded_(threaded),direct_memory_(direct_memory&&!std::getenv("PSPRECOMP_WATCH_WRITE")),raster_threads_(raster_threads) {
     auto bind=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("sceGe_user",nid,name,std::move(function));};
     bind(0xE47E40E4,"sceGeEdramGetAddr",[this]{kernel_.result(0x04000000);});
     bind(0x1F6752AD,"sceGeEdramGetSize",[this]{kernel_.result(0x00200000);});
     bind(0xAB49E76A,"sceGeListEnQueue",[this]{enqueue(false);});bind(0x1C0D95A6,"sceGeListEnQueueHead",[this]{enqueue(true);});
-    bind(0xE0D68148,"sceGeListUpdateStallAddr",[this]{auto it=lists_.find(kernel_.arg(0));if(it==lists_.end()){kernel_.result(0x80000100);return;}if(kernel_.arg(1)&3){kernel_.result(0x80000107);return;}it->second.stall=kernel_.arg(1)&0x0fffffffu;if(it->second.status==3)it->second.status=2;kernel_.result(0);});
+    bind(0xE0D68148,"sceGeListUpdateStallAddr",[this]{
+        auto it=lists_.find(kernel_.arg(0));if(it==lists_.end()){kernel_.result(0x80000100);return;}if(kernel_.arg(1)&3){kernel_.result(0x80000107);return;}
+        {std::lock_guard lock(mutex_);it->second.stall.store(kernel_.arg(1)&0x0fffffffu,std::memory_order_release);if(it->second.status==3)it->second.status=2;}kick();kernel_.result(0);
+    });
     bind(0x03444EB4,"sceGeListSync",[this]{
         const auto id=kernel_.arg(0),mode=kernel_.arg(1);auto it=lists_.find(id);
         if(it==lists_.end()){kernel_.result(0x80000100);return;}if(mode>1){kernel_.result(0x80000107);return;}
@@ -70,54 +73,101 @@ GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads
     });
     bind(0xB287BD61,"sceGeDrawSync",[this]{
         const auto mode=kernel_.arg(0);if(mode>1){kernel_.result(0x80000107);return;}
-        if(mode){kernel_.result(queue_.empty()?0:lists_.at(queue_.front()).status);return;}
-        kernel_.wait_device([this]()->std::optional<unsigned>{return queue_.empty()?std::optional<unsigned>{0}:std::optional<unsigned>{};});
+        if(mode){std::lock_guard lock(mutex_);kernel_.result(queue_.empty()?0:lists_.at(queue_.front()).status.load());return;}
+        kernel_.wait_device([this]()->std::optional<unsigned>{std::lock_guard lock(mutex_);return queue_.empty()?std::optional<unsigned>{0}:std::optional<unsigned>{};});
     });
     bind(0xA4FC06A4,"sceGeSetCallback",[this]{
         const auto pointer=kernel_.arg(0);Callback callback{kernel_.memory.load32(pointer),kernel_.memory.load32(pointer+4),kernel_.memory.load32(pointer+8),kernel_.memory.load32(pointer+12),kernel_.machine.cpu().gpr[28]};
         if((callback.signal&&!kernel_.machine.has_function(callback.signal))||(callback.finish&&!kernel_.machine.has_function(callback.finish))){kernel_.machine.stop("Unprepared GE callback");return;}
-        for(unsigned id=0;id<16;++id)if(!callbacks_.contains(id)){callbacks_[id]=callback;kernel_.result(id);return;}kernel_.result(0x80000022);
+        std::lock_guard lock(mutex_);for(unsigned id=0;id<16;++id)if(!callbacks_.contains(id)){callbacks_[id]=callback;kernel_.result(id);return;}kernel_.result(0x80000022);
     });
-    bind(0x05DB22CE,"sceGeUnsetCallback",[this]{kernel_.result(callbacks_.erase(kernel_.arg(0))?0:0x80000100);});
+    bind(0x05DB22CE,"sceGeUnsetCallback",[this]{std::lock_guard lock(mutex_);kernel_.result(callbacks_.erase(kernel_.arg(0))?0:0x80000100);});
     bind(0xB448EC0D,"sceGeBreak",[this]{
         if(kernel_.arg(0)!=0)throw psprecomp::Error("GE break-all contract requires implementation");
-        if(queue_.empty()){kernel_.result(0);return;}auto& list=lists_.at(queue_.front());list.paused=true;list.status=4;kernel_.result(queue_.front());
+        std::lock_guard lock(mutex_);if(queue_.empty()){kernel_.result(0);return;}auto& list=lists_.at(queue_.front());list.paused=true;list.status=4;kernel_.result(queue_.front());
     });
-    bind(0x4C06E472,"sceGeContinue",[this]{if(queue_.empty()){kernel_.result(0x80000100);return;}auto& list=lists_.at(queue_.front());list.paused=false;list.status=2;kernel_.result(0);});
+    bind(0x4C06E472,"sceGeContinue",[this]{
+        {std::lock_guard lock(mutex_);if(queue_.empty()){kernel_.result(0x80000100);return;}auto& list=lists_.at(queue_.front());list.paused=false;list.status=2;}kick();kernel_.result(0);
+    });
+    // A threaded read sees the register as the GE thread last wrote it, as the PSP reads its live GE registers.
     bind(0xDC93CFEF,"sceGeGetCmd",[this]{const auto command=kernel_.arg(0);kernel_.result(command<256?registers_[command]:0x80000107);});
+    if(threaded_)thread_=std::thread([this]{run();});
+}
+GeServices::~GeServices() {
+    if(!thread_.joinable())return;
+    {std::lock_guard lock(mutex_);stopping_=true;}work_.notify_one();thread_.join();
+}
+void GeServices::run() {
+    auto publish=[this]{const auto totals=CostClock::instance().snapshot();for(unsigned i=0;i<totals.size();++i)thread_costs_[i].store(totals[i],std::memory_order_relaxed);};
+    std::unique_lock lock(mutex_);
+    while(!stopping_) {
+        if(!kicked_){executing_=false;idle_.notify_all();publish();CostScope idle(Cost::Idle);work_.wait(lock,[this]{return kicked_||stopping_;});continue;}
+        kicked_=false;executing_=true;lock.unlock();
+        // The synchronous pump's 4096-command budget also bounds how much batched work (register copies, triangles,
+        // CLUT versions) accumulates before it lands; a list with commands left continues at once.
+        bool more=false;
+        try{more=execute(4096);}
+        catch(...){lock.lock();error_=std::current_exception();attention_=true;executing_=false;idle_.notify_all();lock.unlock();Kernel::wake_idle();return;}
+        lock.lock();kicked_|=more;
+    }
+    executing_=false;idle_.notify_all();
+}
+void GeServices::drain() {
+    if(threaded_){std::unique_lock lock(mutex_);idle_.wait(lock,[this]{return error_||(!kicked_&&!executing_);});}
+    pump();
+}
+void GeServices::service() {
+    if(!attention_.load(std::memory_order_acquire))return;
+    std::unique_lock lock(mutex_);
+    if(error_)std::rethrow_exception(error_);
+    if(callbacks_pending_.empty()){attention_=false;return;}
+    const auto callback=callbacks_pending_.front();lock.unlock();
+    if(kernel_.interrupt(callback.entry,callback.value,callback.argument,callback.gp)){lock.lock();callbacks_pending_.pop_front();if(callbacks_pending_.empty())attention_=false;}
 }
 void GeServices::enqueue(bool head) {
     const auto address=kernel_.arg(0),stall=kernel_.arg(1),callback=kernel_.arg(2),args=kernel_.arg(3);
     if((address&3)||(stall&3)||!kernel_.memory.contains(address,4)){kernel_.result(0x80000107);return;}
-    if(callback!=UINT32_MAX&&!callbacks_.contains(callback)){kernel_.result(0x80000100);return;}
     if(args){if(kernel_.memory.load32(args)<16){kernel_.result(0x80000107);return;}if(kernel_.memory.load32(args+4))throw psprecomp::Error("GE per-list context contract requires implementation");}
-    if(queue_.size()>=64){kernel_.result(0x80000022);return;}
-    const auto id=next_id_++;auto& list=lists_[id];list.pc=address&0x0fffffffu;list.stall=stall&0x0fffffffu;list.callback=callback;
-    if(head&&!queue_.empty())queue_.insert(queue_.begin()+1,id);else if(head)queue_.push_front(id);else queue_.push_back(id);kernel_.result(id);
+    {
+        std::lock_guard lock(mutex_);
+        if(callback!=UINT32_MAX&&!callbacks_.contains(callback)){kernel_.result(0x80000100);return;}
+        if(queue_.size()>=64){kernel_.result(0x80000022);return;}
+        const auto id=next_id_++;auto& list=lists_[id];list.pc=address&0x0fffffffu;list.stall=stall&0x0fffffffu;list.callback=callback;
+        if(head&&!queue_.empty())queue_.insert(queue_.begin()+1,id);else if(head)queue_.push_front(id);else queue_.push_back(id);kernel_.result(id);
+    }
+    kick();
 }
 void GeServices::pump() {
-    if(queue_.empty()&&callbacks_pending_.empty())return;
+    if(!threaded_&&!queue_.empty())execute(4096);
+    service();
+}
+bool GeServices::execute(unsigned budget) {
     CostScope scope(Cost::Ge);
     // A failing command still lands the batch the lanes are rasterizing; a second error yields to the first.
     struct Landing{GeServices& ge;~Landing(){try{ge.land_running();}catch(...){}}}const landing{*this};
     const auto started=std::chrono::steady_clock::now();const auto before=commands;
-    // lists_ never erases entries, so the front list's node stays valid until the queue advances.
-    List* front=nullptr;unsigned front_id=0;
-    const std::uint8_t* fetch_bytes=nullptr;unsigned fetch_first=0,fetch_size=0;  // live command bytes of this pump
-    for(unsigned budget=0;budget<4096&&!queue_.empty()&&!kernel_.machine.stopped();++budget) {
-        if(!front||queue_.front()!=front_id){front_id=queue_.front();front=&lists_.at(front_id);}
-        auto& list=*front;if(list.paused)break;
+    // lists_ never erases entries, so the front list's node stays valid until this thread pops it from the queue
+    // (the guest only inserts behind the front).
+    List* front=nullptr;
+    const std::uint8_t* fetch_bytes=nullptr;unsigned fetch_first=0,fetch_size=0;  // live command bytes of this call
+    unsigned count=0;
+    for(;count<budget&&!kernel_.machine.stopped()&&!stopping_.load(std::memory_order_relaxed);++count) {
+        if(!front){std::lock_guard lock(mutex_);if(queue_.empty())break;front=&lists_.at(queue_.front());}
+        auto& list=*front;
+        if(list.paused.load(std::memory_order_relaxed)){std::lock_guard lock(mutex_);if(list.paused){list.status=4;break;}}
         if(!list.started){offset_=0;list.started=true;}
-        if(list.stall&&list.pc==list.stall){list.status=3;++stall_breaks;break;}
+        // Acquire: the guest wrote the commands below a new stall address before publishing it.
+        const auto stall=list.stall.load(std::memory_order_acquire);
+        if(stall&&list.pc==stall){list.status=3;++stall_breaks;break;}
         list.status=2;const auto address=list.pc;unsigned word{};
         if(address-fetch_first>=fetch_size||fetch_size-(address-fetch_first)<4){
             // Direct reads resolve the commands up to the stall (at most 64 KiB, 4 KiB without one) once; checked mode and
             // unresolvable runs keep per-word fetches.
-            const auto span=!list.stall?0x1000u:list.stall>address?std::min(list.stall-address,0x10000u):4u;
+            const auto span=!stall?0x1000u:stall>address?std::min(stall-address,0x10000u):4u;
             fetch_first=address;fetch_size=0;fetch_bytes=(address&3)?nullptr:reads_.pointer(address,span);if(fetch_bytes)fetch_size=span;
         }
         if(fetch_size){const auto* p=fetch_bytes+(address-fetch_first);hazard_bytes(p,4);std::memcpy(&word,p,4);}
-        else try{hazard(address,4);word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(list.stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
+        else try{hazard(address,4);word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
         recent_commands_[recent_count_++%16]={address,word};const auto op=word>>24,value=word&0x00ffffff;list.pc+=4;++commands;
         registers_[op]=value;
         try{switch(op) {
@@ -130,7 +180,14 @@ void GeServices::pump() {
         case 10:if(list.stack.size()<2){list.stack.emplace_back(list.pc,offset_);list.pc=relative(value)&~3u;}break;
         case 11:if(list.stack.empty())throw psprecomp::Error("GE return stack underflow");list.pc=list.stack.back().first;offset_=list.stack.back().second;list.stack.pop_back();break;
         case 12:{
-            ++completed_lists;list.status=0;if(list.finished&&callbacks_.contains(list.callback)){const auto& cb=callbacks_.at(list.callback);if(cb.finish)callbacks_pending_.push_back({cb.finish,list.finish,cb.finish_arg,cb.gp});}queue_.pop_front();break;
+            flush_raster();  // a list reports done only after every pixel it wrote has landed
+            {
+                std::lock_guard lock(mutex_);++completed_lists;list.status=0;
+                if(list.finished&&callbacks_.contains(list.callback)){const auto& cb=callbacks_.at(list.callback);if(cb.finish){callbacks_pending_.push_back({cb.finish,list.finish,cb.finish_arg,cb.gp});attention_=true;}}
+                queue_.pop_front();front=nullptr;
+            }
+            if(threaded_)Kernel::wake_idle();
+            break;
         }
         case 14:throw psprecomp::Error("GE signal behavior contract requires implementation");
         case 15:list.finish=value&0xffff;list.finished=true;break;
@@ -149,8 +206,8 @@ void GeServices::pump() {
     }
     flush_raster();
     if(commands!=before)++pumps;
-    if(!callbacks_pending_.empty()){const auto& callback=callbacks_pending_.front();if(kernel_.interrupt(callback.entry,callback.value,callback.argument,callback.gp))callbacks_pending_.pop_front();}
     pump_nanoseconds+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count();
+    return count==budget;
 }
 const GeServices::VertexLayout& GeServices::vertex_layout() {
     const auto type=registers_[0x12];if(type==vertex_layout_.type)return vertex_layout_;

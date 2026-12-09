@@ -83,8 +83,13 @@ int wmain(int argc, wchar_t** argv) {
             if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||raster_threads<1||raster_threads>8)
                 throw psprecomp::Error("PSP_NATIVE_RASTER_THREADS must be from 1 to 8");
         }
-        pspnative::GeServices ge(kernel,direct_raster_memory,raster_threads);
-        std::cout<<"GE: software; raster memory="<<(direct_raster_memory?"validated live views":"checked")<<" requested CPU lanes="<<raster_threads<<'\n';
+        bool ge_thread=true;  // A6: display lists execute beside the guest; sync keeps them in pump() for comparisons
+        if(const auto* text=std::getenv("PSP_NATIVE_GE_EXECUTION")){
+            const std::string_view value{text};if(value=="sync")ge_thread=false;
+            else if(value!="thread")throw psprecomp::Error("PSP_NATIVE_GE_EXECUTION must be thread or sync");
+        }
+        pspnative::GeServices ge(kernel,direct_raster_memory,raster_threads,ge_thread);
+        std::cout<<"GE: software; raster memory="<<(direct_raster_memory?"validated live views":"checked")<<" requested CPU lanes="<<raster_threads<<" execution="<<(ge_thread?"thread":"sync")<<'\n';
         pspnative::DisplayServices display(kernel,window);
         std::optional<pspnative::Content> disc;
         std::unique_ptr<pspnative::StorageServices> storage;
@@ -101,12 +106,12 @@ int wmain(int argc, wchar_t** argv) {
         storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,pspnative::memory_stick_root);
         bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         // One compact line per second: guest-visible frame rate plus exclusive host cost per component.
-        struct PerfSample {std::chrono::steady_clock::time_point at;pspnative::CostClock::Totals costs;std::uint64_t frames,lists,pixels,triangles,ticks,vblank_waits,cpu,draws,pumps,stalls,avc,pictures,atrac,pcm_submitted,pcm_played,parallel_pixels;};
+        struct PerfSample {std::chrono::steady_clock::time_point at;pspnative::CostClock::Totals costs,ge_costs;std::uint64_t frames,lists,pixels,triangles,ticks,vblank_waits,cpu,draws,pumps,stalls,avc,pictures,atrac,pcm_submitted,pcm_played,parallel_pixels;};
         auto perf_sample=[&](std::chrono::steady_clock::time_point at){
             FILETIME created{},exited{},kernel_time{},user_time{};GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel_time,&user_time);
             auto ticks100ns=[](FILETIME time){return (std::uint64_t(time.dwHighDateTime)<<32)|time.dwLowDateTime;};
             const auto pcm=audio.statistics();
-            return PerfSample{at,pspnative::CostClock::instance().snapshot(),display.changed_images,ge.completed_lists,ge.pixels,ge.triangles,kernel.ticks,display.vblank_waits,ticks100ns(kernel_time)+ticks100ns(user_time),ge.draws,ge.pumps,ge.stall_breaks,mpeg.avc_units,mpeg.avc_pictures,mpeg.atrac_units,pcm.submitted,pcm.played,ge.parallel_pixels};
+            return PerfSample{at,pspnative::CostClock::instance().snapshot(),ge.thread_costs(),display.changed_images,ge.completed_lists,ge.pixels,ge.triangles,kernel.ticks,display.vblank_waits,ticks100ns(kernel_time)+ticks100ns(user_time),ge.draws,ge.pumps,ge.stall_breaks,mpeg.avc_units,mpeg.avc_pictures,mpeg.atrac_units,pcm.submitted,pcm.played,ge.parallel_pixels};
         };
         const auto session_start=std::chrono::steady_clock::now();auto last_perf=perf_sample(session_start);
         // PSP_NATIVE_HLE_COUNTS prints the most frequent HLE imports of each Perf second.
@@ -129,6 +134,8 @@ int wmain(int argc, wchar_t** argv) {
                     <<" pcm_in="<<sample.pcm_submitted-last_perf.pcm_submitted<<" pcm_out="<<sample.pcm_played-last_perf.pcm_played;
                 {const auto channels=audio.statistics();for(unsigned i=0;i<8;++i)if(const auto submitted=channels.channel_submitted[i]-last_channel_pcm[i])line<<" pcm_ch"<<i<<'x'<<channels.channel_samples[i]<<'='<<submitted;last_channel_pcm=channels.channel_submitted;}
                 for(unsigned i=0;i<sample.costs.size();++i)line<<' '<<pspnative::cost_names[i]<<"_ms="<<(sample.costs[i]-last_perf.costs[i])/1e6;
+                if(ge.threaded())for(const auto cost:{pspnative::Cost::Ge,pspnative::Cost::GeWait,pspnative::Cost::Idle})
+                    line<<" ge_thread_"<<pspnative::cost_names[unsigned(cost)]<<"_ms="<<(sample.ge_costs[unsigned(cost)]-last_perf.ge_costs[unsigned(cost)])/1e6;
                 {   // The imports most often holding threads while every guest thread waited and the host slept.
                     last_idle_waits.resize(kernel.idle_waits.size());std::vector<std::pair<std::uint64_t,std::size_t>> idle;
                     for(std::size_t i=0;i<kernel.idle_waits.size();++i)if(const auto delta=kernel.idle_waits[i]-last_idle_waits[i])idle.emplace_back(delta,i);

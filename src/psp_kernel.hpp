@@ -12,6 +12,7 @@
 namespace pspnative {
 class Kernel {
 public:
+    static void wake_idle();  // ends the current or next idle_sleep early; callable from any host thread
     explicit Kernel(psprecomp::Runtime& machine, const psprecomp::Elf32Image& image, unsigned base);
     ~Kernel();
     void boot(unsigned entry, std::string_view arguments);

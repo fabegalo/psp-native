@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <tuple>
 #include <stdexcept>
 #include <vector>
 
@@ -21,7 +22,7 @@ struct Random {
 };
 struct Result {std::vector<std::uint8_t> vram;std::uint64_t pixels,inputs,triangles,culled,deferred;};
 constexpr unsigned list=0x088f0000,pool=0x08910000,expanded=0x08920000,indices=0x08930000,carried=0x08938000,texture=0x08940000;
-Result render(bool indexed,bool direct,unsigned lanes,unsigned scene) {
+Result render(bool indexed,bool direct,unsigned lanes,unsigned scene,bool threaded=false) {
 #ifdef _WIN32
     _putenv_s("PSP_NATIVE_GE_READS",direct?"direct":"checked");
 #else
@@ -29,7 +30,7 @@ Result render(bool indexed,bool direct,unsigned lanes,unsigned scene) {
 #endif
     psprecomp::Runtime runtime;auto elf=psprecomp::Elf32Image::from_bytes(fixture_elf());elf.load_into(runtime.memory());
     runtime.register_function(0x08804000,&entry,"entry");auto& memory=runtime.memory();
-    pspnative::Kernel kernel(runtime,elf,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,direct,lanes);
+    pspnative::Kernel kernel(runtime,elf,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,direct,lanes,threaded);
     Random random{0x1d3c0000ull+scene};
     std::vector<std::uint8_t> noise(0x40000);for(auto& byte:noise)byte=static_cast<std::uint8_t>(random.next());
     memory.device_copy_in(0x04000000,noise);memory.device_copy_in(texture,std::span(noise).first(0x4000));
@@ -94,7 +95,7 @@ Result render(bool indexed,bool direct,unsigned lanes,unsigned scene) {
     if(cursor>list+0xf000)throw std::runtime_error("GE list overflow");
     command(15,0);command(12,0);
     auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
-    runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);ge.pump();
+    runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);ge.drain();
     if(runtime.stopped()||ge.completed_lists!=1)throw std::runtime_error("GE scene "+std::to_string(scene)+" did not complete");
     return {memory.vram_bytes(),ge.pixels,ge.fragment_inputs,ge.triangles,ge.culled_triangles,ge.deferred_draws};
 }
@@ -103,10 +104,10 @@ int main(){try{
     std::uint64_t pixels=0,triangles=0,deferred=0;
     for(unsigned scene=0;scene<64;++scene){
         const auto reference=render(false,false,1,scene);
-        for(const auto [indexed,direct]:{std::pair{true,false},std::pair{false,true},std::pair{true,true}}){
-            const auto actual=render(indexed,direct,direct?4:1,scene);
+        for(const auto [indexed,direct,threaded]:{std::tuple{true,false,false},std::tuple{false,true,false},std::tuple{true,true,false},std::tuple{true,true,true}}){
+            const auto actual=render(indexed,direct,direct?4:1,scene,threaded);
             if(actual.vram!=reference.vram||actual.pixels!=reference.pixels||actual.inputs!=reference.inputs||actual.triangles!=reference.triangles||actual.culled!=reference.culled)
-                throw std::runtime_error("Scene "+std::to_string(scene)+(indexed?" indexed":" expanded")+(direct?" (direct, four lanes)":" (checked, serial)")+" differs from the checked serial expanded render");
+                throw std::runtime_error("Scene "+std::to_string(scene)+(indexed?" indexed":" expanded")+(direct?" (direct, four lanes)":" (checked, serial)")+(threaded?" on the GE thread":"")+" differs from the checked serial expanded render");
             deferred+=actual.deferred;
         }
         pixels+=reference.pixels;triangles+=reference.triangles;

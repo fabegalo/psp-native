@@ -48,6 +48,16 @@ Kernel::~Kernel() {psprecomp::set_runtime_starvation_hook(nullptr,0);active=null
 
 unsigned Kernel::arg(unsigned i) const {return i<8 ? machine.cpu().gpr[4+i] : memory.load32(machine.cpu().gpr[29]+16+4*(i-8));}
 void Kernel::result(std::uint64_t value) {machine.cpu().gpr[2]=static_cast<unsigned>(value);machine.cpu().gpr[3]=static_cast<unsigned>(value>>32);}
+#ifdef _WIN32
+// Auto-reset: a wake while the machine thread runs ends its next idle sleep at once, so none is lost.
+static HANDLE wake_event(){static const HANDLE event=CreateEventW(nullptr,FALSE,FALSE,nullptr);return event;}
+#endif
+// shortcut: other hosts sleep the whole interval (at most 1 ms); add a waitable wake when they are qualified.
+void Kernel::wake_idle() {
+#ifdef _WIN32
+    if(const auto event=wake_event())SetEvent(event);
+#endif
+}
 // shortcut: host-derived time supports bring-up; calibrate hardware cycles before timing qualification.
 void Kernel::idle_sleep(std::uint64_t microseconds) {
     if(!microseconds)return;
@@ -55,8 +65,10 @@ void Kernel::idle_sleep(std::uint64_t microseconds) {
     // Sleep() rounds a 1 ms request up to about 2 ms even at 1 ms timer resolution; this timer is exact to ~0.3 ms.
     struct Timer {HANDLE handle=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);~Timer(){if(handle)CloseHandle(handle);}};
     static thread_local Timer timer;
-    LARGE_INTEGER due;due.QuadPart=-std::int64_t(microseconds)*10;
-    if(timer.handle&&SetWaitableTimer(timer.handle,&due,0,nullptr,nullptr,FALSE)&&WaitForSingleObject(timer.handle,INFINITE)==WAIT_OBJECT_0)return;
+    LARGE_INTEGER due;due.QuadPart=-std::int64_t(microseconds)*10;const HANDLE handles[]{timer.handle,wake_event()};
+    if(timer.handle&&handles[1]&&SetWaitableTimer(timer.handle,&due,0,nullptr,nullptr,FALSE)){
+        const auto woken=WaitForMultipleObjects(2,handles,FALSE,INFINITE);if(woken==WAIT_OBJECT_0||woken==WAIT_OBJECT_0+1)return;
+    }
 #endif
     std::this_thread::sleep_for(std::chrono::microseconds(microseconds));
 }

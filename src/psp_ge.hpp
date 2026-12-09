@@ -14,6 +14,11 @@
 #include <utility>
 #include <memory>
 #include <new>
+#include <atomic>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
+#include <thread>
 
 namespace pspnative {
 // Exact inline forms of std::isfinite/std::floor for per-pixel paths (MSVC calls the CRT for both).
@@ -32,20 +37,32 @@ void skin(const float* bones,const float* weights,unsigned count,const std::arra
     std::array<float,3>& skinned_position,std::array<float,3>& skinned_normal);
 class GeServices {
 public:
-    explicit GeServices(Kernel& kernel,bool direct_memory=false,unsigned raster_threads=1);
+    // threaded runs display lists on a GE host thread beside the guest (A6); otherwise pump() executes them.
+    explicit GeServices(Kernel& kernel,bool direct_memory=false,unsigned raster_threads=1,bool threaded=false);
+    ~GeServices();
+    GeServices(const GeServices&)=delete;
+    GeServices& operator=(const GeServices&)=delete;
+    // Machine thread: executes queued commands (synchronous mode), then delivers one pending FINISH callback
+    // and reports a GE thread failure.
     void pump();
+    // pump(), waiting first until the GE thread has executed every command it was given (tests).
+    void drain();
+    // The GE thread's cost totals as of its last executed batch of commands.
+    CostClock::Totals thread_costs() const{CostClock::Totals totals{};for(unsigned i=0;i<totals.size();++i)totals[i]=thread_costs_[i].load(std::memory_order_relaxed);return totals;}
+    bool threaded() const{return threaded_;}
     std::uint64_t commands{},clears{},draws{};
     std::uint64_t pixels{},colored_pixels{};
     std::uint64_t triangles{},culled_triangles{},fragment_inputs{},colored_inputs{};
     std::uint64_t deferred_draws{};  // draws whose geometry the raster lanes computed
     std::uint64_t parallel_jobs{},parallel_pixels{},completed_lists{},pump_nanoseconds{},pumps{},stall_breaks{};
     bool parallel_enabled()const{return parallel_enabled_;}
-    // A queued list has executable commands now (not paused or waiting at its stall address).
-    bool busy()const{if(queue_.empty())return false;const auto& list=lists_.at(queue_.front());return !list.paused&&!(list.stall&&list.pc==list.stall);}
+    // A queued list has executable commands for pump() now (not paused or waiting at its stall address).
+    bool busy()const{if(threaded_||queue_.empty())return false;const auto& list=lists_.at(queue_.front());return !list.paused&&!(list.stall&&list.pc==list.stall);}
     void toggle_parallel(){parallel_enabled_=!parallel_enabled_;}
     unsigned raster_lanes() const {return workers_?workers_->lanes():1;}
 private:
-    struct List {unsigned pc{},stall{},callback{},status{1},finish{};bool finished{},paused{},started{};std::vector<std::pair<unsigned,unsigned>> stack;};
+    // The guest thread writes stall, status and paused (under mutex_); the executing thread owns the rest once queued.
+    struct List {unsigned pc{},callback{},finish{};std::atomic<unsigned> stall{},status{1};bool finished{},started{};std::atomic<bool> paused{};std::vector<std::pair<unsigned,unsigned>> stack;};
     struct Callback {unsigned signal{},signal_arg{},finish{},finish_arg{},gp{};};
     struct Pending {unsigned entry{},value{},argument{},gp{};};
     struct Vertex {float x{},y{},z{},u{},v{},nx{},ny{},nz{};unsigned color{};};
@@ -54,6 +71,20 @@ private:
     VertexLayout vertex_layout_;
     Kernel& kernel_;
     DeviceReads reads_;
+    // mutex_ guards lists_ insertion, queue_, callbacks_, callbacks_pending_ and error_ between the guest and GE
+    // threads. kicked_ asks the GE thread to execute (commands were queued, the stall moved or a list continued).
+    const bool threaded_;
+    mutable std::mutex mutex_;
+    std::condition_variable work_,idle_;
+    bool kicked_{},executing_{};
+    std::atomic<bool> stopping_{},attention_{};  // attention_: a callback or error waits for the machine thread
+    std::exception_ptr error_;
+    std::array<std::atomic<std::uint64_t>,unsigned(Cost::Count)> thread_costs_{};
+    std::thread thread_;
+    void kick(){{std::lock_guard lock(mutex_);kicked_=true;}work_.notify_one();}
+    void run();
+    bool execute(unsigned budget);  // true when it stopped at the budget with commands possibly left
+    void service();
     bool parallel_enabled_{true};
     struct ReadView {const std::uint8_t* bytes{};unsigned address{},size{};};
     struct WriteView {std::uint8_t* bytes{};unsigned address{},size{};};

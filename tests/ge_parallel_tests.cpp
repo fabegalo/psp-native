@@ -13,9 +13,10 @@
 void require(bool value,const std::source_location where=std::source_location::current()){if(!value)throw std::runtime_error("GE state/VRAM regression at line "+std::to_string(where.line()));}
 void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&) {}
 struct RenderResult {std::vector<std::uint8_t> vram,ram;std::array<std::uint64_t,8> counts;};
-RenderResult render(bool direct_memory,unsigned raster_threads){
+// threaded runs the same lists on the GE thread; drain() waits for it where the synchronous GE pumps.
+RenderResult render(bool direct_memory,unsigned raster_threads,bool threaded=false){
     psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
-    auto& memory=runtime.memory();memory.enable_data_cache();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,direct_memory,raster_threads);
+    auto& memory=runtime.memory();memory.enable_data_cache();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,direct_memory,raster_threads,threaded);
     auto call=[&](unsigned nid,std::initializer_list<unsigned> args){auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;unsigned i=4;for(auto value:args)cpu.gpr[i++]=value;runtime.invoke_import("sceGe_user",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];};
     constexpr unsigned list=0x08900000,vertices=0x08901000,color=0xff332211;
     unsigned cursor=list;auto command=[&](unsigned op,unsigned value){memory.store32(cursor,(op<<24)|(value&0xffffff));cursor+=4;};
@@ -23,9 +24,9 @@ RenderResult render(bool direct_memory,unsigned raster_threads){
     command(0x15,0);command(0x16,1|(1<<10));command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0xd4,0);command(0xd5,1|(1<<10));command(0xd3,0x301);command(4,(6<<16)|2);command(0xd3,0);command(15,0);command(12,0);
     for(unsigned i=0;i<2;++i){memory.store32(vertices+i*12,color);memory.store16(vertices+i*12+4,i*2);memory.store16(vertices+i*12+6,i*2);memory.store16(vertices+i*12+8,0xffff);}
     require(memory.load32(0x04000000)==0);
-    const auto id=call(0xAB49E76A,{list,list|0x40000000,UINT32_MAX,0});ge.pump();require(call(0x03444EB4,{id,1})==3&&ge.commands==0);
+    const auto id=call(0xAB49E76A,{list,list|0x40000000,UINT32_MAX,0});ge.drain();require(call(0x03444EB4,{id,1})==3&&ge.commands==0);
     memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,24,true,false);
-    require(call(0xE0D68148,{id,0})==0);ge.pump();require(call(0x03444EB4,{id,1})==0&&ge.clears==1);
+    require(call(0xE0D68148,{id,0})==0);ge.drain();require(call(0x03444EB4,{id,1})==0&&ge.clears==1);
     require(memory.device_load32(0x04000000)==color&&memory.device_load32(0x04000000+512*4+4)==color&&memory.device_load32(0x04000000+8)==0);
     require(memory.load32(0x04000000)==0);memory.cache_operation(0x19,0x04000000);require(memory.load32(0x04000000)==color);
     require(pspnative::rgba_from_pixel(12,0)==0xff000063&&pspnative::rgba_from_pixel(0xffff,2)==0xffffffff);
@@ -35,11 +36,11 @@ RenderResult render(bool direct_memory,unsigned raster_threads){
     for(unsigned i=0;i<2;++i){memory.store16(vertices+16*i,i*2);memory.store16(vertices+16*i+2,i*2);memory.store32(vertices+16*i+4,0xffffffff);memory.store16(vertices+16*i+8,i*2);memory.store16(vertices+16*i+10,i*2);memory.store16(vertices+16*i+12,0);}
     cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011e);command(0x1e,1);command(0xa0,texture&0xffffff);command(0xa8,0x080002);command(0xb8,0x0101);command(0xc3,3);command(0xc6,0);command(0xc7,0);command(0xc9,0x100);command(4,(6<<16)|2);command(15,0);command(12,0);
     memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,32,true,false);memory.dcache_range(texture,16,true,false);
-    call(0xAB49E76A,{list,0,UINT32_MAX,0});ge.pump();
+    call(0xAB49E76A,{list,0,UINT32_MAX,0});ge.drain();
     require(memory.device_load32(0x04000000)==colors[0]&&memory.device_load32(0x04000004)==colors[1]&&memory.device_load32(0x04000000+512*4)==colors[2]&&memory.device_load32(0x04000000+512*4+4)==colors[3]);
     for(unsigned i=0;i<2;++i){memory.store16(vertices+16*i,1);memory.store16(vertices+16*i+2,1);}
     cursor=list;command(1,vertices&0xffffff);command(0xc6,0x101);command(4,(6<<16)|2);command(15,0);command(12,0);
-    memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,32,true,false);call(0xAB49E76A,{list,0,UINT32_MAX,0});ge.pump();
+    memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,32,true,false);call(0xAB49E76A,{list,0,UINT32_MAX,0});ge.drain();
     require(memory.device_load32(0x04000000)==0xff7f7f7f&&ge.colored_pixels==8);
     cursor=list;
     auto fp=[&](unsigned op,float value){command(op,std::bit_cast<unsigned>(value)>>8);};
@@ -51,7 +52,7 @@ RenderResult render(bool direct_memory,unsigned raster_threads){
     command(0x22,1);command(0xdb,0xff0406);command(0x23,1);command(0xde,7);command(0x24,1);command(0xdc,0xff5a01);command(0xdd,0x020000);
     for(unsigned i=0;i<4;++i){memory.store32(vertices+i*16,0xff0000ff);memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));memory.store32(vertices+i*16+12,0);}
     command(1,vertices&0xffffff);command(4,(4<<16)|4);command(15,0);command(12,0);
-    auto submit=[&]{memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,64,true,false);call(0xAB49E76A,{list,0,UINT32_MAX,0});ge.pump();};
+    auto submit=[&]{memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,64,true,false);call(0xAB49E76A,{list,0,UINT32_MAX,0});ge.drain();};
     submit();require(ge.triangles==2&&ge.culled_triangles==0&&ge.colored_pixels==12);
     require(memory.device_load32(0x04000000)==0x5a0000ff&&memory.device_load32(0x04000000+512*4+4)==0x5a0000ff&&memory.device_load16(0x04010000)==100);
     const auto pixels_before_cull=ge.pixels;
@@ -131,7 +132,7 @@ RenderResult render(bool direct_memory,unsigned raster_threads){
     cursor=0x08905100;command(0x13,0x1000);command(0x10,0);command(10,0);command(0x55,0xa);command(11,0);
     cursor=0x09900080;command(0x57,0xc);command(15,0);command(12,0);
     memory.dcache_range(list,16,true,false);memory.dcache_range(0x08905000,24,true,false);memory.dcache_range(0x08905100,20,true,false);memory.dcache_range(0x09900080,12,true,false);
-    const auto nested=call(0xAB49E76A,{list|0x40000000,0,UINT32_MAX,0});ge.pump();require(call(0x03444EB4,{nested,1})==0&&call(0xDC93CFEF,{0x55})==0xa&&call(0xDC93CFEF,{0x56})==0xb&&call(0xDC93CFEF,{0x57})==0xc);
+    const auto nested=call(0xAB49E76A,{list|0x40000000,0,UINT32_MAX,0});ge.drain();require(call(0x03444EB4,{nested,1})==0&&call(0xDC93CFEF,{0x55})==0xa&&call(0xDC93CFEF,{0x56})==0xb&&call(0xDC93CFEF,{0x57})==0xc);
     // Fog clamps at vertices, interpolates in screen space, and preserves alpha.
     for(unsigned i=0;i<4;++i){memory.store32(vertices+i*16,0x810000ff);memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));memory.store32(vertices+i*16+12,0);}
     cursor=list;command(0x10,0x080000);command(1,vertices&0xffffff);command(0x12,0x19c);command(0x17,0);command(0x1e,0);command(0x1d,0);command(0x21,0);command(0x22,1);command(0xdb,0xff8102);command(0x23,0);command(0x24,0);command(0x1f,1);command(0xcf,0xff0000);fp(0xcd,0.5f);fp(0xce,1);command(0x3a,0);for(float v:affine)fp(0x3b,v);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
@@ -193,6 +194,20 @@ RenderResult render(bool direct_memory,unsigned raster_threads){
     return {memory.vram_bytes(),memory.bytes(),{ge.fragment_inputs,ge.colored_inputs,ge.pixels,ge.colored_pixels,ge.commands,ge.draws,ge.triangles,ge.completed_lists}};
 }
 // Batched draws: textures and vertices written earlier in the batch, and a texture an earlier draw still reads, keep serial results.
+// A FINISH callback queued by the GE thread enters on the machine thread at its next pump, with the FINISH value.
+void finish_callback(bool threaded){
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");runtime.register_function(0x08804100,&entry,"finish");
+    auto& memory=runtime.memory();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,true,4,threaded);
+    auto call=[&](unsigned nid,std::initializer_list<unsigned> args){auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;unsigned i=4;for(auto value:args)cpu.gpr[i++]=value;runtime.invoke_import("sceGe_user",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];};
+    constexpr unsigned list=0x08900000,callback=0x08902000;
+    for(unsigned i=0;i<4;++i)memory.store32(callback+4*i,i==2?0x08804100:i==3?0x77:0);
+    memory.store32(list,(15u<<24)|0x1234);memory.store32(list+4,12u<<24);
+    const auto id=call(0xA4FC06A4,{callback});auto entered=[&]{return runtime.cpu().pc==0x08804100;};
+    const auto queued=call(0xAB49E76A,{list,list+4,id,0});ge.drain();require(call(0x03444EB4,{queued,1})==3&&call(0xB287BD61,{1})==3&&!entered());
+    require(call(0xE0D68148,{queued,list+8})==0);ge.drain();
+    require(entered()&&runtime.cpu().gpr[4]==0x1234&&runtime.cpu().gpr[5]==0x77);
+    require(call(0x03444EB4,{queued,1})==0&&call(0xB287BD61,{1})==0&&ge.completed_lists==1);
+}
 std::vector<std::uint8_t> batch_hazards(unsigned lanes,std::uint64_t& parallel){
     psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
     auto& memory=runtime.memory();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,true,lanes);
@@ -241,6 +256,8 @@ std::vector<std::uint8_t> batch_hazards(unsigned lanes,std::uint64_t& parallel){
 }
 int main(){try{
     const auto reference=render(false,1),direct=render(true,1),parallel=render(true,4);require(reference.vram==direct.vram&&reference.vram==parallel.vram&&reference.ram==direct.ram&&reference.ram==parallel.ram&&reference.counts==direct.counts&&reference.counts==parallel.counts);
+    for(const auto& threaded:{render(false,1,true),render(true,4,true)})require(threaded.vram==reference.vram&&threaded.ram==reference.ram&&threaded.counts==reference.counts);
+    finish_callback(false);finish_callback(true);
     pspnative::RasterWorkers workers(4);bool failed=false;try{workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){if(first)throw std::runtime_error("worker failure");counts.inputs+=last-first;});}catch(const std::runtime_error&){failed=true;}require(failed);
     require(workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){counts.inputs+=last-first;}).inputs==32);
     const int previous_rounding=std::fegetround();require(std::fesetround(FE_DOWNWARD)==0);
@@ -254,5 +271,5 @@ int main(){try{
         const auto covered=workers.run(first,last,&visits,[](void* context,int begin,int end,pspnative::RasterCounters& counts){auto& rows=*static_cast<std::array<std::atomic<unsigned>,64>*>(context);for(int y=begin;y<end;++y)++rows[y];counts.inputs+=end-begin;});
         require(covered.inputs==unsigned(last-first));for(int y=0;y<64;++y)require(visits[y]==unsigned(y>=first&&y<last));
     }
-    std::cout<<"GE checked/direct/four-lane paths: complete VRAM/depth/stencil and counters match; independent rows, sequential feedback, cache visibility and executable guards passed\n";return 0;
+    std::cout<<"GE checked/direct/four-lane paths, synchronous and threaded: complete VRAM/depth/stencil and counters match; FINISH callbacks reach the machine thread; independent rows, sequential feedback, cache visibility and executable guards passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

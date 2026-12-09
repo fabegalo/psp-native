@@ -63,7 +63,10 @@ dessa introdução, rodava a cerca de 15–16 fps com oito lanes, após o skinni
 o preparo de triângulos com dados por vértice em cache. Com a geometria dos desenhos em
 lote também transformada nas lanes, um lock de áudio que não bloqueia mais a thread da
 máquina e esperas ociosas que terminam no próximo prazo do guest, o gameplay parado e
-andando chega a cerca de 21 fps e a introdução a cerca de 26–27 fps.
+andando chega a cerca de 21 fps e a introdução a cerca de 26–27 fps. Executar as listas de
+exibição numa thread do GE ao lado da CPU do guest (A6) elevou o gameplay automatizado,
+parado e andando, a cerca de 29 fps. Primitivos de linha, que o gancho desenha, ainda não
+estão implementados e encerram a sessão.
 A velocidade original do gameplay ainda não foi atingida. Desempenho e estabilidade
 continuam pendentes.
 

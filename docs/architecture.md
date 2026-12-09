@@ -1,6 +1,6 @@
 # Architecture
 
-Status: requirements and A1–A4 approved by the maintainer on 2026-12-07. The pinned
+Status: requirements and A1–A4 approved by the maintainer on 2026-12-07, A6 on 2026-12-09. The pinned
 MIT AOT core and initial shared PSP services execute original module startup.
 Original legal/3D intro output and guest-driven nonzero ATRAC PCM are observed.
 The maintainer confirmed audible output, working controls and reaching the first
@@ -105,6 +105,22 @@ because the image was corrupted and performance barely improved. The experiment
 was removed. The active renderer is the owned software GE; reintroducing Direct3D
 requires a new explicit request. Restore and visually verify the previous runtime
 and diagnostic AOT combination before qualifying further performance changes.
+
+### A6: GE thread concurrent with the guest CPU
+
+Approved by the maintainer on 2026-12-09 after the gameplay profile showed guest
+CPU (about 22.5 ms per list) and GE work (about 20 ms) running back to back on the
+machine thread. Display lists execute on one GE host thread while guest threads
+run, as the PSP GE runs beside the Allegrex. The guest observes GE progress only
+through its contracts: list status, `sceGeListSync`/`sceGeDrawSync`, FINISH
+callbacks (still delivered on the machine thread) and memory. A list reports done
+only after every pixel it wrote has landed. Command, vertex, index, texture and CLUT
+reads use the uncached device path, so guest data reaches the GE as on hardware:
+after the guest writes it back from the emulated data cache. Completion time now
+depends on host speed, like the PSP's own asynchronous GE; the synchronous pump
+remains for tests and same-binary comparisons. Alternatives were overlapping only
+lane rasterization with the guest (smaller gain; needs write tracking of textures
+and CLUT) and keeping the synchronous contract (about 23–25 fps estimated).
 
 ## Current implementation and remaining boundary
 
@@ -273,14 +289,20 @@ draws. In one wake-up the workers (and a landing caller) first transform its que
 draws in any order, each into its own triangles; the last transformed draw opens the
 rows they cover, which are then rasterized, so every row still sees primitive order.
 An unsupported state found by deferred geometry is reported when its job lands,
-before pump() returns and before any guest code, callback or display update; the
-session stops as for a serial draw. Jobs land first when a draw would sample memory
+before its list reports done; the session stops as for a serial draw at the machine
+thread's next pump. Jobs land first when a draw would sample memory
 a queued draw writes or write a texture it samples, when color and depth ranges of
 different draws meet, before clears and transfers, before the GE fetches commands, vertices,
-indices or CLUT entries overlapping their writes, and before pump() returns, also
-after a failed command.
-Workers share canonical memory, inherit the caller's floating environment and join
-before the guest CPU, callbacks or display resume. F8 toggles worker dispatch for
+indices or CLUT entries overlapping their writes, at each list's END, whenever the
+executing thread runs out of commands (a stall address or an empty queue), and
+also after a failed command.
+Workers share canonical memory and inherit the executing thread's floating
+environment. Under A6 that thread is the GE thread: the machine thread keeps
+running guest code meanwhile and delivers FINISH callbacks and GE failures at its
+pumps (after every HLE call); an idle machine thread wakes when a list ends.
+`PSP_NATIVE_GE_EXECUTION=sync` executes lists in the machine thread's pump()
+instead, before guest code, callbacks or display resume, as before A6; tests
+compare both modes byte for byte. F8 toggles worker dispatch for
 same-session measurements; it does not change guest code or effects. Default raster
 memory stays checked pending original-software qualification.
 
