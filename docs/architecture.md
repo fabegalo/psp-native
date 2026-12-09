@@ -271,23 +271,27 @@ boundary cases retain checked byte reads. Cache writeback/invalidation, dirty da
 and executable protection remain intact. GE texture derivatives are evaluated only
 when the configured minification/magnification filters differ; equal filters select
 the same sampler directly. No texture filtering, geometry or effect is skipped.
+Each GE primitive snapshots its fragment and texture registers once; per-pixel tests,
+blending, sampling and writes keep the same arithmetic and order. In direct mode,
+vertex decoding and clears use live ranges validated for that draw, and a CLUT load
+re-decodes only its reloaded prefix unless the palette format changes.
 
 The host window checks its Windows message queue at most once per millisecond;
 kernel observations can occur much more often. Rendering/presentation, PSP clocks
 and guest controller sampling keep their existing paths. Timed controller command
 expiry is still observed on every host pump, independently of message polling.
 
-The PC keyboard adapter retains a queued down/up tap until one host observation.
-Controller catch-up samples share that observation so a latest-sample read cannot
-discard the tap; losing focus clears held and pending keys. This fixes short native
-window inputs lost while software GE blocks the host message pump. It does not
-Guest-only AOT stretches observe host devices at most every 50 Âµs of host time;
+Guest-only AOT stretches observe host devices at most every 50 µs of host time;
 every kernel call still ticks immediately. This bounds the added device/interrupt
-observation delay inside guest-only code to 50 Âµs; it is not calibrated PSP interrupt
+observation delay inside guest-only code to 50 µs; it is not calibrated PSP interrupt
 latency. When every guest thread waits while executable GE commands are queued, the
 scheduler keeps pumping the GE instead of sleeping 1 ms. The session requests a 1 ms
 Windows timer period for its lifetime. PSP clocks remain wall-clock based.
 
+The PC keyboard adapter retains a queued down/up tap until one host observation.
+Controller catch-up samples share that observation so a latest-sample read cannot
+discard the tap; losing focus clears held and pending keys. This fixes short native
+window inputs lost while software GE blocks the host message pump. It does not
 establish calibrated PSP sampling or cycle timing.
 
 An opt-in `PSP_NATIVE_INPUT_FILE` adapter supplies timed button/analog states through

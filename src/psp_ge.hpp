@@ -6,9 +6,15 @@
 #include <deque>
 #include <map>
 #include <cstring>
+#include "psp_pixels.hpp"
 #include <type_traits>
+#include <bit>
 
 namespace pspnative {
+// Exact inline forms of std::isfinite/std::floor for per-pixel paths (MSVC calls the CRT for both).
+inline bool finite(float value){return (std::bit_cast<std::uint32_t>(value)&0x7f800000u)!=0x7f800000u;}
+// Exact for finite |value| < 2^31; callers bound coordinates first.
+inline int floor_int(float value){const int truncated=int(value);return truncated-int(float(truncated)>value);}
 class GeServices {
 public:
     explicit GeServices(Kernel& kernel,bool direct_memory=false,unsigned raster_threads=1);
@@ -18,20 +24,35 @@ public:
     std::uint64_t triangles{},culled_triangles{},fragment_inputs{},colored_inputs{};
     std::uint64_t parallel_jobs{},completed_lists{},pump_nanoseconds{},pumps{},stall_breaks{};
     bool parallel_enabled()const{return parallel_enabled_;}
+    // A queued list has executable commands now (not paused or waiting at its stall address).
+    bool busy()const{if(queue_.empty())return false;const auto& list=lists_.at(queue_.front());return !list.paused&&!(list.stall&&list.pc==list.stall);}
     void toggle_parallel(){parallel_enabled_=!parallel_enabled_;}
     unsigned raster_lanes() const {return workers_?workers_->lanes():1;}
 private:
     struct List {unsigned pc{},stall{},callback{},status{1},finish{};bool finished{},paused{},started{};std::vector<std::pair<unsigned,unsigned>> stack;};
     struct Callback {unsigned signal{},signal_arg{},finish{},finish_arg{},gp{};};
     struct Pending {unsigned entry{},value{},argument{},gp{};};
-    // A queued list has executable commands now (not paused or waiting at its stall address).
-    bool busy()const{if(queue_.empty())return false;const auto& list=lists_.at(queue_.front());return !list.paused&&!(list.stall&&list.pc==list.stall);}
     struct Vertex {float x{},y{},z{},u{},v{},nx{},ny{},nz{};unsigned color{};};
     Kernel& kernel_;
     DeviceReads reads_;
     bool parallel_enabled_{true};
     struct ReadView {const std::uint8_t* bytes{};unsigned address{},size{};};
     struct WriteView {std::uint8_t* bytes{};unsigned address{},size{};};
+    // Register snapshots for one primitive; registers cannot change while it rasterizes.
+    struct FragmentState {
+        unsigned format{},width{},depth_width{},bytes{},color_base{},depth_base{};
+        std::uint8_t* color{};std::uint8_t* depth{};  // live views covering every pixel of the primitive, or null
+        bool color_test{},alpha_test{},stencil_test{},depth_test{},depth_write{},blend{},dither{},logic{};
+        unsigned color_fn{},color_ref{},color_mask{},alpha_test_register{};
+        unsigned stencil_bits{},stencil_shift{},stencil_max{},stencil_ref{},stencil_mask{},stencil_protected{},stencil_test_register{},stencil_ops{};
+        unsigned depth_fn{},fog_color{},blend_register{},fixed_source{},fixed_destination{},logic_op{},write_mask{},rgb_bits{};
+        std::array<int,16> dither_offsets{};
+    };
+    struct TextureState {
+        bool invalid{},swizzle{},clamp_u{},clamp_v{},rgba{};
+        unsigned base{},width{},height{},format{},bits{},row_bytes{},mode{},palette_format{},palette_bytes{},function{},scale{},environment{};
+        const std::uint8_t* direct{};  // live view covering every texel, or null
+    };
     ReadView texture_memory_;
     WriteView color_memory_,depth_memory_;
     bool direct_memory_{};
@@ -40,7 +61,7 @@ private:
     std::unique_ptr<RasterWorkers> workers_;
     std::array<unsigned,512> decoded_palette_{};
     unsigned decoded_palette_format_{UINT32_MAX},decoded_palette_size_{};
-    bool palette_dirty_{true};
+    unsigned palette_dirty_bytes_{1024};  // CLUT loads rewrite a prefix of palette_
     std::array<unsigned,256> registers_{};
     std::array<float,148> matrices_{};
     std::array<std::uint8_t,1024> palette_{};
@@ -99,9 +120,12 @@ private:
     void rectangles(unsigned count);
     void geometry(unsigned type,unsigned count);
     std::pair<unsigned,unsigned> light(const Vertex& vertex) const;
-    void fragment(RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog=255);
-    unsigned texture(float u,float v,bool linear) const;
-    unsigned shade(unsigned color,float u,float v,bool linear) const;
+    FragmentState fragment_state() const;
+    TextureState texture_state() const;
+    void fragment(const FragmentState& state,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog=255);
+    unsigned texture(const TextureState& state,float u,float v,bool linear) const;
+    PSP_NATIVE_FORCEINLINE unsigned texel(const TextureState& state,int x,int y) const;
+    unsigned shade(const TextureState& state,unsigned color,float u,float v,bool linear) const;
     [[noreturn]] void unsupported(const std::string& reason) const;
     void transfer(unsigned value);
     Vertex vertex(unsigned address,unsigned& stride,unsigned index=0);

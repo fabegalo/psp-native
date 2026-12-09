@@ -44,7 +44,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
             v.position=affine(108,affine(96,v.position));
             if(fogged){
                 const float factor=(v.position[2]+value(0xcd))*value(0xce);
-                v.fog=std::signbit(factor)?0:(!std::isfinite(factor)||factor>=1)?255:std::floor(factor*256);
+                v.fog=std::signbit(factor)?0:(!finite(factor)||factor>=1)?255:std::floor(factor*256);
             }
             const auto view=v.position;v.position={};
             for(unsigned row=0;row<4;++row)for(unsigned col=0;col<4;++col)v.position[row]+=matrices_[120+col*4+row]*view[col];
@@ -56,7 +56,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
                     if(source>=2){coordinate={input.nx,input.ny,input.nz,1};if(source==2){const auto length=std::sqrt(coordinate[0]*coordinate[0]+coordinate[1]*coordinate[1]+coordinate[2]*coordinate[2]);if(length)for(unsigned c=0;c<3;++c)coordinate[c]/=length;}}
                     const auto projected=affine(136,coordinate);v.u=projected[0];v.v=projected[1];v.q=projected[2];
                 }
-                if(!std::isfinite(v.u)||!std::isfinite(v.v)||!std::isfinite(v.q))unsupported("Nonfinite GE generated texture coordinates");
+                if(!finite(v.u)||!finite(v.v)||!finite(v.q))unsupported("Nonfinite GE generated texture coordinates");
                 v.u*=float(1u<<(registers_[0xb8]&15));v.v*=float(1u<<((registers_[0xb8]>>8)&15));
             }
             if(lighting) {
@@ -65,7 +65,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
                 for(unsigned c=0;c<3;++c)v.secondary[c]=float((secondary>>(8*c))&255);
             }
         }
-        for(float component:v.position)if(!std::isfinite(component))unsupported("Nonfinite GE transformed position");
+        for(float component:v.position)if(!finite(component))unsupported("Nonfinite GE transformed position");
         vertices.push_back(v);
     }
     const auto clip1=registers_[0xd4],clip2=registers_[0xd5],region1=registers_[0x15],region2=registers_[0x16];
@@ -106,7 +106,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
             Screen out;out.color=v.color;out.secondary=v.secondary;out.fog=v.fog;out.invw=through?1.0f:1.0f/v.position[3];out.u=v.u*out.invw;out.v=v.v*out.invw;out.q=v.q*out.invw;
             float x=v.position[0],y=v.position[1];out.z=v.position[2];
             if(!through){x=x*out.invw*value(0x42)+value(0x45);y=y*out.invw*value(0x43)+value(0x46);out.z=out.z*out.invw*value(0x44)+value(0x47);}
-            if(!std::isfinite(x)||!std::isfinite(y)||(!through&&(x<0||x>=4096||y<0||y>=4096||(!clipping&&(out.z<0||out.z>=65536))))){invalid_screen=true;return out;}
+            if(!finite(x)||!finite(y)||(!through&&(x<0||x>=4096||y<0||y>=4096||(!clipping&&(out.z<0||out.z>=65536))))){invalid_screen=true;return out;}
             if(through&&(std::abs(x)>65536||std::abs(y)>65536))unsupported("GE projected vertex exceeds supported fixed-point range");
             if(!through&&clipping)out.z=std::clamp(out.z,0.0f,65535.0f);
             out.x=static_cast<std::int64_t>(x*16);out.y=static_cast<std::int64_t>(y*16);
@@ -133,39 +133,60 @@ void GeServices::geometry(unsigned type,unsigned count) {
     else if(type==4)for(unsigned i=2;i<count;++i){if(i&1)raster(vertices[i-1],vertices[i-2],vertices[i]);else raster(vertices[i-2],vertices[i-1],vertices[i]);}
     else for(unsigned i=2;i<count;++i)raster(vertices[0],vertices[i-1],vertices[i]);
     if(prepared.empty())return;
+    const auto fragments=fragment_state();const auto textures=texture_state();
+    const bool gouraud=registers_[0x50]&1,secondary_color=lighting&&(registers_[0x5e]&1);
+    const float near_z=float(registers_[0xd6]&0xffff),far_z=float(registers_[0xd7]&0xffff);
+    const unsigned filter=registers_[0xc6],multiplier=textured&&(registers_[0xc9]&0x10000)?2:1;
+    const bool derivatives=textured&&((filter^(filter>>8))&1);
+    const std::pair<float,float> behind_q{float((1u<<(registers_[0xb8]&15))-1),float((1u<<((registers_[0xb8]>>8)&15))-1)};
     raster_rows(batch_y0,batch_y1,batch_x0,batch_x1,[&](int first,int last,RasterCounters& counts){
         for(const auto& item:prepared){
             const auto& a=item.a;const auto& b=item.b;const auto& c=item.c;const auto area=item.area;
-            const auto [x0,y0,x1,y1]=item.bounds;const auto filter=registers_[0xc6];
-            auto uv=[&](double w0,double w1,double w2){const auto q=w0*a.q+w1*b.q+w2*c.q;if(q<=0)return std::pair{float((1u<<(registers_[0xb8]&15))-1),float((1u<<((registers_[0xb8]>>8)&15))-1)};return std::pair{float((w0*a.u+w1*b.u+w2*c.u)/q),float((w0*a.v+w1*b.v+w2*c.v)/q)};};
-            for(int y=std::max(first,y0);y<std::min(last,y1);++y)for(int x=x0;x<x1;++x) {
-                const auto px=std::int64_t(x)*16+8,py=std::int64_t(y)*16+8;
-                const auto e0=edge(b,c,px,py),e1=edge(c,a,px,py),e2=edge(a,b,px,py);
-                if(e0<0||e1<0||e2<0||(e0==0&&!inclusive(b,c))||(e1==0&&!inclusive(c,a))||(e2==0&&!inclusive(a,b)))continue;
-                const double w0=double(e0)/area,w1=double(e1)/area,w2=double(e2)/area;
-                const auto z=float(w0*a.z+w1*b.z+w2*c.z);
-                if(!through&&(z<float(registers_[0xd6]&0xffff)||z>float(registers_[0xd7]&0xffff)))continue;
-                unsigned color=0;
-                for(unsigned channel=0;channel<4;++channel){const auto component=(registers_[0x50]&1)?float(w0*a.color[channel]+w1*b.color[channel]+w2*c.color[channel]):item.flat_color[channel];color|=unsigned(std::clamp(component,0.0f,255.0f))<<(8*channel);}
-                if(textured) {
-                    const auto [u,v]=uv(w0,w1,w2);
-                    bool linear=(filter&1)!=0;
-                    // Derivatives cannot change the sampler when min/mag filters agree.
-                    if(((filter^(filter>>8))&1)!=0){
-                        const auto [ux,vx]=uv(w0+double(-(c.y-b.y)*16)/area,w1+double(-(a.y-c.y)*16)/area,w2+double(-(b.y-a.y)*16)/area);
-                        const auto [uy,vy]=uv(w0+double((c.x-b.x)*16)/area,w1+double((a.x-c.x)*16)/area,w2+double((b.x-a.x)*16)/area);
-                        const bool minifying=std::max(std::max(std::max(std::abs(ux-u),std::abs(vx-v)),std::abs(uy-u)),std::abs(vy-v))>1;
-                        linear=((filter>>(minifying?0:8))&1)!=0;
+            const auto [x0,y0,x1,y1]=item.bounds;
+            const int row_first=std::max(first,y0),row_last=std::min(last,y1);if(row_first>=row_last)continue;
+            auto uv=[&](double w0,double w1,double w2){const auto q=w0*a.q+w1*b.q+w2*c.q;if(q<=0)return behind_q;return std::pair{float((w0*a.u+w1*b.u+w2*c.u)/q),float((w0*a.v+w1*b.v+w2*c.v)/q)};};
+            // One-pixel barycentric steps, needed only to choose between differing min/mag filters.
+            double ux0{},ux1{},ux2{},uy0{},uy1{},uy2{};
+            if(derivatives){
+                ux0=double(-(c.y-b.y)*16)/area;ux1=double(-(a.y-c.y)*16)/area;ux2=double(-(b.y-a.y)*16)/area;
+                uy0=double((c.x-b.x)*16)/area;uy1=double((a.x-c.x)*16)/area;uy2=double((b.x-a.x)*16)/area;
+            }
+            // Edge values are exact integers stepped by addition; a pixel is inside when every e>=threshold (top-left ties).
+            const std::int64_t step_x[3]={-(c.y-b.y)*16,-(a.y-c.y)*16,-(b.y-a.y)*16},step_y[3]={(c.x-b.x)*16,(a.x-c.x)*16,(b.x-a.x)*16};
+            const std::int64_t t0=inclusive(b,c)?0:1,t1=inclusive(c,a)?0:1,t2=inclusive(a,b)?0:1;
+            const auto px0=std::int64_t(x0)*16+8,py0=std::int64_t(row_first)*16+8;
+            std::int64_t row[3]={edge(b,c,px0,py0),edge(c,a,px0,py0),edge(a,b,px0,py0)};
+            for(int y=row_first;y<row_last;++y,row[0]+=step_y[0],row[1]+=step_y[1],row[2]+=step_y[2]) {
+                std::int64_t e[3]={row[0],row[1],row[2]};int x=x0;
+                auto inside=[&]{return e[0]>=t0&&e[1]>=t1&&e[2]>=t2;};
+                while(x<x1&&!inside()){++x;e[0]+=step_x[0];e[1]+=step_x[1];e[2]+=step_x[2];}
+                // Half-plane intersections are convex, so a row's inside pixels are contiguous.
+                for(;x<x1&&inside();++x,e[0]+=step_x[0],e[1]+=step_x[1],e[2]+=step_x[2]) {
+                    const auto e0=e[0],e1=e[1],e2=e[2];
+                    const double w0=double(e0)/area,w1=double(e1)/area,w2=double(e2)/area;
+                    const auto z=float(w0*a.z+w1*b.z+w2*c.z);
+                    if(!through&&(z<near_z||z>far_z))continue;
+                    unsigned color=0;
+                    for(unsigned channel=0;channel<4;++channel){const auto component=gouraud?float(w0*a.color[channel]+w1*b.color[channel]+w2*c.color[channel]):item.flat_color[channel];color|=unsigned(std::clamp(component,0.0f,255.0f))<<(8*channel);}
+                    if(textured) {
+                        const auto [u,v]=uv(w0,w1,w2);
+                        bool linear=(filter&1)!=0;
+                        // Derivatives cannot change the sampler when min/mag filters agree.
+                        if(derivatives){
+                            const auto [ux,vx]=uv(w0+ux0,w1+ux1,w2+ux2);
+                            const auto [uy,vy]=uv(w0+uy0,w1+uy1,w2+uy2);
+                            const bool minifying=std::max(std::max(std::max(std::abs(ux-u),std::abs(vx-v)),std::abs(uy-u)),std::abs(vy-v))>1;
+                            linear=((filter>>(minifying?0:8))&1)!=0;
+                        }
+                        color=shade(textures,color,u,v,linear);
                     }
-                    color=shade(color,u,v,linear);
+                    if(secondary_color) {
+                        unsigned result=color&0xff000000;
+                        for(unsigned channel=0;channel<3;++channel){const auto secondary=gouraud?float(w0*a.secondary[channel]+w1*b.secondary[channel]+w2*c.secondary[channel]):item.flat_secondary[channel];result|=std::min(255u,((color>>(8*channel))&255)+unsigned(std::clamp(secondary,0.0f,255.0f))*multiplier)<<(8*channel);}color=result;
+                    }
+                    const unsigned fog=fogged?unsigned(std::clamp(w0*a.fog+w1*b.fog+w2*c.fog,0.0,255.0)):255;
+                    fragment(fragments,counts,x,y,z,color,fog);
                 }
-                if(lighting&&(registers_[0x5e]&1)) {
-                    unsigned result=color&0xff000000;
-                    const auto multiplier=textured&&(registers_[0xc9]&0x10000)?2:1;
-                    for(unsigned channel=0;channel<3;++channel){const auto secondary=(registers_[0x50]&1)?float(w0*a.secondary[channel]+w1*b.secondary[channel]+w2*c.secondary[channel]):item.flat_secondary[channel];result|=std::min(255u,((color>>(8*channel))&255)+unsigned(std::clamp(secondary,0.0f,255.0f))*multiplier)<<(8*channel);}color=result;
-                }
-                const unsigned fog=fogged?unsigned(std::clamp(w0*a.fog+w1*b.fog+w2*c.fog,0.0,255.0)):255;
-                fragment(counts,x,y,z,color,fog);
             }
         }
     },raster_work);

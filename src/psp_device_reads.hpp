@@ -11,6 +11,8 @@ public:
     std::uint8_t load8(unsigned address) const {return load<std::uint8_t>(address);}
     std::uint16_t load16(unsigned address) const {return load<std::uint16_t>(address);}
     std::uint32_t load32(unsigned address) const {return load<std::uint32_t>(address);}
+    // Contiguous live bytes for a direct-mode run, or null when the checked path must be used.
+    const std::uint8_t* pointer(unsigned address,unsigned size) const {return direct_?memory_.raw_pointer((address&0x1fffffffu)|0x40000000u,size):nullptr;}
 private:
     const psprecomp::GuestMemory& memory_;
     bool direct_;

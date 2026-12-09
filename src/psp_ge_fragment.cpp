@@ -6,8 +6,17 @@
 
 namespace pspnative {
 namespace {
-bool compare(unsigned function,unsigned a,unsigned b) {
-    switch(function&7){case 0:return false;case 1:return true;case 2:return a==b;case 3:return a!=b;case 4:return a<b;case 5:return a<=b;case 6:return a>b;default:return a>=b;}
+// Bit (3*function+relation) passes for relation less/equal/greater: never, always, ==, !=, <, <=, >, >=.
+PSP_NATIVE_FORCEINLINE bool compare(unsigned function,unsigned a,unsigned b) {
+    constexpr unsigned passes=0u|7u<<3|2u<<6|5u<<9|1u<<12|3u<<15|4u<<18|6u<<21;
+    return (passes>>(3*(function&7)+(a<b?0:a==b?1:2)))&1;
+}
+// Kinds 0/1 use the other operand's channel: destination for the source factor, source color for the destination factor.
+PSP_NATIVE_FORCEINLINE int blend_factor(unsigned kind,unsigned other,unsigned source_alpha,unsigned destination_alpha,unsigned fixed) {
+    switch(kind){case 0:return int(other);case 1:return 255-int(other);
+    case 2:return int(source_alpha);case 3:return 255-int(source_alpha);case 4:return int(destination_alpha);case 5:return 255-int(destination_alpha);
+    case 6:return int(2*source_alpha);case 7:return std::max(0,255-int(2*source_alpha));case 8:return int(2*destination_alpha);case 9:return std::max(0,255-int(2*destination_alpha));
+    default:return int(fixed);}
 }
 unsigned pack(unsigned color,unsigned format) {
     if(format==3)return color;
@@ -17,82 +26,97 @@ unsigned pack(unsigned color,unsigned format) {
     return (r>>4)|((g>>4)<<4)|((b>>4)<<8)|((a>>4)<<12);
 }
 }
-void GeServices::fragment(RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog) {
+GeServices::FragmentState GeServices::fragment_state() const {
+    FragmentState s;
+    s.format=registers_[0xd2]&3;s.width=registers_[0x9d]&0x7ff;s.depth_width=registers_[0x9f]&0x7ff;s.bytes=s.format==3?4:2;
+    s.color_base=framebuffer(registers_[0x9c],registers_[0x9d]);s.depth_base=framebuffer(registers_[0x9e],registers_[0x9f]);
+    // prepare_raster_memory sizes both views from the scissor/region bounds that limit every rasterized pixel.
+    s.color=color_memory_.bytes;s.depth=depth_memory_.bytes;
+    s.color_test=registers_[0x27]&1;s.alpha_test=registers_[0x22]&1;s.stencil_test=registers_[0x24]&1;s.depth_test=registers_[0x23]&1;
+    s.depth_write=!(registers_[0xe7]&1);s.blend=registers_[0x21]&1;s.dither=(registers_[0x20]&1)&&s.format!=3;s.logic=registers_[0x28]&1;
+    s.color_mask=registers_[0xda]&0xffffff;s.color_ref=registers_[0xd9]&s.color_mask;s.color_fn=registers_[0xd8]&3;s.alpha_test_register=registers_[0xdb];
+    s.stencil_bits=s.format==3?8:s.format==2?4:s.format==1?1:0;s.stencil_shift=s.format==3?24:s.format==2?12:s.format==1?15:16;
+    s.stencil_max=(1u<<s.stencil_bits)-1;s.stencil_test_register=registers_[0xdc];
+    s.stencil_ref=((s.stencil_test_register>>8)&255)>>(8-s.stencil_bits);s.stencil_mask=((s.stencil_test_register>>16)&255)>>(8-s.stencil_bits);
+    s.stencil_protected=(registers_[0xe9]&255)>>(8-s.stencil_bits);s.stencil_ops=registers_[0xdd];
+    s.depth_fn=registers_[0xde];s.fog_color=registers_[0xcf];s.blend_register=registers_[0xdf];s.fixed_source=registers_[0xe0];s.fixed_destination=registers_[0xe1];
+    s.logic_op=registers_[0xe6]&15;s.write_mask=pack(registers_[0xe8]&0xffffff,s.format)|(s.stencil_max<<s.stencil_shift);
+    // RGB bits are nonzero exactly when rgba_from_pixel yields a nonzero RGB value.
+    s.rgb_bits=s.format==3?0xffffff:s.format==2?0x0fff:s.format==1?0x7fff:0xffff;
+    for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x){int dither=(registers_[0xe2+y]>>(x*4))&15;if(dither&8)dither-=16;s.dither_offsets[y*4+x]=dither;}
+    return s;
+}
+void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog) {
     ++counts.inputs;if(color&0xffffff)++counts.colored_inputs;
-    if(registers_[0x27]&1) {
-        const auto mask=registers_[0xda]&0xffffff,a=color&mask,b=registers_[0xd9]&mask,fn=registers_[0xd8]&3;
-        if(fn==0||(fn==2&&a!=b)||(fn==3&&a==b))return;
+    if(s.color_test) {
+        const auto a=color&s.color_mask;
+        if(s.color_fn==0||(s.color_fn==2&&a!=s.color_ref)||(s.color_fn==3&&a==s.color_ref))return;
     }
-    const auto alpha=color>>24,alpha_test=registers_[0xdb];
-    if((registers_[0x22]&1)&&!compare(alpha_test,alpha&((alpha_test>>16)&255),(alpha_test>>8)&((alpha_test>>16)&255)))return;
-    const unsigned format=registers_[0xd2]&3,width=registers_[0x9d]&0x7ff;
-    if(!width||!std::isfinite(z))throw psprecomp::Error("Invalid GE fragment framebuffer/depth");
-    const auto address=framebuffer(registers_[0x9c],registers_[0x9d])+(y*width+x)*(format==3?4:2);
-    const auto old=format==3?read32(address):read16(address);
-    const unsigned stencil_bits=format==3?8:format==2?4:format==1?1:0;
-    const unsigned stencil_shift=format==3?24:format==2?12:format==1?15:16;
-    const unsigned stencil_max=(1u<<stencil_bits)-1,stencil=(old>>stencil_shift)&stencil_max;
-    const auto stencil_test=registers_[0xdc];
-    const auto stencil_ref=((stencil_test>>8)&255)>>(8-stencil_bits),stencil_mask=((stencil_test>>16)&255)>>(8-stencil_bits);
-    auto write=[&](unsigned value){if(format==3)write32(address,value);else write16(address,value);};
+    const auto alpha=color>>24,alpha_test=s.alpha_test_register;
+    if(s.alpha_test&&!compare(alpha_test,alpha&((alpha_test>>16)&255),(alpha_test>>8)&((alpha_test>>16)&255)))return;
+    const unsigned format=s.format,width=s.width;
+    if(!width||!finite(z))throw psprecomp::Error("Invalid GE fragment framebuffer/depth");
+    const auto pixel=y*width+x;
+    std::uint8_t* const live=s.color?s.color+std::size_t(pixel)*s.bytes:nullptr;
+    const auto address=s.color_base+pixel*s.bytes;
+    const unsigned old=live?(format==3?unsigned(live[0])|(unsigned(live[1])<<8)|(unsigned(live[2])<<16)|(unsigned(live[3])<<24):unsigned(live[0])|(unsigned(live[1])<<8))
+        :(format==3?read32(address):read16(address));
+    const unsigned stencil_shift=s.stencil_shift,stencil_max=s.stencil_max,stencil=(old>>stencil_shift)&stencil_max;
+    auto write=[&](unsigned value){
+        if(live){live[0]=std::uint8_t(value);live[1]=std::uint8_t(value>>8);if(format==3){live[2]=std::uint8_t(value>>16);live[3]=std::uint8_t(value>>24);}}
+        else if(format==3)write32(address,value);else write16(address,value);
+    };
     auto updated_stencil=[&](unsigned operation){
         unsigned next=stencil;
-        switch(operation&7){case 0:break;case 1:next=0;break;case 2:next=stencil_ref;break;case 3:next=stencil^stencil_max;break;case 4:next=std::min(stencil+1,stencil_max);break;case 5:next=stencil?stencil-1:0;break;default:unsupported("Unsupported GE stencil operation");}
-        const auto protected_bits=(registers_[0xe9]&255)>>(8-stencil_bits);
-        return ((next&~protected_bits)|(stencil&protected_bits))&stencil_max;
+        switch(operation&7){case 0:break;case 1:next=0;break;case 2:next=s.stencil_ref;break;case 3:next=stencil^stencil_max;break;case 4:next=std::min(stencil+1,stencil_max);break;case 5:next=stencil?stencil-1:0;break;default:unsupported("Unsupported GE stencil operation");}
+        return ((next&~s.stencil_protected)|(stencil&s.stencil_protected))&stencil_max;
     };
-    const bool stencil_enabled=registers_[0x24]&1;
-    if(stencil_enabled&&!compare(stencil_test,stencil&stencil_mask,stencil_ref&stencil_mask)) {
-        const auto next=updated_stencil(registers_[0xdd]&7);write((old&~(stencil_max<<stencil_shift))|(next<<stencil_shift));return;
+    if(s.stencil_test&&!compare(s.stencil_test_register,stencil&s.stencil_mask,s.stencil_ref&s.stencil_mask)) {
+        const auto next=updated_stencil(s.stencil_ops&7);write((old&~(stencil_max<<stencil_shift))|(next<<stencil_shift));return;
     }
     unsigned depth_address=0,depth=static_cast<unsigned>(std::clamp(z,0.0f,65535.0f));
-    const bool depth_enabled=registers_[0x23]&1;
-    if(depth_enabled) {
-        const auto depth_width=registers_[0x9f]&0x7ff;if(!depth_width)throw psprecomp::Error("GE depth test has no depth stride");
-        depth_address=framebuffer(registers_[0x9e],registers_[0x9f])+(y*depth_width+x)*2;
-        if(!compare(registers_[0xde],depth,read16(depth_address))) {
-            if(stencil_enabled){const auto next=updated_stencil((registers_[0xdd]>>8)&7);write((old&~(stencil_max<<stencil_shift))|(next<<stencil_shift));}return;
+    std::uint8_t* depth_live=nullptr;
+    if(s.depth_test) {
+        if(!s.depth_width)throw psprecomp::Error("GE depth test has no depth stride");
+        const auto depth_pixel=y*s.depth_width+x;depth_address=s.depth_base+depth_pixel*2;
+        if(s.depth)depth_live=s.depth+std::size_t(depth_pixel)*2;
+        const unsigned stored=depth_live?unsigned(depth_live[0])|(unsigned(depth_live[1])<<8):read16(depth_address);
+        if(!compare(s.depth_fn,depth,stored)) {
+            if(s.stencil_test){const auto next=updated_stencil((s.stencil_ops>>8)&7);write((old&~(stencil_max<<stencil_shift))|(next<<stencil_shift));}return;
         }
     }
     if(fog<255){
         unsigned mixed=color&0xff000000;
-        for(unsigned shift=0;shift<24;shift+=8)mixed|=((((color>>shift)&255)*fog+((registers_[0xcf]>>shift)&255)*(255-fog))/255)<<shift;
+        for(unsigned shift=0;shift<24;shift+=8)mixed|=((((color>>shift)&255)*fog+((s.fog_color>>shift)&255)*(255-fog))/255)<<shift;
         color=mixed;
     }
     unsigned output=color;
-    if(registers_[0x21]&1) {
-        const auto destination=rgba_from_pixel(old,format),blend=registers_[0xdf],operation=(blend>>8)&7;
+    if(s.blend) {
+        const auto destination=rgba_from_pixel(old,format),blend=s.blend_register,operation=(blend>>8)&7;
         if(operation>5)unsupported("Unsupported GE blend equation");
-        auto factor=[&](unsigned kind,unsigned channel,bool source){
-            const unsigned source_alpha=alpha,destination_alpha=destination>>24;
-            switch(kind){case 0:return int(((source?destination:color)>>channel)&255);case 1:return 255-int(((source?destination:color)>>channel)&255);
-            case 2:return int(source_alpha);case 3:return 255-int(source_alpha);case 4:return int(destination_alpha);case 5:return 255-int(destination_alpha);
-            case 6:return int(2*source_alpha);case 7:return std::max(0,255-int(2*source_alpha));case 8:return int(2*destination_alpha);case 9:return std::max(0,255-int(2*destination_alpha));
-            default:return int((registers_[source?0xe0:0xe1]>>channel)&255);}
-        };
         output=alpha<<24;
         for(unsigned shift=0;shift<24;shift+=8) {
-            const int s=(color>>shift)&255,d=(destination>>shift)&255;
-            const auto sf=factor(blend&15,shift,true),df=factor((blend>>4)&15,shift,false);
-            const int weighted_s=s*sf,weighted_d=d*df;
-            int value=operation==0?(weighted_s+weighted_d)/255:operation==1?(weighted_s-weighted_d)/255:operation==2?(weighted_d-weighted_s)/255:operation==3?std::min(s,d):operation==4?std::max(s,d):std::abs(s-d);
+            const int source=(color>>shift)&255,target=(destination>>shift)&255;
+            const auto sf=blend_factor(blend&15,(destination>>shift)&255,alpha,destination>>24,(s.fixed_source>>shift)&255);
+            const auto df=blend_factor((blend>>4)&15,(color>>shift)&255,alpha,destination>>24,(s.fixed_destination>>shift)&255);
+            const int weighted_s=source*sf,weighted_d=target*df;
+            int value=operation==0?(weighted_s+weighted_d)/255:operation==1?(weighted_s-weighted_d)/255:operation==2?(weighted_d-weighted_s)/255:operation==3?std::min(source,target):operation==4?std::max(source,target):std::abs(source-target);
             output|=static_cast<unsigned>(std::clamp(value,0,255))<<shift;
         }
     }
-    if((registers_[0x20]&1)&&format!=3) {
-        int dither=(registers_[0xe2+(y&3)]>>((x&3)*4))&15;if(dither&8)dither-=16;
+    if(s.dither) {
+        const int dither=s.dither_offsets[(y&3)*4+(x&3)];
         unsigned adjusted=output&0xff000000;for(unsigned shift=0;shift<24;shift+=8)adjusted|=unsigned(std::clamp(int((output>>shift)&255)+dither,0,255))<<shift;output=adjusted;
     }
     unsigned packed=pack(output,format);
-    if(registers_[0x28]&1) {
-        switch(registers_[0xe6]&15){case 0:packed=0;break;case 1:packed&=old;break;case 2:packed&=~old;break;case 3:break;case 4:packed=~packed&old;break;case 5:packed=old;break;case 6:packed^=old;break;case 7:packed|=old;break;case 8:packed=~(packed|old);break;case 9:packed=~(packed^old);break;case 10:packed=~old;break;case 11:packed|=~old;break;case 12:packed=~packed;break;case 13:packed=~packed|old;break;case 14:packed=~(packed&old);break;case 15:packed=UINT32_MAX;break;}
+    if(s.logic) {
+        switch(s.logic_op){case 0:packed=0;break;case 1:packed&=old;break;case 2:packed&=~old;break;case 3:break;case 4:packed=~packed&old;break;case 5:packed=old;break;case 6:packed^=old;break;case 7:packed|=old;break;case 8:packed=~(packed|old);break;case 9:packed=~(packed^old);break;case 10:packed=~old;break;case 11:packed|=~old;break;case 12:packed=~packed;break;case 13:packed=~packed|old;break;case 14:packed=~(packed&old);break;case 15:packed=UINT32_MAX;break;}
     }
     const auto stencil_field=stencil_max<<stencil_shift;
-    const auto mask=pack(registers_[0xe8]&0xffffff,format)|stencil_field;
-    packed=(packed&~mask)|(old&mask);
-    if(stencil_enabled)packed=(packed&~stencil_field)|(updated_stencil((registers_[0xdd]>>16)&7)<<stencil_shift);
+    packed=(packed&~s.write_mask)|(old&s.write_mask);
+    if(s.stencil_test)packed=(packed&~stencil_field)|(updated_stencil((s.stencil_ops>>16)&7)<<stencil_shift);
     write(packed);
-    if(depth_enabled&&!(registers_[0xe7]&1))write16(depth_address,depth);
-    ++counts.pixels;if(rgba_from_pixel(packed,format)&0xffffff)++counts.colored_pixels;
+    if(s.depth_test&&s.depth_write){if(depth_live){depth_live[0]=std::uint8_t(depth);depth_live[1]=std::uint8_t(depth>>8);}else write16(depth_address,depth);}
+    ++counts.pixels;if(packed&s.rgb_bits)++counts.colored_pixels;
 }
 }

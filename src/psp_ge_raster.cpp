@@ -31,10 +31,11 @@ void GeServices::prepare_raster_memory() {
     parallel_raster_=independent&&texture_memory_.bytes;
     if(format<4)return;
     const auto palette_format=registers_[0xc5]&3;
-    if(palette_dirty_||decoded_palette_format_!=palette_format){
-        const unsigned bytes=palette_format==3?4:2;
-        for(unsigned i=0;i<palette_.size()/bytes;++i){unsigned color=0;for(unsigned j=0;j<bytes;++j)color|=unsigned(palette_[i*bytes+j])<<(8*j);decoded_palette_[i]=rgba_from_pixel(color,palette_format);}
-        palette_dirty_=false;decoded_palette_format_=palette_format;
+    if(palette_dirty_bytes_||decoded_palette_format_!=palette_format){
+        // Entries beyond the reloaded prefix keep their bytes, so with an unchanged format their decoded colors stand.
+        const unsigned bytes=palette_format==3?4:2,dirty=decoded_palette_format_!=palette_format?unsigned(palette_.size()):palette_dirty_bytes_;
+        for(unsigned i=0;i<(dirty+bytes-1)/bytes;++i){unsigned color=0;for(unsigned j=0;j<bytes;++j)color|=unsigned(palette_[i*bytes+j])<<(8*j);decoded_palette_[i]=rgba_from_pixel(color,palette_format);}
+        palette_dirty_bytes_=0;decoded_palette_format_=palette_format;
     }
     decoded_palette_size_=palette_format==3?256:512;
     if((((registers_[0xc5]>>8)&255)|(((registers_[0xc5]>>16)&31)<<4))>=decoded_palette_size_)parallel_raster_=false;
@@ -51,63 +52,74 @@ bool GeServices::independent_rows(int first,int last,int left,int right)const{
     if(registers_[0x1e]&1){const auto base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);const Range texture{base,base+texture_memory_.size};if(overlaps(texture,color)||((registers_[0x23]&1)&&overlaps(texture,depth)))return false;}
     return true;
 }
-unsigned GeServices::texture(float u,float v,bool linear) const {
-    const auto size=registers_[0xb8];
-    const unsigned width=1u<<(size&15),height=1u<<((size>>8)&15),stride=registers_[0xa8]&0x7ff;
-    const auto format=registers_[0xc3]&15;
-    if(width>512||height>512||!stride||format>7||(registers_[0xc2]&0xff0000))unsupported("Unsupported GE texture dimensions/format/mips");
-    const auto base=(registers_[0xa0]&0xfffff0)|((registers_[0xa8]&0xff0000)<<8);
-    auto texel=[&](int x,int y){
-        auto wrap=[](int coordinate,unsigned extent,bool clamp){return clamp?std::clamp(coordinate,0,int(extent)-1):int(unsigned(coordinate)&(extent-1));};
-        x=wrap(x,width,registers_[0xc7]&1);y=wrap(y,height,registers_[0xc7]&0x100);
-        const unsigned bits=format<=2?16:format==3?32:format==4?4:format==5?8:format==6?16:32;
-        const unsigned row_bytes=(stride*bits+7)/8,byte_x=x*bits/8;
-        unsigned offset=y*row_bytes+byte_x;
-        if(registers_[0xc2]&1) {
-            if(row_bytes<16||(row_bytes&15))unsupported("Unsupported GE swizzled texture row layout");
-            offset=(y/8)*(row_bytes/16)*128+(byte_x/16)*128+(y&7)*16+(byte_x&15);
-        }
-        const auto address=base+offset;
-        auto value=bits==32?read32(address):bits==16?read16(address):read8(address);
-        if(format<4)return rgba_from_pixel(value,format);
-        if(bits==4)value=(value>>((x&1)*4))&15;
-        const auto mode=registers_[0xc5];const unsigned palette_format=mode&3;
-        const unsigned index=((value>>((mode>>2)&31))&((mode>>8)&255))|(((mode>>16)&31)<<4);
-        const unsigned palette_offset=index*(palette_format==3?4:2),bytes=palette_format==3?4:2;
-        if(palette_offset+bytes>palette_.size())unsupported("GE CLUT index exceeds loaded palette storage");
-        if(index<decoded_palette_size_)return decoded_palette_[index];
-        unsigned color=0;for(unsigned i=0;i<bytes;++i)color|=unsigned(palette_[palette_offset+i])<<(8*i);
-        return rgba_from_pixel(color,palette_format);
-    };
-    if(!std::isfinite(u)||!std::isfinite(v)||std::abs(u)>1048576||std::abs(v)>1048576)throw psprecomp::Error("GE texture coordinate exceeds supported fixed-point range");
-    if(!linear)return texel(int(std::floor(u)),int(std::floor(v)));
+GeServices::TextureState GeServices::texture_state() const {
+    TextureState s;
+    const auto size=registers_[0xb8],stride=registers_[0xa8]&0x7ff;
+    s.width=1u<<(size&15);s.height=1u<<((size>>8)&15);s.format=registers_[0xc3]&15;
+    // Checked lazily per texel, so primitives without textured pixels keep their previous behavior.
+    s.invalid=s.width>512||s.height>512||!stride||s.format>7||(registers_[0xc2]&0xff0000);
+    s.base=(registers_[0xa0]&0xfffff0)|((registers_[0xa8]&0xff0000)<<8);
+    s.bits=s.format<=2?16:s.format==3?32:s.format==4?4:s.format==5?8:s.format==6?16:32;s.row_bytes=(stride*s.bits+7)/8;
+    s.swizzle=registers_[0xc2]&1;s.clamp_u=registers_[0xc7]&1;s.clamp_v=registers_[0xc7]&0x100;
+    s.mode=registers_[0xc5];s.palette_format=s.mode&3;s.palette_bytes=s.palette_format==3?4:2;
+    s.function=registers_[0xc9]&7;s.rgba=registers_[0xc9]&0x100;s.scale=(registers_[0xc9]&0x10000)?2:1;s.environment=registers_[0xca];
+    // prepare_raster_memory sizes the view to the last texel of this exact layout.
+    if(!s.invalid&&texture_memory_.bytes&&psprecomp::GuestMemory::canonical(s.base)==texture_memory_.address)s.direct=texture_memory_.bytes;
+    return s;
+}
+PSP_NATIVE_FORCEINLINE unsigned GeServices::texel(const TextureState& s,int x,int y) const {
+    const unsigned width=s.width,height=s.height,bits=s.bits;
+    x=s.clamp_u?std::clamp(x,0,int(width)-1):int(unsigned(x)&(width-1));
+    y=s.clamp_v?std::clamp(y,0,int(height)-1):int(unsigned(y)&(height-1));
+    const unsigned row_bytes=s.row_bytes,byte_x=x*bits/8;
+    unsigned offset=y*row_bytes+byte_x;
+    if(s.swizzle) {
+        if(row_bytes<16||(row_bytes&15))unsupported("Unsupported GE swizzled texture row layout");
+        offset=(y/8)*(row_bytes/16)*128+(byte_x/16)*128+(y&7)*16+(byte_x&15);
+    }
+    unsigned value;
+    if(const auto* p=s.direct?s.direct+offset:nullptr)value=bits==32?unsigned(p[0])|(unsigned(p[1])<<8)|(unsigned(p[2])<<16)|(unsigned(p[3])<<24):bits==16?unsigned(p[0])|(unsigned(p[1])<<8):p[0];
+    else{const auto address=s.base+offset;value=bits==32?read32(address):bits==16?read16(address):read8(address);}
+    if(s.format<4)return rgba_from_pixel(value,s.format);
+    if(bits==4)value=(value>>((x&1)*4))&15;
+    const auto mode=s.mode;
+    const unsigned index=((value>>((mode>>2)&31))&((mode>>8)&255))|(((mode>>16)&31)<<4);
+    const unsigned palette_offset=index*s.palette_bytes,bytes=s.palette_bytes;
+    if(palette_offset+bytes>palette_.size())unsupported("GE CLUT index exceeds loaded palette storage");
+    if(index<decoded_palette_size_)return decoded_palette_[index];
+    unsigned color=0;for(unsigned i=0;i<bytes;++i)color|=unsigned(palette_[palette_offset+i])<<(8*i);
+    return rgba_from_pixel(color,s.palette_format);
+}
+unsigned GeServices::texture(const TextureState& s,float u,float v,bool linear) const {
+    if(s.invalid)unsupported("Unsupported GE texture dimensions/format/mips");
+    if(!finite(u)||!finite(v)||std::abs(u)>1048576||std::abs(v)>1048576)throw psprecomp::Error("GE texture coordinate exceeds supported fixed-point range");
+    if(!linear)return texel(s,floor_int(u),floor_int(v));
     // GE bilinear interpolation uses four fractional bits, with texel centers at half coordinates.
-    const int x=int(std::floor(u-0.5f)),y=int(std::floor(v-0.5f));
-    const unsigned fx=std::clamp(int(std::floor((u-0.5f-x)*16)),0,15),fy=std::clamp(int(std::floor((v-0.5f-y)*16)),0,15);
-    const unsigned taps[4]={texel(x,y),texel(x+1,y),texel(x,y+1),texel(x+1,y+1)};
+    const int x=floor_int(u-0.5f),y=floor_int(v-0.5f);
+    const unsigned fx=std::clamp(floor_int((u-0.5f-x)*16),0,15),fy=std::clamp(floor_int((v-0.5f-y)*16),0,15);
+    const unsigned t0=texel(s,x,y),t1=texel(s,x+1,y),t2=texel(s,x,y+1),t3=texel(s,x+1,y+1);
     unsigned result=0;
     for(unsigned shift=0;shift<32;shift+=8) {
-        const auto top=(((taps[0]>>shift)&255)*(16-fx)+((taps[1]>>shift)&255)*fx)>>4;
-        const auto bottom=(((taps[2]>>shift)&255)*(16-fx)+((taps[3]>>shift)&255)*fx)>>4;
+        const auto top=(((t0>>shift)&255)*(16-fx)+((t1>>shift)&255)*fx)>>4;
+        const auto bottom=(((t2>>shift)&255)*(16-fx)+((t3>>shift)&255)*fx)>>4;
         result|=((top*(16-fy)+bottom*fy)>>4)<<shift;
     }
     return result;
 }
-unsigned GeServices::shade(unsigned color,float u,float v,bool linear) const {
-    if(!(registers_[0x1e]&1))return color;
-    const auto tex=texture(u,v,linear),function=registers_[0xc9]&7;
+unsigned GeServices::shade(const TextureState& s,unsigned color,float u,float v,bool linear) const {
+    const auto tex=texture(s,u,v,linear),function=s.function;
     if(function>4)unsupported("Unsupported GE texture function");
-    unsigned output=0;const bool rgba=registers_[0xc9]&0x100;
+    unsigned output=0;const bool rgba=s.rgba;
     for(unsigned shift=0;shift<32;shift+=8) {
         const unsigned p=(color>>shift)&255,t=(tex>>shift)&255;
         unsigned component=p;
         if(shift==24) {
             if(rgba&&function!=1)component=function==3?t:((p+1)*t)>>8;
         } else {
-            const unsigned scale=(registers_[0xc9]&0x10000)?2:1;
+            const unsigned scale=s.scale;
             if(function==0)component=((p+1)*t*scale)>>8;
             else if(function==1)component=rgba?((p*(255-(tex>>24))+t*(tex>>24)+255)*scale)>>8:t*scale;
-            else if(function==2)component=((p*(255-t)+((registers_[0xca]>>shift)&255)*t+255)*scale)>>8;
+            else if(function==2)component=((p*(255-t)+((s.environment>>shift)&255)*t+255)*scale)>>8;
             else if(function==3)component=t*scale;
             else component=(p+t)*scale;
         }
@@ -120,6 +132,7 @@ void GeServices::rectangles(unsigned count) {
     const unsigned width=registers_[0x9d]&0x7ff,format=registers_[0xd2]&3;
     if(!width)throw psprecomp::Error("GE rectangle has no framebuffer stride");
     const auto base=framebuffer(registers_[0x9c],registers_[0x9d]);
+    const auto fragments=fragment_state();const auto textures=texture_state();
     for(unsigned i=0;i<count;i+=2) {
         unsigned stride{};const auto a=vertex(vertex_address_,stride),b=vertex(vertex_address_+stride,stride);vertex_address_+=2*stride;
         if(!pixels)std::cout<<"GE first rectangle: color="<<psprecomp::hex32(b.color)<<" uv="<<a.u<<','<<a.v<<" -> "<<b.u<<','<<b.v<<" xy="<<a.x<<','<<a.y<<" -> "<<b.x<<','<<b.y<<'\n';
@@ -136,8 +149,8 @@ void GeServices::rectangles(unsigned count) {
         raster_rows(y0,y1,x0,x1,[&](int first,int last,RasterCounters& counts){
         for(int y=first;y<last;++y)for(int x=x0;x<x1;++x) {
             unsigned color=b.color;
-            if(textured)color=shade(color,a.u+(x+0.5f-a.x)*(b.u-a.u)/(b.x-a.x),a.v+(y+0.5f-a.y)*(b.v-a.v)/(b.y-a.y),filter==1);
-            fragment(counts,x,y,b.z,color);
+            if(textured)color=shade(textures,color,a.u+(x+0.5f-a.x)*(b.u-a.u)/(b.x-a.x),a.v+(y+0.5f-a.y)*(b.v-a.v)/(b.y-a.y),filter==1);
+            fragment(fragments,counts,x,y,b.z,color);
         }
         });
     }
