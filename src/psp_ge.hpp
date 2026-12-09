@@ -124,7 +124,7 @@ private:
     TextureState texture_state() const;
     void fragment(const FragmentState& state,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog=255);
     unsigned texture(const TextureState& state,float u,float v,bool linear) const;
-    PSP_NATIVE_FORCEINLINE unsigned texel(const TextureState& state,int x,int y) const;
+    PSP_NATIVE_FORCEINLINE unsigned texel(const TextureState& state,unsigned row,unsigned x) const;
     unsigned shade(const TextureState& state,unsigned color,float u,float v,bool linear) const;
     [[noreturn]] void unsupported(const std::string& reason) const;
     void transfer(unsigned value);

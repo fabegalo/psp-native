@@ -3,6 +3,8 @@
 #include "psprecomp/common.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 
 namespace pspnative {
 namespace {
@@ -18,7 +20,7 @@ PSP_NATIVE_FORCEINLINE int blend_factor(unsigned kind,unsigned other,unsigned so
     case 6:return int(2*source_alpha);case 7:return std::max(0,255-int(2*source_alpha));case 8:return int(2*destination_alpha);case 9:return std::max(0,255-int(2*destination_alpha));
     default:return int(fixed);}
 }
-unsigned pack(unsigned color,unsigned format) {
+PSP_NATIVE_FORCEINLINE unsigned pack(unsigned color,unsigned format) {
     if(format==3)return color;
     const auto r=color&255,g=(color>>8)&255,b=(color>>16)&255,a=color>>24;
     if(format==0)return (r>>3)|((g>>2)<<5)|((b>>3)<<11);
@@ -59,11 +61,12 @@ void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,in
     const auto pixel=y*width+x;
     std::uint8_t* const live=s.color?s.color+std::size_t(pixel)*s.bytes:nullptr;
     const auto address=s.color_base+pixel*s.bytes;
-    const unsigned old=live?(format==3?unsigned(live[0])|(unsigned(live[1])<<8)|(unsigned(live[2])<<16)|(unsigned(live[3])<<24):unsigned(live[0])|(unsigned(live[1])<<8))
-        :(format==3?read32(address):read16(address));
+    // Little-endian host views (asserted with the texel loads): one load/store per pixel instead of per byte.
+    auto load=[&]{if(format==3){std::uint32_t word;std::memcpy(&word,live,4);return unsigned(word);}std::uint16_t half;std::memcpy(&half,live,2);return unsigned(half);};
+    const unsigned old=live?load():(format==3?read32(address):read16(address));
     const unsigned stencil_shift=s.stencil_shift,stencil_max=s.stencil_max,stencil=(old>>stencil_shift)&stencil_max;
     auto write=[&](unsigned value){
-        if(live){live[0]=std::uint8_t(value);live[1]=std::uint8_t(value>>8);if(format==3){live[2]=std::uint8_t(value>>16);live[3]=std::uint8_t(value>>24);}}
+        if(live){if(format==3){const std::uint32_t word=value;std::memcpy(live,&word,4);}else{const auto half=std::uint16_t(value);std::memcpy(live,&half,2);}}
         else if(format==3)write32(address,value);else write16(address,value);
     };
     auto updated_stencil=[&](unsigned operation){
@@ -74,13 +77,13 @@ void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,in
     if(s.stencil_test&&!compare(s.stencil_test_register,stencil&s.stencil_mask,s.stencil_ref&s.stencil_mask)) {
         const auto next=updated_stencil(s.stencil_ops&7);write((old&~(stencil_max<<stencil_shift))|(next<<stencil_shift));return;
     }
-    unsigned depth_address=0,depth=static_cast<unsigned>(std::clamp(z,0.0f,65535.0f));
+    unsigned depth_address=0,depth=static_cast<unsigned>(std::min(std::max(z,0.0f),65535.0f));  // z is finite here
     std::uint8_t* depth_live=nullptr;
     if(s.depth_test) {
         if(!s.depth_width)throw psprecomp::Error("GE depth test has no depth stride");
         const auto depth_pixel=y*s.depth_width+x;depth_address=s.depth_base+depth_pixel*2;
         if(s.depth)depth_live=s.depth+std::size_t(depth_pixel)*2;
-        const unsigned stored=depth_live?unsigned(depth_live[0])|(unsigned(depth_live[1])<<8):read16(depth_address);
+        std::uint16_t stored_depth;if(depth_live)std::memcpy(&stored_depth,depth_live,2);const unsigned stored=depth_live?stored_depth:read16(depth_address);
         if(!compare(s.depth_fn,depth,stored)) {
             if(s.stencil_test){const auto next=updated_stencil((s.stencil_ops>>8)&7);write((old&~(stencil_max<<stencil_shift))|(next<<stencil_shift));}return;
         }
@@ -101,12 +104,12 @@ void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,in
             const auto df=blend_factor((blend>>4)&15,(color>>shift)&255,alpha,destination>>24,(s.fixed_destination>>shift)&255);
             const int weighted_s=source*sf,weighted_d=target*df;
             int value=operation==0?(weighted_s+weighted_d)/255:operation==1?(weighted_s-weighted_d)/255:operation==2?(weighted_d-weighted_s)/255:operation==3?std::min(source,target):operation==4?std::max(source,target):std::abs(source-target);
-            output|=static_cast<unsigned>(std::clamp(value,0,255))<<shift;
+            output|=static_cast<unsigned>(std::min(std::max(value,0),255))<<shift;
         }
     }
     if(s.dither) {
         const int dither=s.dither_offsets[(y&3)*4+(x&3)];
-        unsigned adjusted=output&0xff000000;for(unsigned shift=0;shift<24;shift+=8)adjusted|=unsigned(std::clamp(int((output>>shift)&255)+dither,0,255))<<shift;output=adjusted;
+        unsigned adjusted=output&0xff000000;for(unsigned shift=0;shift<24;shift+=8)adjusted|=unsigned(std::min(std::max(int((output>>shift)&255)+dither,0),255))<<shift;output=adjusted;
     }
     unsigned packed=pack(output,format);
     if(s.logic) {
@@ -116,7 +119,7 @@ void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,in
     packed=(packed&~s.write_mask)|(old&s.write_mask);
     if(s.stencil_test)packed=(packed&~stencil_field)|(updated_stencil((s.stencil_ops>>16)&7)<<stencil_shift);
     write(packed);
-    if(s.depth_test&&s.depth_write){if(depth_live){depth_live[0]=std::uint8_t(depth);depth_live[1]=std::uint8_t(depth>>8);}else write16(depth_address,depth);}
+    if(s.depth_test&&s.depth_write){if(depth_live){const auto half=std::uint16_t(depth);std::memcpy(depth_live,&half,2);}else write16(depth_address,depth);}
     ++counts.pixels;if(packed&s.rgb_bits)++counts.colored_pixels;
 }
 }

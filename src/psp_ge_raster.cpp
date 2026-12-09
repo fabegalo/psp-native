@@ -2,9 +2,12 @@
 #include "psp_pixels.hpp"
 #include "psprecomp/common.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <utility>
+#include <vector>
 
 namespace pspnative {
 void GeServices::prepare_raster_memory() {
@@ -67,18 +70,16 @@ GeServices::TextureState GeServices::texture_state() const {
     if(!s.invalid&&texture_memory_.bytes&&psprecomp::GuestMemory::canonical(s.base)==texture_memory_.address)s.direct=texture_memory_.bytes;
     return s;
 }
-PSP_NATIVE_FORCEINLINE unsigned GeServices::texel(const TextureState& s,int x,int y) const {
-    const unsigned width=s.width,height=s.height,bits=s.bits;
-    x=s.clamp_u?std::clamp(x,0,int(width)-1):int(unsigned(x)&(width-1));
-    y=s.clamp_v?std::clamp(y,0,int(height)-1):int(unsigned(y)&(height-1));
-    const unsigned row_bytes=s.row_bytes,byte_x=x*bits/8;
-    unsigned offset=y*row_bytes+byte_x;
-    if(s.swizzle) {
-        if(row_bytes<16||(row_bytes&15))unsupported("Unsupported GE swizzled texture row layout");
-        offset=(y/8)*(row_bytes/16)*128+(byte_x/16)*128+(y&7)*16+(byte_x&15);
-    }
+static_assert(std::endian::native==std::endian::little,"Direct texel loads assume little-endian host memory");
+// `row` is the byte offset of a wrapped texel row; texel offsets split into row and column terms, also when swizzled.
+PSP_NATIVE_FORCEINLINE unsigned GeServices::texel(const TextureState& s,unsigned row,unsigned x) const {
+    const unsigned bits=s.bits,byte_x=x*bits/8,offset=row+(s.swizzle?(byte_x/16)*128+(byte_x&15):byte_x);
     unsigned value;
-    if(const auto* p=s.direct?s.direct+offset:nullptr)value=bits==32?unsigned(p[0])|(unsigned(p[1])<<8)|(unsigned(p[2])<<16)|(unsigned(p[3])<<24):bits==16?unsigned(p[0])|(unsigned(p[1])<<8):p[0];
+    if(const auto* p=s.direct?s.direct+offset:nullptr) {
+        if(bits==32){std::uint32_t word;std::memcpy(&word,p,4);value=word;}
+        else if(bits==16){std::uint16_t half;std::memcpy(&half,p,2);value=half;}
+        else value=p[0];
+    }
     else{const auto address=s.base+offset;value=bits==32?read32(address):bits==16?read16(address):read8(address);}
     if(s.format<4)return rgba_from_pixel(value,s.format);
     if(bits==4)value=(value>>((x&1)*4))&15;
@@ -93,11 +94,16 @@ PSP_NATIVE_FORCEINLINE unsigned GeServices::texel(const TextureState& s,int x,in
 unsigned GeServices::texture(const TextureState& s,float u,float v,bool linear) const {
     if(s.invalid)unsupported("Unsupported GE texture dimensions/format/mips");
     if(!finite(u)||!finite(v)||std::abs(u)>1048576||std::abs(v)>1048576)throw psprecomp::Error("GE texture coordinate exceeds supported fixed-point range");
-    if(!linear)return texel(s,floor_int(u),floor_int(v));
+    if(s.swizzle&&(s.row_bytes<16||(s.row_bytes&15)))unsupported("Unsupported GE swizzled texture row layout");
+    // Value clamps keep the coordinates in registers; std::clamp's references spilled them to the stack.
+    auto wrap=[](int c,unsigned size,bool clamp){return clamp?unsigned(std::min(std::max(c,0),int(size)-1)):unsigned(c)&(size-1);};
+    auto row=[&s](unsigned y){return s.swizzle?(y/8)*(s.row_bytes/16)*128+(y&7)*16:y*s.row_bytes;};
+    if(!linear)return texel(s,row(wrap(floor_int(v),s.height,s.clamp_v)),wrap(floor_int(u),s.width,s.clamp_u));
     // GE bilinear interpolation uses four fractional bits, with texel centers at half coordinates.
     const int x=floor_int(u-0.5f),y=floor_int(v-0.5f);
-    const unsigned fx=std::clamp(floor_int((u-0.5f-x)*16),0,15),fy=std::clamp(floor_int((v-0.5f-y)*16),0,15);
-    const unsigned t0=texel(s,x,y),t1=texel(s,x+1,y),t2=texel(s,x,y+1),t3=texel(s,x+1,y+1);
+    const unsigned fx=unsigned(std::min(std::max(floor_int((u-0.5f-x)*16),0),15)),fy=unsigned(std::min(std::max(floor_int((v-0.5f-y)*16),0),15));
+    const unsigned x0=wrap(x,s.width,s.clamp_u),x1=wrap(x+1,s.width,s.clamp_u),r0=row(wrap(y,s.height,s.clamp_v)),r1=row(wrap(y+1,s.height,s.clamp_v));
+    const unsigned t0=texel(s,r0,x0),t1=texel(s,r0,x1),t2=texel(s,r1,x0),t3=texel(s,r1,x1);
     unsigned result=0;
     for(unsigned shift=0;shift<32;shift+=8) {
         const auto top=(((t0>>shift)&255)*(16-fx)+((t1>>shift)&255)*fx)>>4;
@@ -146,13 +152,20 @@ void GeServices::rectangles(unsigned count) {
         const bool minifying=std::abs((b.u-a.u)/(b.x-a.x))>1||std::abs((b.v-a.v)/(b.y-a.y))>1;
         const auto filter=(registers_[0xc6]>>(minifying?0:8))&7;
         if(textured&&filter>1)throw psprecomp::Error("GE mipmapped rectangle filtering requires implementation");
+        // u depends only on the column and v only on the row: evaluate each expression once, unchanged.
+        std::vector<float> us(textured&&x1>x0?x1-x0:0);
+        for(int x=x0;x<x0+int(us.size());++x)us[x-x0]=a.u+(x+0.5f-a.x)*(b.u-a.u)/(b.x-a.x);
         raster_rows(y0,y1,x0,x1,[&](int first,int last,RasterCounters& counts){
-        for(int y=first;y<last;++y)for(int x=x0;x<x1;++x) {
-            unsigned color=b.color;
-            if(textured)color=shade(textures,color,a.u+(x+0.5f-a.x)*(b.u-a.u)/(b.x-a.x),a.v+(y+0.5f-a.y)*(b.v-a.v)/(b.y-a.y),filter==1);
-            fragment(fragments,counts,x,y,b.z,color);
+        for(int y=first;y<last;++y) {
+            const float v=textured?a.v+(y+0.5f-a.y)*(b.v-a.v)/(b.y-a.y):0;
+            for(int x=x0;x<x1;++x) {
+                unsigned color=b.color;
+                if(textured)color=shade(textures,color,us[x-x0],v,filter==1);
+                fragment(fragments,counts,x,y,b.z,color);
+            }
         }
-        });
+        // Bilinear sprites sample four texels per pixel; weight their area so mid-sized strips use the row workers.
+        },x1>x0&&y1>y0?std::uint64_t(x1-x0)*(y1-y0)*(textured?filter==1?4:2:1):0);
     }
 }
 }
