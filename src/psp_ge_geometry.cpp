@@ -34,7 +34,8 @@ void GeServices::geometry(unsigned type,unsigned count) {
     const bool lighting=!through&&(registers_[0x17]&1);
     auto value=[&](unsigned reg){return std::bit_cast<float>(registers_[reg]<<8);};
     auto affine=[&](unsigned start,const std::array<float,4>& input){std::array<float,4> result{0,0,0,1};for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col)result[row]+=matrices_[start+col*3+row]*input[col];return result;};
-    std::vector<Transformed> vertices;vertices.reserve(count);
+    // Scratch storage reused across draws; raster workers reach it through these local references.
+    static thread_local std::vector<Transformed> vertex_scratch;auto& vertices=vertex_scratch;vertices.clear();vertices.reserve(count);
     for(unsigned i=0;i<count;++i) {
         unsigned index=0;if(index_kind){index=index_kind==1?kernel_.memory.device_load8(index_address_):read16(index_address_);if(index_address_>UINT32_MAX-index_kind)unsupported("GE index address overflow");index_address_+=index_kind;}
         unsigned stride{};const auto input=vertex(vertex_address_,stride,index);if(!index_kind)vertex_address_+=stride;
@@ -71,7 +72,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
     const auto clip1=registers_[0xd4],clip2=registers_[0xd5],region1=registers_[0x15],region2=registers_[0x16];
     const int min_x=std::max(int(clip1&1023),int(region1&1023)),min_y=std::max(int((clip1>>10)&1023),int((region1>>10)&1023));
     const int max_x=std::min({int(registers_[0x9d]&0x7ff),int((clip2&1023)+1),int((region2&1023)+1)}),max_y=std::min(int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1));
-    std::vector<RasterTriangle> prepared;std::uint64_t raster_work=0;
+    static thread_local std::vector<RasterTriangle> triangle_scratch;auto& prepared=triangle_scratch;prepared.clear();std::uint64_t raster_work=0;
     prepared.reserve(count>=3?(type==3?count/3:count-2):0);
     int batch_x0=max_x,batch_y0=max_y,batch_x1=min_x,batch_y1=min_y;
     auto raster=[&](const Transformed& v0,const Transformed& v1,const Transformed& v2){
@@ -83,8 +84,9 @@ void GeServices::geometry(unsigned type,unsigned count) {
             if(!clipping&&std::any_of(polygon.begin(),polygon.begin()+polygon_size,[](const auto& v){return v.position[3]<=0;}))return;
         }
         // GE clips only the near Z plane. Partial X/Y/far-plane crossings retain their geometry.
-        if(!through&&clipping) {
-            auto distance=[](const Transformed& v){return v.position[3]+v.position[2];};
+        auto distance=[](const Transformed& v){return v.position[3]+v.position[2];};
+        // With every distance >=0 (NaN fails) the pass below reproduces the polygon unchanged.
+        if(!through&&clipping&&!(distance(v0)>=0&&distance(v1)>=0&&distance(v2)>=0)) {
             std::array<Transformed,4> output;unsigned output_size=0;auto previous=polygon[polygon_size-1];auto previous_distance=distance(previous);
             for(const auto& next:std::span(polygon).first(polygon_size)) {
                 const auto next_distance=distance(next);
@@ -112,8 +114,8 @@ void GeServices::geometry(unsigned type,unsigned count) {
             out.x=static_cast<std::int64_t>(x*16);out.y=static_cast<std::int64_t>(y*16);
             if(!through){out.x-=registers_[0x4c]&0xffff;out.y-=registers_[0x4d]&0xffff;}return out;
         };
-        const auto root=screen(polygon.front());
         std::array<Screen,4> projected;for(unsigned i=0;i<polygon_size;++i)projected[i]=screen(polygon[i]);if(invalid_screen)return;
+        const auto& root=projected[0];
         for(std::size_t i=1;i+1<polygon_size;++i) {
             Screen a=root,b=projected[i],c=projected[i+1];auto area=edge(a,b,c.x,c.y);if(!area)continue;
             if(!triangles)std::cout<<"GE first triangle: xy16="<<a.x<<','<<a.y<<' '<<b.x<<','<<b.y<<' '<<c.x<<','<<c.y<<" area="<<area<<" rgba="<<a.color[0]<<','<<a.color[1]<<','<<a.color[2]<<','<<a.color[3]<<" uv="<<a.u<<','<<a.v<<" z="<<a.z<<" near="<<registers_[0xd6]<<" far="<<registers_[0xd7]<<'\n';
@@ -121,8 +123,9 @@ void GeServices::geometry(unsigned type,unsigned count) {
             // sceGuFrontFace inverts the public order; screen Y also increases downward.
             if((registers_[0x1d]&1)&&((area>0)!=(bool(registers_[0x9b]&1)))){++culled_triangles;continue;}
             if(area<0){std::swap(b,c);area=-area;}
-            const int x0=std::max(min_x,int(std::ceil((std::min({a.x,b.x,c.x})-8)/16.0))),y0=std::max(min_y,int(std::ceil((std::min({a.y,b.y,c.y})-8)/16.0)));
-            const int x1=std::min(max_x,int(std::ceil((std::max({a.x,b.x,c.x})-8)/16.0))),y1=std::min(max_y,int(std::ceil((std::max({a.y,b.y,c.y})-8)/16.0)));
+            // Pairwise min/max: MSVC sends initializer lists through its vectorized dispatcher, per triangle.
+            const int x0=std::max(min_x,int(std::ceil((std::min(a.x,std::min(b.x,c.x))-8)/16.0))),y0=std::max(min_y,int(std::ceil((std::min(a.y,std::min(b.y,c.y))-8)/16.0)));
+            const int x1=std::min(max_x,int(std::ceil((std::max(a.x,std::max(b.x,c.x))-8)/16.0))),y1=std::min(max_y,int(std::ceil((std::max(a.y,std::max(b.y,c.y))-8)/16.0)));
             const auto filter=registers_[0xc6];if(textured&&((filter&7)>1||((filter>>8)&7)>1))unsupported("GE mipmapped triangle filtering requires implementation");
             if(x0>=x1||y0>=y1)continue;
             prepared.push_back({a,b,c,area,{x0,y0,x1,y1},v2.color,v2.secondary});raster_work+=std::uint64_t(x1-x0)*(y1-y0);
@@ -167,7 +170,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
                     const auto z=float(w0*a.z+w1*b.z+w2*c.z);
                     if(!through&&(z<near_z||z>far_z))continue;
                     unsigned color=0;
-                    for(unsigned channel=0;channel<4;++channel){const auto component=gouraud?float(w0*a.color[channel]+w1*b.color[channel]+w2*c.color[channel]):item.flat_color[channel];color|=unsigned(std::clamp(component,0.0f,255.0f))<<(8*channel);}
+                    for(unsigned channel=0;channel<4;++channel){const auto component=gouraud?float(w0*a.color[channel]+w1*b.color[channel]+w2*c.color[channel]):item.flat_color[channel];color|=unsigned(std::min(std::max(component,0.0f),255.0f))<<(8*channel);}
                     if(textured) {
                         const auto [u,v]=uv(w0,w1,w2);
                         bool linear=(filter&1)!=0;
@@ -182,9 +185,10 @@ void GeServices::geometry(unsigned type,unsigned count) {
                     }
                     if(secondary_color) {
                         unsigned result=color&0xff000000;
-                        for(unsigned channel=0;channel<3;++channel){const auto secondary=gouraud?float(w0*a.secondary[channel]+w1*b.secondary[channel]+w2*c.secondary[channel]):item.flat_secondary[channel];result|=std::min(255u,((color>>(8*channel))&255)+unsigned(std::clamp(secondary,0.0f,255.0f))*multiplier)<<(8*channel);}color=result;
+                        for(unsigned channel=0;channel<3;++channel){const auto secondary=gouraud?float(w0*a.secondary[channel]+w1*b.secondary[channel]+w2*c.secondary[channel]):item.flat_secondary[channel];result|=std::min(255u,((color>>(8*channel))&255)+unsigned(std::min(std::max(secondary,0.0f),255.0f))*multiplier)<<(8*channel);}color=result;
                     }
-                    const unsigned fog=fogged?unsigned(std::clamp(w0*a.fog+w1*b.fog+w2*c.fog,0.0,255.0)):255;
+                    // Value clamps (same results as std::clamp, NaN included) keep per-pixel values in registers.
+                    const unsigned fog=fogged?unsigned(std::min(std::max(w0*a.fog+w1*b.fog+w2*c.fog,0.0),255.0)):255;
                     fragment(fragments,counts,x,y,z,color,fog);
                 }
             }

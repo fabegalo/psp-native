@@ -104,13 +104,10 @@ unsigned GeServices::texture(const TextureState& s,float u,float v,bool linear) 
     const unsigned fx=unsigned(std::min(std::max(floor_int((u-0.5f-x)*16),0),15)),fy=unsigned(std::min(std::max(floor_int((v-0.5f-y)*16),0),15));
     const unsigned x0=wrap(x,s.width,s.clamp_u),x1=wrap(x+1,s.width,s.clamp_u),r0=row(wrap(y,s.height,s.clamp_v)),r1=row(wrap(y+1,s.height,s.clamp_v));
     const unsigned t0=texel(s,r0,x0),t1=texel(s,r0,x1),t2=texel(s,r1,x0),t3=texel(s,r1,x1);
-    unsigned result=0;
-    for(unsigned shift=0;shift<32;shift+=8) {
-        const auto top=(((t0>>shift)&255)*(16-fx)+((t1>>shift)&255)*fx)>>4;
-        const auto bottom=(((t2>>shift)&255)*(16-fx)+((t3>>shift)&255)*fx)>>4;
-        result|=((top*(16-fy)+bottom*fy)>>4)<<shift;
-    }
-    return result;
+    // Two channels per word in 16-bit lanes: a lane peaks at 255*16 < 4096, so per-channel results are unchanged.
+    auto lerp=[](unsigned a,unsigned b,unsigned f){return ((a*(16-f)+b*f)>>4)&0x00ff00ffu;};
+    auto channels=[&](unsigned shift){constexpr unsigned lanes=0x00ff00ffu;return lerp(lerp((t0>>shift)&lanes,(t1>>shift)&lanes,fx),lerp((t2>>shift)&lanes,(t3>>shift)&lanes,fx),fy);};
+    return channels(0)|(channels(8)<<8);
 }
 unsigned GeServices::shade(const TextureState& s,unsigned color,float u,float v,bool linear) const {
     const auto tex=texture(s,u,v,linear),function=s.function;
@@ -145,15 +142,16 @@ void GeServices::rectangles(unsigned count) {
         if(a.x==b.x||a.y==b.y)continue;
         if(std::abs(a.x)>65536||std::abs(a.y)>65536||std::abs(b.x)>65536||std::abs(b.y)>65536)throw psprecomp::Error("GE rectangle position exceeds supported fixed-point range");
         const auto clip1=registers_[0xd4],clip2=registers_[0xd5],region1=registers_[0x15],region2=registers_[0x16];
-        const int x0=std::max({0,int(std::ceil(std::min(a.x,b.x)-0.5f)),int(clip1&1023),int(region1&1023)});
-        const int y0=std::max({0,int(std::ceil(std::min(a.y,b.y)-0.5f)),int((clip1>>10)&1023),int((region1>>10)&1023)});
-        const int x1=std::min({int(width),int(std::ceil(std::max(a.x,b.x)-0.5f)),int((clip2&1023)+1),int((region2&1023)+1)});
-        const int y1=std::min({1024,int(std::ceil(std::max(a.y,b.y)-0.5f)),int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1)});
+        const int x0=std::max(std::max(0,int(std::ceil(std::min(a.x,b.x)-0.5f))),std::max(int(clip1&1023),int(region1&1023)));
+        const int y0=std::max(std::max(0,int(std::ceil(std::min(a.y,b.y)-0.5f))),std::max(int((clip1>>10)&1023),int((region1>>10)&1023)));
+        const int x1=std::min(std::min(int(width),int(std::ceil(std::max(a.x,b.x)-0.5f))),std::min(int((clip2&1023)+1),int((region2&1023)+1)));
+        const int y1=std::min(std::min(1024,int(std::ceil(std::max(a.y,b.y)-0.5f))),std::min(int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1)));
         const bool minifying=std::abs((b.u-a.u)/(b.x-a.x))>1||std::abs((b.v-a.v)/(b.y-a.y))>1;
         const auto filter=(registers_[0xc6]>>(minifying?0:8))&7;
         if(textured&&filter>1)throw psprecomp::Error("GE mipmapped rectangle filtering requires implementation");
         // u depends only on the column and v only on the row: evaluate each expression once, unchanged.
-        std::vector<float> us(textured&&x1>x0?x1-x0:0);
+        // Reused across draws; workers reach it through the local reference (their own thread_local copy is empty).
+        static thread_local std::vector<float> column_scratch;auto& us=column_scratch;us.assign(textured&&x1>x0?x1-x0:0,0.0f);
         for(int x=x0;x<x0+int(us.size());++x)us[x-x0]=a.u+(x+0.5f-a.x)*(b.u-a.u)/(b.x-a.x);
         raster_rows(y0,y1,x0,x1,[&](int first,int last,RasterCounters& counts){
         for(int y=first;y<last;++y) {

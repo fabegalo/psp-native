@@ -7,19 +7,20 @@
 namespace pspnative {
 namespace {
 using Vector=std::array<float,3>;
-float f24(float value){const auto bits=std::bit_cast<unsigned>(value);return std::bit_cast<float>((bits&0x7f800000)?bits&0xffffff00u:bits&0x80000000u);}
-float dot(const Vector& a,const Vector& b){return f24(float(double(a[0])*b[0]+double(a[1])*b[1]+double(a[2])*b[2]));}
-Vector normalized(const Vector& v){
+// Per-vertex helpers: MSVC left these (and std::bit_cast inside them) as calls.
+PSP_NATIVE_FORCEINLINE float f24(float value){const auto bits=std::bit_cast<unsigned>(value);return std::bit_cast<float>((bits&0x7f800000)?bits&0xffffff00u:bits&0x80000000u);}
+PSP_NATIVE_FORCEINLINE float dot(const Vector& a,const Vector& b){return f24(float(double(a[0])*b[0]+double(a[1])*b[1]+double(a[2])*b[2]));}
+PSP_NATIVE_FORCEINLINE Vector normalized(const Vector& v){
     const auto squared=dot(v,v);if(squared==0)return {};
-    if(!std::isfinite(squared)||squared<0)throw psprecomp::Error("Unsupported nonfinite GE lighting vector");
+    if(!finite(squared)||squared<0)throw psprecomp::Error("Unsupported nonfinite GE lighting vector");
     // shortcut: host rsqrt approximates GE's measured tables; qualify independently before bit-exact lighting claims.
     const auto inverse=1.0f/std::sqrt(squared);return {f24(v[0]*inverse),f24(v[1]*inverse),f24(v[2]*inverse)};
 }
-unsigned product(unsigned a,unsigned b){return ((2*a+1)*(2*b+1))>>10;}
-unsigned scale(unsigned color,float factor){const auto s=factor>=1?256u:factor>0?unsigned(factor*256):0u;return ((2*color+1)*(2*s+1))>>10;}
-float power(float base,float exponent){
+PSP_NATIVE_FORCEINLINE unsigned product(unsigned a,unsigned b){return ((2*a+1)*(2*b+1))>>10;}
+PSP_NATIVE_FORCEINLINE unsigned scale(unsigned color,float factor){const auto s=factor>=1?256u:factor>0?unsigned(factor*256):0u;return ((2*color+1)*(2*s+1))>>10;}
+PSP_NATIVE_FORCEINLINE float power(float base,float exponent){
     if(exponent<=0)return 1;
-    if(!std::isfinite(exponent)||exponent>=512)exponent=496;
+    if(!finite(exponent)||exponent>=512)exponent=496;
     exponent=std::bit_cast<float>(std::bit_cast<unsigned>(exponent)&0xfff80000u);
     base=f24(base);if(base<=0)return 0;if(base>=1)return 1;
     const auto logarithm=std::int64_t(std::bit_cast<unsigned>(base))-0x3f800000ll;
@@ -37,7 +38,7 @@ std::pair<unsigned,unsigned> GeServices::light(const Vertex& input) const {
     if(registers_[0x51]&1)for(auto& value:model_normal)value=-value;
     Vector normal{};for(unsigned row=0;row<3;++row)for(unsigned col=0;col<3;++col)normal[row]+=matrices_[96+col*3+row]*model_normal[col];
     const auto normal_squared=dot(normal,normal);
-    if(!std::isfinite(normal_squared)||normal_squared<0)unsupported("Invalid GE transformed normal");
+    if(!finite(normal_squared)||normal_squared<0)unsupported("Invalid GE transformed normal");
     const auto inverse_normal=normal_squared?1.0f/std::sqrt(normal_squared):0.0f;
     const auto view=normalized({matrices_[114],matrices_[115],matrices_[116]});
     const unsigned flags=registers_[0x53];
@@ -58,12 +59,12 @@ std::pair<unsigned,unsigned> GeServices::light(const Vertex& input) const {
         if(type) {
             const auto length=length_squared?std::sqrt(length_squared):0.0f;
             const auto denominator=reg(0x7b+id*3)+reg(0x7c+id*3)*length+reg(0x7d+id*3)*length_squared;
-            if(!std::isfinite(denominator))unsupported("Nonfinite GE light attenuation");
+            if(!finite(denominator))unsupported("Nonfinite GE light attenuation");
             attenuation=denominator==0?1:std::clamp(1.0f/denominator,0.0f,1.0f);
         }
         if(type==2) {
             Vector spot_direction{reg(0x6f+id*3),reg(0x70+id*3),reg(0x71+id*3)};
-            if(std::any_of(spot_direction.begin(),spot_direction.end(),[](float v){return !std::isfinite(v);}))for(auto& v:spot_direction)v=std::isfinite(v)?0.0f:std::copysign(1.0f,v);
+            if(std::any_of(spot_direction.begin(),spot_direction.end(),[](float v){return !finite(v);}))for(auto& v:spot_direction)v=finite(v)?0.0f:std::copysign(1.0f,v);
             const auto cosine=dot(normalized(spot_direction),l);
             spot=cosine<reg(0x8b+id)?0:power(cosine,reg(0x87+id));
         }

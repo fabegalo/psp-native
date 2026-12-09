@@ -66,8 +66,11 @@ void GeServices::pump() {
     if(queue_.empty()&&callbacks_pending_.empty())return;
     CostScope scope(Cost::Ge);
     const auto started=std::chrono::steady_clock::now();const auto before=commands;
+    // lists_ never erases entries, so the front list's node stays valid until the queue advances.
+    List* front=nullptr;unsigned front_id=0;
     for(unsigned budget=0;budget<4096&&!queue_.empty()&&!kernel_.machine.stopped();++budget) {
-        auto& list=lists_.at(queue_.front());if(list.paused)break;
+        if(!front||queue_.front()!=front_id){front_id=queue_.front();front=&lists_.at(front_id);}
+        auto& list=*front;if(list.paused)break;
         if(!list.started){offset_=0;list.started=true;}
         if(list.stall&&list.pc==list.stall){list.status=3;++stall_breaks;break;}
         list.status=2;const auto address=list.pc;unsigned word{};
