@@ -156,6 +156,14 @@ CPU cache or make device writes coherent with dirty CPU lines. All thirteen patc
 replay from the pinned source with intermediate/final hashes verified. A fresh AOT
 preparation is required by the changed dependency lock; old receipts are preserved.
 
+The fourteenth patch checks a cached CPU access's range only when its line misses: a
+resident line already passed that check when it was filled. Unwatched cached stores
+that fit one line update it in place, leaving the line state and hit/miss statistics
+the generic writer produced. Write watches, line crossings and executable guards keep
+the earlier order. All fourteen patches replay from the pinned source with
+intermediate/final hashes verified, and the changed lock again requires a fresh AOT
+preparation.
+
 The independently written software GE uses hardware observations documented in the
 [vertex pipeline](https://www.ppsspp.org/docs/psp-hardware/gpu/ge-vertex-pipeline/),
 [lighting](https://www.ppsspp.org/docs/psp-hardware/gpu/lighting/) and

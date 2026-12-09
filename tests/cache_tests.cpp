@@ -56,6 +56,16 @@ int main() {
         for(unsigned at:{0x09fffffeu,0x00013ffeu,0x04fffffeu}){
             rejected=false;try{(void)memory.load32(at);}catch(const std::exception&){rejected=true;}require(rejected);
         }
+        // In-place cached stores keep cache_write's line state and statistics; misses still range-check.
+        memory.dcache_all(true,true);const auto before=memory.cache_statistics();
+        memory.store32(address+2048,0xa1b2c3d4);memory.store16(address+2052,0x5566);memory.store8(address+2054,0x77);
+        const auto after=memory.cache_statistics();require(after.misses==before.misses+1&&after.hits==before.hits+2);
+        require(memory.load32(address+2048)==0xa1b2c3d4&&memory.load32(address+2052)==0x00775566&&memory.device_load32(address+2048)==0);
+        memory.dcache_all(true,false);require(memory.device_load32(address+2048)==0xa1b2c3d4&&memory.device_load32(address+2052)==0x00775566);
+        for(unsigned at:{0x0a000000u,0x8a000040u}){
+            rejected=false;try{memory.store32(at,1);}catch(const std::exception&){rejected=true;}require(rejected);
+            rejected=false;try{(void)memory.load8(at);}catch(const std::exception&){rejected=true;}require(rejected);
+        }
         memory.store32(address+1024,0x12345678);const auto begin=std::chrono::steady_clock::now();std::uint64_t sum=0;
         for(unsigned i=0;i<1'000'000;++i)sum+=memory.load32(address+1024);
         require(sum==std::uint64_t{0x12345678}*1'000'000);

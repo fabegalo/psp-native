@@ -1,0 +1,82 @@
+diff --git a/include/psprecomp/guest_memory.hpp b/include/psprecomp/guest_memory.hpp
+index 55a68f7..6d0707c 100644
+--- a/include/psprecomp/guest_memory.hpp
++++ b/include/psprecomp/guest_memory.hpp
+@@ -288,7 +288,8 @@ private:
+     mutable CacheStatistics cache_statistics_{};
+     mutable std::uint64_t cache_age_{};
+     [[nodiscard]] bool cached(std::uint32_t address) const noexcept;
+-    CacheLine& cache_line(std::uint32_t address) const;
++    // Checks the access range only on a miss: resident lines were range-checked when filled.
++    CacheLine& cache_line(std::uint32_t address,std::size_t length=1u) const;
+     void writeback_line(CacheLine& line) const;
+     void cache_write(std::uint32_t address,std::span<const std::uint8_t> bytes);
+     struct ProtectedCode { std::uint32_t first; std::uint64_t end; };
+diff --git a/src/guest_memory.cpp b/src/guest_memory.cpp
+index f7073bd..67b73d3 100644
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -317,14 +317,14 @@ const std::uint8_t *GuestMemory::raw_pointer(std::uint32_t address, std::size_t
+ }
+ 
+ std::uint8_t GuestMemory::load8(std::uint32_t address) const {
++    if(cached(address))return cache_line(address,1u).bytes[canonical(address)&63u];
+     const auto r = resolve(address, 1u);
+-    if(cached(address))return cache_line(address).bytes[canonical(address)&63u];
+     return region_bytes(r.region)[r.offset];
+ }
+ std::uint16_t GuestMemory::load16(std::uint32_t address) const {
+     const bool use_cache=cached(address);const std::uint8_t* bytes=nullptr;
+     if(use_cache&&(address&63u)<=62u){
+-        (void)resolve(address,2);bytes=cache_line(address).bytes.data()+(address&63u);
++        bytes=cache_line(address,2u).bytes.data()+(address&63u);
+     }else if(!use_cache)bytes=raw_pointer(address,2);
+     if(bytes)return std::uint16_t(unsigned(bytes[0])|(unsigned(bytes[1])<<8));
+     return static_cast<std::uint16_t>(load8(address)) |
+@@ -333,7 +333,7 @@ std::uint16_t GuestMemory::load16(std::uint32_t address) const {
+ std::uint32_t GuestMemory::load32(std::uint32_t address) const {
+     const bool use_cache=cached(address);const std::uint8_t* bytes=nullptr;
+     if(use_cache&&(address&63u)<=60u){
+-        (void)resolve(address,4);bytes=cache_line(address).bytes.data()+(address&63u);
++        bytes=cache_line(address,4u).bytes.data()+(address&63u);
+     }else if(!use_cache)bytes=raw_pointer(address,4);
+     if(bytes)return unsigned(bytes[0])|(unsigned(bytes[1])<<8)|(unsigned(bytes[2])<<16)|(unsigned(bytes[3])<<24);
+     return static_cast<std::uint32_t>(load8(address)) |
+@@ -353,6 +353,8 @@ std::uint32_t GuestMemory::load_word_right(std::uint32_t address, std::uint32_t
+ }
+ void GuestMemory::store8(std::uint32_t address, std::uint8_t value) {
+     check_write(address, 1u);
++    // Unwatched cached stores within one line update it in place, leaving the state cache_write would.
++    if(cached(address)&&!write_watch_enabled_){auto& line=cache_line(address,1u);line.bytes[address&63u]=value;line.dirty=true;return;}
+     const auto r = resolve(address, 1u);
+     if(cached(address)){if(write_watch_enabled_)log_write_watch(address,1,"store8",load8(address),value);const std::array<std::uint8_t,1> bytes{value};cache_write(address,bytes);return;}
+     auto &data = region_bytes(r.region);
+@@ -362,6 +364,7 @@ void GuestMemory::store8(std::uint32_t address, std::uint8_t value) {
+ }
+ void GuestMemory::store16(std::uint32_t address, std::uint16_t value) {
+     check_write(address, 2u);
++    if(cached(address)&&!write_watch_enabled_&&(address&63u)<=62u){auto& line=cache_line(address,2u);const auto offset=address&63u;line.bytes[offset]=static_cast<std::uint8_t>(value);line.bytes[offset+1]=static_cast<std::uint8_t>(value>>8);line.dirty=true;return;}
+     if(cached(address)){(void)resolve(address,2);if(write_watch_enabled_)log_write_watch(address,2,"store16",load16(address),value);const std::array<std::uint8_t,2> bytes{static_cast<std::uint8_t>(value),static_cast<std::uint8_t>(value>>8)};cache_write(address,bytes);return;}
+     const std::uint16_t old = load16(address);
+     log_write_watch(address, 2u, "store16", old, value);
+@@ -374,6 +377,7 @@ void GuestMemory::store16(std::uint32_t address, std::uint16_t value) {
+ }
+ void GuestMemory::store32(std::uint32_t address, std::uint32_t value) {
+     check_write(address, 4u);
++    if(cached(address)&&!write_watch_enabled_&&(address&63u)<=60u){auto& line=cache_line(address,4u);const auto offset=address&63u;for(unsigned i=0;i<4u;++i)line.bytes[offset+i]=static_cast<std::uint8_t>(value>>(8u*i));line.dirty=true;return;}
+     if(cached(address)){(void)resolve(address,4);if(write_watch_enabled_)log_write_watch(address,4,"store32",load32(address),value);const std::array<std::uint8_t,4> bytes{static_cast<std::uint8_t>(value),static_cast<std::uint8_t>(value>>8),static_cast<std::uint8_t>(value>>16),static_cast<std::uint8_t>(value>>24)};cache_write(address,bytes);return;}
+     const std::uint32_t old = load32(address);
+     log_write_watch(address, 4u, "store32", old, value);
+@@ -495,9 +499,11 @@ void GuestMemory::writeback_line(CacheLine& line) const {
+     std::copy(line.bytes.begin(),line.bytes.end(),physical.begin()+region.offset);
+     line.dirty=false;++cache_statistics_.writebacks;
+ }
+-GuestMemory::CacheLine& GuestMemory::cache_line(std::uint32_t address) const {
++GuestMemory::CacheLine& GuestMemory::cache_line(std::uint32_t address,std::size_t length) const {
+     const auto tag=canonical(address)&~63u;auto& set=data_cache_[(tag>>6)&127u];
+     for(auto& line:set)if(line.valid&&line.address==tag){line.age=++cache_age_;++cache_statistics_.hits;return line;}
++    // A resident line passed resolve() when filled, so only a miss can expose an out-of-range access.
++    (void)resolve(address,length);
+     auto* selected=&set[0];
+     for(auto& line:set){if(!line.valid){selected=&line;break;}if(line.age<selected->age)selected=&line;}
+     writeback_line(*selected);const auto region=resolve(tag,64);const auto& physical=region_bytes(region.region);

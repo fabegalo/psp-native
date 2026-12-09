@@ -284,6 +284,10 @@ Each GE primitive snapshots its fragment and texture registers once; per-pixel t
 blending, sampling and writes keep the same arithmetic and order. In direct mode,
 vertex decoding and clears use live ranges validated for that draw, and a CLUT load
 re-decodes only its reloaded prefix unless the palette format changes.
+Cached CPU accesses check their address range only on a line miss, because a resident
+line was range-checked when filled; unwatched stores within one line update it in place
+with the same line state and statistics. Write-watch diagnostics, line crossings and
+executable guards keep the previous paths.
 
 The host window checks its Windows message queue at most once per millisecond;
 kernel observations can occur much more often. Rendering/presentation, PSP clocks
