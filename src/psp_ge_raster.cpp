@@ -3,6 +3,7 @@
 #include "psprecomp/common.hpp"
 #include <algorithm>
 #include <bit>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -61,7 +62,7 @@ bool GeServices::independent_rows(int first,int last,int left,int right)const{
     if(registers_[0x1e]&1){const auto base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);const Range texture{base,base+texture_memory_.size};if(overlaps(texture,color)||((registers_[0x23]&1)&&overlaps(texture,depth)))return false;}
     return true;
 }
-void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,std::function<void(int,int,RasterCounters&)> body){
+void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,RasterJob job,bool deferred){
     const unsigned width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff,bytes=(registers_[0xd2]&3)==3?4:2;
     const bool depth=registers_[0x23]&1;
     auto rows=[&](const WriteView& view,unsigned stride,unsigned size){const auto base=reinterpret_cast<std::uintptr_t>(view.bytes);return Span{base+(std::size_t(first)*stride+left)*size,base+(std::size_t(last-1)*stride+right)*size};};
@@ -75,29 +76,37 @@ void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,
         ||overlaps(texture,batch_color_)||overlaps(texture,batch_depth_)||overlaps(color,batch_textures_)||overlaps(depth_rows,batch_textures_)
         ||overlaps(color,batch_depth_)||overlaps(depth_rows,batch_color_)))flush_raster();
     auto hull=[](Span a,Span b){return a.first==a.last?b:b.first==b.last?a:Span{std::min(a.first,b.first),std::max(a.last,b.last)};};
-    if(batch_.empty()){batch_layout_=layout;batch_color_=batch_depth_=batch_textures_={};batch_first_=first;batch_last_=last;batch_work_=0;}
+    if(batch_.empty()){batch_layout_=layout;batch_color_=batch_depth_=batch_textures_={};batch_first_=INT_MAX;batch_last_=INT_MIN;batch_work_=0;}
     else if(depth&&!batch_layout_[3]){batch_layout_[3]=layout[3];batch_layout_[4]=layout[4];}
     batch_color_=hull(batch_color_,color);batch_depth_=hull(batch_depth_,depth_rows);batch_textures_=hull(batch_textures_,texture);
-    batch_first_=std::min(batch_first_,first);batch_last_=std::max(batch_last_,last);batch_work_+=work;
-    batch_.push_back({first,last,std::move(body)});
+    if(deferred)++deferred_used_[arena_];
+    else {batch_first_=std::min(batch_first_,first);batch_last_=std::max(batch_last_,last);batch_work_+=work;}
+    batch_.push_back(job);
     // Free lanes take the batch while this thread decodes the next draws.
     if(!running_.empty()&&workers_->idle())land_running();
-    if(running_.empty()&&batch_last_-batch_first_>=8&&batch_work_>=4096)start_raster();
+    // shortcut: a fixed count of deferred draws starts a batch; tune it against lane wake-up cost per machine.
+    if(running_.empty()&&((std::int64_t(batch_last_)-batch_first_>=8&&batch_work_>=4096)||deferred_used_[arena_]-deferred_pending_[arena_]>=32))start_raster();
 }
 void GeServices::run_jobs(void* jobs,int begin,int end,RasterCounters& counts){
     // Lanes claim row chunks of a whole batch; within each row, jobs keep primitive order.
-    for(auto& job:*static_cast<std::vector<RasterJob>*>(jobs)){const int first=std::max(begin,job.first),last=std::min(end,job.last);if(first<last)job.body(first,last,counts);}
+    for(auto& job:*static_cast<std::vector<RasterJob>*>(jobs)){const int first=std::max(begin,job.first),last=std::min(end,job.last);if(first<last)job.call(job.body,first,last,counts);}
+}
+RasterWorkers::Prelude GeServices::geometry_prelude(unsigned arena){
+    geometry_arena_=arena;geometry_first_=deferred_pending_[arena];geometry_count_=deferred_used_[arena]-geometry_first_;
+    return {int(geometry_count_),this,geometry_jobs,geometry_rows};
 }
 void GeServices::start_raster(){
     if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
     running_.swap(batch_);running_color_=batch_color_;running_depth_=batch_depth_;batch_color_=batch_depth_=batch_textures_={};
-    ++parallel_jobs;arena_^=1;
-    workers_->start(batch_first_,batch_last_,&running_,run_jobs);
+    running_arena_=arena_;++parallel_jobs;arena_^=1;
+    // The lanes transform the batch's deferred draws, then rasterize its rows, while this thread decodes on.
+    workers_->start(batch_first_,batch_last_,&running_,run_jobs,geometry_prelude(running_arena_));
 }
 void GeServices::land_running(){
     if(running_.empty())return;
     RasterCounters counts;
-    try{counts=workers_->finish();}catch(...){running_.clear();batch_.clear();throw;}  // a throwing job leaves no stale batch
+    try{counts=workers_->finish();}catch(...){running_.clear();batch_.clear();deferred_pending_=deferred_used_;throw;}  // a throwing job leaves no stale batch
+    finish_geometry(running_arena_);
     running_.clear();running_color_=running_depth_={};
     fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;parallel_pixels+=counts.pixels;
 }
@@ -106,12 +115,21 @@ void GeServices::flush_raster(){
     if(!batch_.empty()){
         auto jobs=std::move(batch_);batch_.clear();  // a throwing job leaves no stale batch
         RasterCounters counts{};
-        if(batch_last_-batch_first_>=8&&batch_work_>=4096){
-            if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
-            ++parallel_jobs;
-            counts=workers_->run(batch_first_,batch_last_,&jobs,run_jobs);
-            parallel_pixels+=counts.pixels;
-        }else run_jobs(&jobs,batch_first_,batch_last_,counts);
+        try{
+            const auto pending=deferred_used_[arena_]-deferred_pending_[arena_];
+            if(pending>=4){
+                if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
+                ++parallel_jobs;counts=workers_->run(batch_first_,batch_last_,&jobs,run_jobs,geometry_prelude(arena_));parallel_pixels+=counts.pixels;
+                finish_geometry(arena_);
+            }else{
+                if(pending){RasterCounters unused;geometry_prelude(arena_);geometry_jobs(this,0,int(pending),unused);const auto rows=finish_geometry(arena_);
+                    batch_first_=std::min(batch_first_,rows.y0);batch_last_=std::max(batch_last_,rows.y1);batch_work_+=rows.work;}
+                if(std::int64_t(batch_last_)-batch_first_>=8&&batch_work_>=4096){
+                    if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
+                    ++parallel_jobs;counts=workers_->run(batch_first_,batch_last_,&jobs,run_jobs);parallel_pixels+=counts.pixels;
+                }else if(batch_first_<batch_last_)run_jobs(&jobs,batch_first_,batch_last_,counts);
+            }
+        }catch(...){deferred_pending_=deferred_used_;throw;}
         fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;
         jobs.clear();batch_=std::move(jobs);  // keeps capacity for the next batch
     }
@@ -200,7 +218,7 @@ void GeServices::rectangles(unsigned count) {
     const auto base=framebuffer(registers_[0x9c],registers_[0x9d]);
     const auto fragments=fragment_state();const auto textures=texture_state();
     for(unsigned i=0;i<count;i+=2) {
-        unsigned stride{};const auto a=vertex(vertex_address_,stride),b=vertex(vertex_address_+stride,stride);vertex_address_+=2*stride;
+        unsigned stride{};const auto context=live_context();const auto a=vertex(context,carry_,vertex_address_,stride),b=vertex(context,carry_,vertex_address_+stride,stride);vertex_address_+=2*stride;
         if(!pixels)flush_raster();
         if(!pixels)std::cout<<"GE first rectangle: color="<<psprecomp::hex32(b.color)<<" uv="<<a.u<<','<<a.v<<" -> "<<b.u<<','<<b.v<<" xy="<<a.x<<','<<a.y<<" -> "<<b.x<<','<<b.y<<'\n';
         if(a.x==b.x||a.y==b.y)continue;

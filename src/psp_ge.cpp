@@ -103,13 +103,21 @@ void GeServices::pump() {
     const auto started=std::chrono::steady_clock::now();const auto before=commands;
     // lists_ never erases entries, so the front list's node stays valid until the queue advances.
     List* front=nullptr;unsigned front_id=0;
+    const std::uint8_t* fetch_bytes=nullptr;unsigned fetch_first=0,fetch_size=0;  // live command bytes of this pump
     for(unsigned budget=0;budget<4096&&!queue_.empty()&&!kernel_.machine.stopped();++budget) {
         if(!front||queue_.front()!=front_id){front_id=queue_.front();front=&lists_.at(front_id);}
         auto& list=*front;if(list.paused)break;
         if(!list.started){offset_=0;list.started=true;}
         if(list.stall&&list.pc==list.stall){list.status=3;++stall_breaks;break;}
         list.status=2;const auto address=list.pc;unsigned word{};
-        try{hazard(address,4);word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(list.stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
+        if(address-fetch_first>=fetch_size||fetch_size-(address-fetch_first)<4){
+            // Direct reads resolve the commands up to the stall (at most 64 KiB, 4 KiB without one) once; checked mode and
+            // unresolvable runs keep per-word fetches.
+            const auto span=!list.stall?0x1000u:list.stall>address?std::min(list.stall-address,0x10000u):4u;
+            fetch_first=address;fetch_size=0;fetch_bytes=(address&3)?nullptr:reads_.pointer(address,span);if(fetch_bytes)fetch_size=span;
+        }
+        if(fetch_size){const auto* p=fetch_bytes+(address-fetch_first);hazard_bytes(p,4);std::memcpy(&word,p,4);}
+        else try{hazard(address,4);word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(list.stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
         recent_commands_[recent_count_++%16]={address,word};const auto op=word>>24,value=word&0x00ffffff;list.pc+=4;++commands;
         registers_[op]=value;
         try{switch(op) {
@@ -155,8 +163,14 @@ const GeServices::VertexLayout& GeServices::vertex_layout() {
     if(!((type>>7)&3))throw psprecomp::Error("GE vertex has no position");
     return vertex_layout_=layout;
 }
-GeServices::Vertex GeServices::vertex(unsigned address,unsigned& stride,unsigned index,const std::uint8_t* raw) {
-    const auto& layout=vertex_layout();const auto type=layout.type;stride=layout.stride;
+void GeServices::fail(const DrawContext& c,const std::string& message) const {
+    if(c.live)unsupported(message);
+    std::ostringstream reason;reason<<message<<" (deferred draw)";
+    for(unsigned op:{0x12,0x17,0x1c,0x1d,0x1e,0x1f,0xb8,0xc0,0xc6})reason<<" r"<<std::hex<<op<<'='<<psprecomp::hex32(c.r[op]);
+    throw psprecomp::Error(reason.str());
+}
+GeServices::Vertex GeServices::vertex(const DrawContext& c,Carry& carry,unsigned address,unsigned& stride,unsigned index,const std::uint8_t* raw,bool carry_only) {
+    const auto& layout=c.layout;const auto type=layout.type;stride=layout.stride;
     const auto weight_kind=(type>>9)&3,weight_count=((type>>14)&7)+1,weight_offset=layout.weight;
     const auto uv_kind=type&3,uv_offset=layout.uv;const unsigned color_kind=(type>>2)&7,color_offset=layout.color;
     const auto normal_kind=(type>>5)&3,normal_offset=layout.normal;const auto position_kind=(type>>7)&3,position=layout.position;
@@ -170,19 +184,20 @@ GeServices::Vertex GeServices::vertex(unsigned address,unsigned& stride,unsigned
     auto read_u8=[&](unsigned p)->std::uint8_t{return raw?raw[p-address]:kernel_.memory.device_load8(p);};
     auto read_u16=[&](unsigned p)->std::uint16_t{return raw?std::uint16_t(raw[p-address]|(raw[p-address+1]<<8)):read16(p);};
     auto read_u32=[&](unsigned p)->unsigned{return raw?unsigned(raw[p-address])|(unsigned(raw[p-address+1])<<8)|(unsigned(raw[p-address+2])<<16)|(unsigned(raw[p-address+3])<<24):read32(p);};
-    Vertex v;v.u=carried_u_;v.v=carried_v_;v.color=registers_[0x55]|((registers_[0x58]&255)<<24);
+    Vertex v;v.u=carry.u;v.v=carry.v;v.color=c.r[0x55]|((c.r[0x58]&255)<<24);
     if(uv_kind) {
         auto read=[&](unsigned i){const auto p=address+uv_offset+i*(uv_kind==3?4:uv_kind);return uv_kind==3?std::bit_cast<float>(read_u32(p)):uv_kind==2?float(read_u16(p)):float(read_u8(p));};
         v.u=read(0);v.v=read(1);if(!finite(v.u)||!finite(v.v))throw psprecomp::Error("Nonfinite GE texture coordinate");
         if(!(type&(1u<<23))&&uv_kind!=3){const auto scale=uv_kind==1?128.0f:32768.0f;v.u/=scale;v.v/=scale;}
-        carried_u_=v.u;carried_v_=v.v;
+        carry.u=v.u;carry.v=v.v;
     }
     if(normal_kind)for(unsigned i=0;i<3;++i) {
         const auto p=address+normal_offset+i*(normal_kind==3?4:normal_kind);
         const auto value=normal_kind==3?std::bit_cast<float>(read_u32(p)):normal_kind==2?float(static_cast<std::int16_t>(read_u16(p)))/32768.0f:float(static_cast<std::int8_t>(read_u8(p)))/128.0f;
-        if(!finite(value))throw psprecomp::Error("Nonfinite GE vertex normal");carried_normal_[i]=value;
+        if(!finite(value))throw psprecomp::Error("Nonfinite GE vertex normal");carry.normal[i]=value;
     }
-    v.nx=carried_normal_[0];v.ny=carried_normal_[1];v.nz=carried_normal_[2];
+    v.nx=carry.normal[0];v.ny=carry.normal[1];v.nz=carry.normal[2];
+    if(carry_only)return v;
     if(color_kind==7)v.color=read_u32(address+color_offset);
     else if(color_kind){if(color_kind<4||color_kind>6)throw psprecomp::Error("Invalid GE vertex color format");v.color=rgba_from_pixel(read_u16(address+color_offset),color_kind-4);}
     float values[3]{};for(unsigned i=0;i<3;++i){const auto p=address+position+i*(position_kind==3?4:position_kind);if(position_kind==3)values[i]=std::bit_cast<float>(read_u32(p));else if(position_kind==2)values[i]=(i==2&&(type&(1u<<23)))?read_u16(p):static_cast<std::int16_t>(read_u16(p));else values[i]=(i==2&&(type&(1u<<23)))?read_u8(p):static_cast<std::int8_t>(read_u8(p));if(!finite(values[i]))throw psprecomp::Error("Nonfinite GE vertex position");}
@@ -193,10 +208,10 @@ GeServices::Vertex GeServices::vertex(unsigned address,unsigned& stride,unsigned
         for(unsigned bone=0;bone<weight_count;++bone) {
             const auto p=address+weight_offset+bone*(weight_kind==3?4:weight_kind);
             weights[bone]=weight_kind==3?std::bit_cast<float>(read_u32(p)):weight_kind==2?float(read_u16(p))/32768.0f:float(read_u8(p))/128.0f;
-            if(!finite(weights[bone]))unsupported("Nonfinite GE skinning weight");
+            if(!finite(weights[bone]))fail(c,"Nonfinite GE skinning weight");
         }
-        std::array<float,3> position,normal;skin(matrices_.data(),weights.data(),weight_count,{values[0],values[1],values[2]},{v.nx,v.ny,v.nz},position,normal);
-        for(unsigned c=0;c<3;++c)if(!finite(position[c])||!finite(normal[c]))unsupported("Nonfinite GE skinned vertex");
+        std::array<float,3> position,normal;skin(c.m,weights.data(),weight_count,{values[0],values[1],values[2]},{v.nx,v.ny,v.nz},position,normal);
+        for(unsigned axis=0;axis<3;++axis)if(!finite(position[axis])||!finite(normal[axis]))fail(c,"Nonfinite GE skinned vertex");
         v.x=position[0];v.y=position[1];v.z=position[2];v.nx=normal[0];v.ny=normal[1];v.nz=normal[2];
     }
     return v;
@@ -216,7 +231,7 @@ void GeServices::primitive(unsigned value) {
     const auto color_base=framebuffer(registers_[0x9c],registers_[0x9d]),depth_base=framebuffer(registers_[0x9e],registers_[0x9f]);
     flush_raster();
     for(unsigned i=0;i<count;i+=2) {
-        unsigned stride{};const auto first=vertex(vertex_address_,stride),second=vertex(vertex_address_+stride,stride);vertex_address_+=2*stride;
+        unsigned stride{};const auto context=live_context();const auto first=vertex(context,carry_,vertex_address_,stride),second=vertex(context,carry_,vertex_address_+stride,stride);vertex_address_+=2*stride;
         const auto clip1=registers_[0xd4],clip2=registers_[0xd5],region1=registers_[0x15],region2=registers_[0x16];
         const int x0=std::max({0,int(std::floor(std::min(first.x,second.x))),int(clip1&1023),int(region1&1023)}),y0=std::max({0,int(std::floor(std::min(first.y,second.y))),int((clip1>>10)&1023),int((region1>>10)&1023)});
         const int x1=std::min({int(width),int(std::ceil(std::max(first.x,second.x))),int((clip2&1023)+1),int((region2&1023)+1)}),y1=std::min({1024,int(std::ceil(std::max(first.y,second.y))),int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1)});

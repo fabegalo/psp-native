@@ -2,51 +2,46 @@
 #include "psprecomp/common.hpp"
 #include <algorithm>
 #include <bit>
+#include <climits>
 #include <cmath>
 #include <iostream>
 #include <span>
 
 namespace pspnative {
 namespace {
-struct Transformed {
-    std::array<float,4> position{},color{};
-    std::array<float,3> secondary{};
-    float u{},v{},q{1},fog{255};
-    unsigned outside{};  // bits for x, y and z beyond +w or below -w
-};
-struct Screen {
-    std::int64_t x{},y{};
-    float z{},invw{},u{},v{},q{},fog{255};
-    std::array<float,4> color{};
-    std::array<float,3> secondary{};
-};
-struct RasterTriangle {Screen a,b,c;std::int64_t area;std::array<int,4> bounds;std::array<float,4> flat_color;std::array<float,3> flat_secondary;};
-std::int64_t edge(const Screen& a,const Screen& b,std::int64_t x,std::int64_t y){return (b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x);}
-bool inclusive(const Screen& a,const Screen& b){return b.y<a.y||(b.y==a.y&&b.x>a.x);}
+template<class Screen>std::int64_t edge(const Screen& a,const Screen& b,std::int64_t x,std::int64_t y){return (b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x);}
+template<class Screen>bool inclusive(const Screen& a,const Screen& b){return b.y<a.y||(b.y==a.y&&b.x>a.x);}
+// Pixel rectangle the scissor and drawing region leave writable: min x, min y, max x, max y (exclusive).
+std::array<int,4> scissor(const unsigned* r){
+    const auto clip1=r[0xd4],clip2=r[0xd5],region1=r[0x15],region2=r[0x16];
+    return {std::max(int(clip1&1023),int(region1&1023)),std::max(int((clip1>>10)&1023),int((region1>>10)&1023)),
+        std::min({int(r[0x9d]&0x7ff),int((clip2&1023)+1),int((region2&1023)+1)}),std::min(int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1))};
 }
-void GeServices::geometry(unsigned type,unsigned count) {
-    const bool through=registers_[0x12]&(1u<<23),textured=registers_[0x1e]&1;
-    const auto index_kind=(registers_[0x12]>>11)&3;
-    if(index_kind==3)unsupported("Reserved GE index format");
-    if(registers_[0x25]&1)unsupported("GE antialiased geometry requires implementation");
-    const bool fogged=!through&&(registers_[0x1f]&1);
-    const auto mapping=registers_[0xc0]&3,source=(registers_[0xc0]>>8)&3;
-    if(!through&&textured&&mapping>1)unsupported("GE shade-mapped texture coordinates require implementation");
-    const bool lighting=!through&&(registers_[0x17]&1);
-    auto value=[&](unsigned reg){return std::bit_cast<float>(registers_[reg]<<8);};
-    auto affine=[&](unsigned start,const std::array<float,4>& input){std::array<float,4> result{0,0,0,1};for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col)result[row]+=matrices_[start+col*3+row]*input[col];return result;};
-    // Scratch storage reused across draws; raster workers reach it through these local references.
-    static thread_local std::vector<Transformed> vertex_scratch;auto& vertices=vertex_scratch;vertices.clear();vertices.reserve(count);
+}
+GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned type,unsigned count,const std::uint16_t* indices,const std::uint8_t* run,unsigned run_stride,
+    unsigned lowest,unsigned vertex_address,Scratch& s,std::vector<RasterTriangle>& out,std::uint64_t& triangle_count,std::uint64_t& culled) {
+    const unsigned* r=c.r;
+    const bool through=r[0x12]&(1u<<23),textured=r[0x1e]&1;
+    const bool fogged=!through&&(r[0x1f]&1);
+    const auto mapping=r[0xc0]&3,source=(r[0xc0]>>8)&3;
+    const bool lighting=!through&&(r[0x17]&1);
+    auto value=[&](unsigned reg){return std::bit_cast<float>(r[reg]<<8);};
+    auto affine=[&](unsigned start,const std::array<float,4>& input){std::array<float,4> result{0,0,0,1};for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col)result[row]+=c.m[start+col*3+row]*input[col];return result;};
+    auto& vertices=s.vertices;vertices.clear();vertices.reserve(count);
     LightCache light_cache;
-    // Direct mode checks a non-indexed draw's vertices as one run and decodes them from one live pointer.
-    const std::uint8_t* run=nullptr;unsigned run_stride=0;
-    if(!index_kind&&count){
-        run_stride=vertex_layout().stride;const auto bytes=std::uint64_t(count)*run_stride;
-        if(vertex_address_+bytes-1<=UINT32_MAX&&kernel_.memory.contains(vertex_address_,bytes)&&(run=reads_.pointer(vertex_address_,unsigned(bytes))))hazard(vertex_address_,unsigned(bytes));
-    }
+    // Indexed draws transform each distinct vertex once: the result depends only on its bytes and this draw's
+    // registers, and first occurrences keep draw order, so values and errors match decoding every index.
+    auto& order=s.order;order.clear();
+    if(indices&&!++s.generation){std::fill(s.stamps.begin(),s.stamps.end(),0u);s.generation=1;}
+    unsigned decoded_last=UINT32_MAX;  // index whose decoding last set the carried uv/normal state
     for(unsigned i=0;i<count;++i) {
-        unsigned index=0;if(index_kind){hazard(index_address_,index_kind);index=index_kind==1?kernel_.memory.device_load8(index_address_):read16(index_address_);if(index_address_>UINT32_MAX-index_kind)unsupported("GE index address overflow");index_address_+=index_kind;}
-        unsigned stride{};const auto input=vertex(vertex_address_,stride,index,run?run+std::size_t(i)*run_stride:nullptr);if(!index_kind)vertex_address_+=stride;
+        unsigned index=0;
+        if(indices){
+            index=indices[i];
+            if(s.stamps[index]==s.generation){order.push_back(s.slots[index]);continue;}
+            s.stamps[index]=s.generation;s.slots[index]=unsigned(vertices.size());order.push_back(s.slots[index]);decoded_last=index;
+        }
+        unsigned stride{};const auto input=vertex(c,carry,vertex_address,stride,index,run?run+std::size_t(indices?index-lowest:i)*run_stride:nullptr);if(!indices)vertex_address+=stride;
         Transformed v;v.position={input.x,input.y,input.z,1};v.u=input.u;v.v=input.v;
         for(unsigned channel=0;channel<4;++channel)v.color[channel]=float((input.color>>(8*channel))&255);
         if(!through) {
@@ -56,43 +51,41 @@ void GeServices::geometry(unsigned type,unsigned count) {
                 v.fog=std::signbit(factor)?0:(!finite(factor)||factor>=1)?255:std::floor(factor*256);
             }
             const auto view=v.position;v.position={};
-            for(unsigned row=0;row<4;++row)for(unsigned col=0;col<4;++col)v.position[row]+=matrices_[120+col*4+row]*view[col];
+            for(unsigned row=0;row<4;++row)for(unsigned col=0;col<4;++col)v.position[row]+=c.m[120+col*4+row]*view[col];
             if(textured){
                 if(mapping==0){v.u=v.u*value(0x48)+value(0x4a);v.v=v.v*value(0x49)+value(0x4b);}
                 else {
                     std::array<float,4> coordinate{input.x,input.y,input.z,1};
                     if(source==1)coordinate={input.u,input.v,0,1};
-                    if(source>=2){coordinate={input.nx,input.ny,input.nz,1};if(source==2){const auto length=std::sqrt(coordinate[0]*coordinate[0]+coordinate[1]*coordinate[1]+coordinate[2]*coordinate[2]);if(length)for(unsigned c=0;c<3;++c)coordinate[c]/=length;}}
+                    if(source>=2){coordinate={input.nx,input.ny,input.nz,1};if(source==2){const auto length=std::sqrt(coordinate[0]*coordinate[0]+coordinate[1]*coordinate[1]+coordinate[2]*coordinate[2]);if(length)for(unsigned k=0;k<3;++k)coordinate[k]/=length;}}
                     const auto projected=affine(136,coordinate);v.u=projected[0];v.v=projected[1];v.q=projected[2];
                 }
-                if(!finite(v.u)||!finite(v.v)||!finite(v.q))unsupported("Nonfinite GE generated texture coordinates");
-                v.u*=float(1u<<(registers_[0xb8]&15));v.v*=float(1u<<((registers_[0xb8]>>8)&15));
+                if(!finite(v.u)||!finite(v.v)||!finite(v.q))fail(c,"Nonfinite GE generated texture coordinates");
+                v.u*=float(1u<<(r[0xb8]&15));v.v*=float(1u<<((r[0xb8]>>8)&15));
             }
             if(lighting) {
-                const auto [primary,secondary]=light(input,light_cache);
-                for(unsigned c=0;c<4;++c)v.color[c]=float((primary>>(8*c))&255);
-                for(unsigned c=0;c<3;++c)v.secondary[c]=float((secondary>>(8*c))&255);
+                const auto [primary,secondary]=light(c,input,light_cache);
+                for(unsigned k=0;k<4;++k)v.color[k]=float((primary>>(8*k))&255);
+                for(unsigned k=0;k<3;++k)v.secondary[k]=float((secondary>>(8*k))&255);
             }
         }
-        for(float component:v.position)if(!finite(component))unsupported("Nonfinite GE transformed position");
+        for(float component:v.position)if(!finite(component))fail(c,"Nonfinite GE transformed position");
         if(!through)for(unsigned axis=0;axis<3;++axis)v.outside|=unsigned(v.position[axis]>v.position[3])<<(2*axis)|unsigned(-v.position[axis]>v.position[3])<<(2*axis+1);
         vertices.push_back(v);
     }
-    const auto clip1=registers_[0xd4],clip2=registers_[0xd5],region1=registers_[0x15],region2=registers_[0x16];
-    const int min_x=std::max(int(clip1&1023),int(region1&1023)),min_y=std::max(int((clip1>>10)&1023),int((region1>>10)&1023));
-    const int max_x=std::min({int(registers_[0x9d]&0x7ff),int((clip2&1023)+1),int((region2&1023)+1)}),max_y=std::min(int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1));
-    // Batched draws keep their triangles here until the batch rasterizes; jobs index it through a captured pointer.
-    static thread_local std::array<std::vector<RasterTriangle>,2> triangle_arenas;auto& triangle_arena=triangle_arenas[arena_];if(batch_.empty())triangle_arena.clear();
-    const auto first_triangle=triangle_arena.size();std::uint64_t raster_work=0;
-    triangle_arena.reserve(first_triangle+(count>=3?(type==3?count/3:count-2):0));
-    int batch_x0=max_x,batch_y0=max_y,batch_x1=min_x,batch_y1=min_y;
+    // Decoding every index would leave the last one's attributes carried into the next draw.
+    if(indices&&count&&indices[count-1]!=decoded_last){unsigned stride{};const auto index=indices[count-1];vertex(c,carry,vertex_address,stride,index,run?run+std::size_t(index-lowest)*run_stride:nullptr);}
+    auto at=[&](unsigned i)->const Transformed&{return vertices[indices?order[i]:i];};
+    const auto [min_x,min_y,max_x,max_y]=scissor(r);
+    out.reserve(out.size()+(count>=3?(type==3?count/3:count-2):0));
+    Bounds bounds{max_x,max_y,min_x,min_y,0};
     // Strip and fan triangles share vertices; unclipped triangles project each vertex once per draw.
-    static thread_local std::vector<Screen> screen_cache;static thread_local std::vector<std::uint8_t> screen_states;
+    auto& screen_cache=s.screens;auto& screen_states=s.screen_states;
     screen_cache.resize(vertices.size());screen_states.assign(vertices.size(),0);
     auto raster=[&](const Transformed& v0,const Transformed& v1,const Transformed& v2){
         // A triangle clipped against one plane has at most four vertices.
         std::array<Transformed,4> polygon{v0,v1,v2};unsigned polygon_size=3;
-        const bool clipping=registers_[0x1c]&1;
+        const bool clipping=r[0x1c]&1;
         if(!through) {
             if(v0.outside&v1.outside&v2.outside)return;  // all three lie beyond one plane
             if(!clipping&&std::any_of(polygon.begin(),polygon.begin()+polygon_size,[](const auto& v){return v.position[3]<=0;}))return;
@@ -107,8 +100,8 @@ void GeServices::geometry(unsigned type,unsigned count) {
                 const auto next_distance=distance(next);
                 if((previous_distance>=0)!=(next_distance>=0)) {
                     const auto t=previous_distance/(previous_distance-next_distance);Transformed cut;
-                    for(unsigned c=0;c<4;++c){cut.position[c]=previous.position[c]+(next.position[c]-previous.position[c])*t;cut.color[c]=previous.color[c]+(next.color[c]-previous.color[c])*t;}
-                    for(unsigned c=0;c<3;++c)cut.secondary[c]=previous.secondary[c]+(next.secondary[c]-previous.secondary[c])*t;
+                    for(unsigned k=0;k<4;++k){cut.position[k]=previous.position[k]+(next.position[k]-previous.position[k])*t;cut.color[k]=previous.color[k]+(next.color[k]-previous.color[k])*t;}
+                    for(unsigned k=0;k<3;++k)cut.secondary[k]=previous.secondary[k]+(next.secondary[k]-previous.secondary[k])*t;
                     const int fog_weight=std::clamp(int(std::round(t*256)),0,256);
                     cut.fog=float((int(previous.fog)*(256-fog_weight)+int(next.fog)*fog_weight)>>8);
                     cut.u=previous.u+(next.u-previous.u)*t;cut.v=previous.v+(next.v-previous.v)*t;cut.q=previous.q+(next.q-previous.q)*t;output.at(output_size++)=cut;
@@ -124,10 +117,10 @@ void GeServices::geometry(unsigned type,unsigned count) {
             float x=v.position[0],y=v.position[1];out.z=v.position[2];
             if(!through){x=x*out.invw*value(0x42)+value(0x45);y=y*out.invw*value(0x43)+value(0x46);out.z=out.z*out.invw*value(0x44)+value(0x47);}
             if(!finite(x)||!finite(y)||(!through&&(x<0||x>=4096||y<0||y>=4096||(!clipping&&(out.z<0||out.z>=65536))))){invalid_screen=true;return out;}
-            if(through&&(std::abs(x)>65536||std::abs(y)>65536))unsupported("GE projected vertex exceeds supported fixed-point range");
+            if(through&&(std::abs(x)>65536||std::abs(y)>65536))fail(c,"GE projected vertex exceeds supported fixed-point range");
             if(!through&&clipping)out.z=std::clamp(out.z,0.0f,65535.0f);
             out.x=static_cast<std::int64_t>(x*16);out.y=static_cast<std::int64_t>(y*16);
-            if(!through){out.x-=registers_[0x4c]&0xffff;out.y-=registers_[0x4d]&0xffff;}return out;
+            if(!through){out.x-=r[0x4c]&0xffff;out.y-=r[0x4d]&0xffff;}return out;
         };
         std::array<Screen,4> projected;
         if(clipped)for(unsigned i=0;i<polygon_size;++i)projected[i]=screen(polygon[i]);
@@ -142,33 +135,96 @@ void GeServices::geometry(unsigned type,unsigned count) {
         if(invalid_screen)return;
         const auto& root=projected[0];
         for(std::size_t i=1;i+1<polygon_size;++i) {
-            Screen a=root,b=projected[i],c=projected[i+1];auto area=edge(a,b,c.x,c.y);if(!area)continue;
-            if(!triangles)std::cout<<"GE first triangle: xy16="<<a.x<<','<<a.y<<' '<<b.x<<','<<b.y<<' '<<c.x<<','<<c.y<<" area="<<area<<" rgba="<<a.color[0]<<','<<a.color[1]<<','<<a.color[2]<<','<<a.color[3]<<" uv="<<a.u<<','<<a.v<<" z="<<a.z<<" near="<<registers_[0xd6]<<" far="<<registers_[0xd7]<<'\n';
-            ++triangles;
+            Screen a=root,b=projected[i],d=projected[i+1];auto area=edge(a,b,d.x,d.y);if(!area)continue;
+            if(c.live&&!triangle_count)std::cout<<"GE first triangle: xy16="<<a.x<<','<<a.y<<' '<<b.x<<','<<b.y<<' '<<d.x<<','<<d.y<<" area="<<area<<" rgba="<<a.color[0]<<','<<a.color[1]<<','<<a.color[2]<<','<<a.color[3]<<" uv="<<a.u<<','<<a.v<<" z="<<a.z<<" near="<<r[0xd6]<<" far="<<r[0xd7]<<'\n';
+            ++triangle_count;
             // sceGuFrontFace inverts the public order; screen Y also increases downward.
-            if((registers_[0x1d]&1)&&((area>0)!=(bool(registers_[0x9b]&1)))){++culled_triangles;continue;}
-            if(area<0){std::swap(b,c);area=-area;}
+            if((r[0x1d]&1)&&((area>0)!=(bool(r[0x9b]&1)))){++culled;continue;}
+            if(area<0){std::swap(b,d);area=-area;}
             // Pairwise min/max: MSVC sends initializer lists through its vectorized dispatcher, per triangle.
-            const int x0=std::max(min_x,int(std::ceil((std::min(a.x,std::min(b.x,c.x))-8)/16.0))),y0=std::max(min_y,int(std::ceil((std::min(a.y,std::min(b.y,c.y))-8)/16.0)));
-            const int x1=std::min(max_x,int(std::ceil((std::max(a.x,std::max(b.x,c.x))-8)/16.0))),y1=std::min(max_y,int(std::ceil((std::max(a.y,std::max(b.y,c.y))-8)/16.0)));
-            const auto filter=registers_[0xc6];if(textured&&((filter&7)>1||((filter>>8)&7)>1))unsupported("GE mipmapped triangle filtering requires implementation");
+            const int x0=std::max(min_x,int(std::ceil((std::min(a.x,std::min(b.x,d.x))-8)/16.0))),y0=std::max(min_y,int(std::ceil((std::min(a.y,std::min(b.y,d.y))-8)/16.0)));
+            const int x1=std::min(max_x,int(std::ceil((std::max(a.x,std::max(b.x,d.x))-8)/16.0))),y1=std::min(max_y,int(std::ceil((std::max(a.y,std::max(b.y,d.y))-8)/16.0)));
+            const auto filter=r[0xc6];if(textured&&((filter&7)>1||((filter>>8)&7)>1))fail(c,"GE mipmapped triangle filtering requires implementation");
             if(x0>=x1||y0>=y1)continue;
-            triangle_arena.push_back({a,b,c,area,{x0,y0,x1,y1},v2.color,v2.secondary});raster_work+=std::uint64_t(x1-x0)*(y1-y0);
-            batch_x0=std::min(batch_x0,x0);batch_y0=std::min(batch_y0,y0);batch_x1=std::max(batch_x1,x1);batch_y1=std::max(batch_y1,y1);
+            out.push_back({a,b,d,area,{x0,y0,x1,y1},v2.color,v2.secondary});bounds.work+=std::uint64_t(x1-x0)*(y1-y0);
+            bounds.x0=std::min(bounds.x0,x0);bounds.y0=std::min(bounds.y0,y0);bounds.x1=std::max(bounds.x1,x1);bounds.y1=std::max(bounds.y1,y1);
         }
     };
-    if(type==3)for(unsigned i=0;i+2<count;i+=3)raster(vertices[i],vertices[i+1],vertices[i+2]);
-    else if(type==4)for(unsigned i=2;i<count;++i){if(i&1)raster(vertices[i-1],vertices[i-2],vertices[i]);else raster(vertices[i-2],vertices[i-1],vertices[i]);}
-    else for(unsigned i=2;i<count;++i)raster(vertices[0],vertices[i-1],vertices[i]);
-    const auto last_triangle=triangle_arena.size();if(last_triangle==first_triangle)return;
-    const auto fragments=fragment_state();const auto textures=texture_state();
+    if(type==3)for(unsigned i=0;i+2<count;i+=3)raster(at(i),at(i+1),at(i+2));
+    else if(type==4)for(unsigned i=2;i<count;++i){if(i&1)raster(at(i-1),at(i-2),at(i));else raster(at(i-2),at(i-1),at(i));}
+    else for(unsigned i=2;i<count;++i)raster(at(0),at(i-1),at(i));
+    return bounds;
+}
+void GeServices::geometry_jobs(void* context,int begin,int end,RasterCounters&){
+    auto& self=*static_cast<GeServices*>(context);
+    // Lanes (and the machine thread when it claims draws) keep their own working storage.
+    static thread_local Scratch scratch;
+    auto& draws=self.deferred_[self.geometry_arena_];
+    for(int i=begin;i<end;++i){
+        auto& d=draws[self.geometry_first_+i];auto carry=d.carry;
+        d.triangles.clear();d.triangle_count=d.culled=0;
+        d.bounds=self.build({d.registers.data(),d.matrices.data(),d.layout,false},carry,d.type,d.count,d.indices.empty()?nullptr:d.indices.data(),
+            d.run,d.run_stride,d.lowest,0,scratch,d.triangles,d.triangle_count,d.culled);
+    }
+}
+void GeServices::geometry_rows(void* context,int& first,int& last){
+    // Rows of the transformed draws join those of the batch's other jobs; an empty union rasterizes nothing.
+    const auto& self=*static_cast<const GeServices*>(context);const auto& draws=self.deferred_[self.geometry_arena_];
+    for(std::size_t i=0;i<self.geometry_count_;++i){const auto& d=draws[self.geometry_first_+i];if(!d.triangles.empty()){first=std::min(first,d.bounds.y0);last=std::max(last,d.bounds.y1);}}
+    if(first>=last)first=last=0;
+}
+GeServices::Bounds GeServices::finish_geometry(unsigned arena){
+    Bounds rows{0,INT_MAX,0,INT_MIN,0};
+    auto& draws=deferred_[arena];
+    for(auto i=deferred_pending_[arena];i<deferred_used_[arena];++i){
+        const auto& d=draws[i];triangles+=d.triangle_count;culled_triangles+=d.culled;
+        if(!d.triangles.empty()){rows.y0=std::min(rows.y0,d.bounds.y0);rows.y1=std::max(rows.y1,d.bounds.y1);rows.work+=d.bounds.work;}
+    }
+    deferred_pending_[arena]=deferred_used_[arena];
+    return rows;
+}
+void GeServices::geometry(unsigned type,unsigned count) {
+    const bool through=registers_[0x12]&(1u<<23),textured=registers_[0x1e]&1;
+    const auto index_kind=(registers_[0x12]>>11)&3;
+    if(index_kind==3)unsupported("Reserved GE index format");
+    if(registers_[0x25]&1)unsupported("GE antialiased geometry requires implementation");
+    const bool fogged=!through&&(registers_[0x1f]&1);
+    const auto mapping=registers_[0xc0]&3;
+    if(!through&&textured&&mapping>1)unsupported("GE shade-mapped texture coordinates require implementation");
+    const bool lighting=!through&&(registers_[0x17]&1);
+    // Direct mode checks a draw's vertices as one run and decodes them from one live pointer.
+    const std::uint8_t* run=nullptr;unsigned run_stride=0;
+    VertexLayout layout;
+    if(!index_kind&&count){
+        layout=vertex_layout();run_stride=layout.stride;const auto bytes=std::uint64_t(count)*run_stride;
+        if(vertex_address_+bytes-1<=UINT32_MAX&&kernel_.memory.contains(vertex_address_,bytes)&&(run=reads_.pointer(vertex_address_,unsigned(bytes))))hazard(vertex_address_,unsigned(bytes));
+    }
+    static thread_local std::vector<std::uint16_t> indices;
+    unsigned lowest=UINT32_MAX,highest=0;
+    if(index_kind&&count){
+        indices.resize(count);
+        const std::uint8_t* index_run=nullptr;const auto index_bytes=std::uint64_t(count)*index_kind;
+        if(index_address_+index_bytes<=UINT32_MAX&&kernel_.memory.contains(index_address_,index_bytes)&&(index_run=reads_.pointer(index_address_,unsigned(index_bytes))))hazard(index_address_,unsigned(index_bytes));
+        for(unsigned i=0;i<count;++i){
+            if(index_run)indices[i]=index_kind==1?index_run[i]:std::uint16_t(index_run[2*i]|(index_run[2*i+1]<<8));
+            else {hazard(index_address_,index_kind);indices[i]=index_kind==1?kernel_.memory.device_load8(index_address_):read16(index_address_);if(index_address_>UINT32_MAX-index_kind)unsupported("GE index address overflow");}
+            index_address_+=index_kind;lowest=std::min<unsigned>(lowest,indices[i]);highest=std::max<unsigned>(highest,indices[i]);
+        }
+        // One checked run spans every referenced vertex when that range is contiguous and valid.
+        layout=vertex_layout();run_stride=layout.stride;const auto first=std::uint64_t(vertex_address_)+std::uint64_t(lowest)*run_stride,bytes=std::uint64_t(highest-lowest+1)*run_stride;
+        if(first+bytes-1<=UINT32_MAX&&kernel_.memory.contains(unsigned(first),bytes)&&(run=reads_.pointer(unsigned(first),unsigned(bytes))))hazard(unsigned(first),unsigned(bytes));
+    }
+    const DrawContext live{registers_.data(),matrices_.data(),layout,true};
     const bool gouraud=registers_[0x50]&1,secondary_color=lighting&&(registers_[0x5e]&1);
     const float near_z=float(registers_[0xd6]&0xffff),far_z=float(registers_[0xd7]&0xffff);
     const unsigned filter=registers_[0xc6],multiplier=textured&&(registers_[0xc9]&0x10000)?2:1;
     const bool derivatives=textured&&((filter^(filter>>8))&1);
     const std::pair<float,float> behind_q{float((1u<<(registers_[0xb8]&15))-1),float((1u<<((registers_[0xb8]>>8)&15))-1)};
-    raster_rows(batch_y0,batch_y1,batch_x0,batch_x1,[=,this,arena=&triangle_arena](int first,int last,RasterCounters& counts){
-        for(auto index=first_triangle;index<last_triangle;++index){
+    // Rasterizes triangles [first_triangle, last_triangle) of `arena` (clamped to the ones it holds when the job runs).
+    auto body=[&](const std::vector<RasterTriangle>* arena,std::size_t first_triangle,std::size_t last_triangle){
+        return [=,this,fragments=fragment_state(),textures=texture_state()](int first,int last,RasterCounters& counts){
+        const auto end=std::min(last_triangle,arena->size());
+        for(auto index=first_triangle;index<end;++index){
             const auto& item=(*arena)[index];
             const auto& a=item.a;const auto& b=item.b;const auto& c=item.c;const auto area=item.area;
             const auto [x0,y0,x1,y1]=item.bounds;
@@ -219,6 +275,31 @@ void GeServices::geometry(unsigned type,unsigned count) {
                 }
             }
         }
-    },raster_work);
+    };};
+    // Batchable draws leave their geometry to the lanes: they copy the registers and matrices it reads, while
+    // the hazard checks above already ran at this point of the list, so later GE writes land first or wait.
+    const auto [min_x,min_y,max_x,max_y]=scissor(registers_.data());
+    if(count>=3&&run&&max_x>min_x&&max_y>min_y&&batchable(min_y,max_y,min_x,max_x)){
+        if(batch_.empty())deferred_used_[arena_]=deferred_pending_[arena_]=0;
+        auto& draws=deferred_[arena_];if(deferred_used_[arena_]==draws.size())draws.emplace_back();
+        auto& d=draws[deferred_used_[arena_]];
+        d.registers=registers_;d.matrices=matrices_;d.layout=layout;d.carry=carry_;d.run=run;d.run_stride=run_stride;d.lowest=index_kind?lowest:0;d.type=type;d.count=count;
+        if(index_kind)d.indices.assign(indices.begin(),indices.begin()+count);else d.indices.clear();
+        // The next draw carries this one's last decoded uv/normal.
+        if((layout.type&3)||((layout.type>>5)&3)){
+            const unsigned last=index_kind?indices[count-1]:count-1;unsigned stride{};
+            vertex(live,carry_,vertex_address_,stride,index_kind?last:0,run+std::size_t(last-d.lowest)*run_stride,true);
+        }
+        if(!index_kind)vertex_address_+=count*run_stride;
+        ++deferred_draws;queue(min_y,max_y,min_x,max_x,0,body(&d.triangles,0,SIZE_MAX),true);
+        return;
+    }
+    // Scratch storage reused across draws; batched triangles stay in the arena of their batch until it rasterizes.
+    static thread_local std::array<std::vector<RasterTriangle>,2> triangle_arenas;auto& triangle_arena=triangle_arenas[arena_];if(batch_.empty())triangle_arena.clear();
+    const auto first_triangle=triangle_arena.size();
+    const auto bounds=build(live,carry_,type,count,index_kind?indices.data():nullptr,run,run_stride,index_kind?lowest:0,vertex_address_,*serial_scratch_,triangle_arena,triangles,culled_triangles);
+    if(!index_kind&&count)vertex_address_+=count*run_stride;
+    const auto last_triangle=triangle_arena.size();if(last_triangle==first_triangle)return;
+    raster_rows(bounds.y0,bounds.y1,bounds.x0,bounds.x1,body(&triangle_arena,first_triangle,last_triangle),bounds.work);
 }
 }

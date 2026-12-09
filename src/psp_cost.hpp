@@ -5,9 +5,10 @@
 
 namespace pspnative {
 // Exclusive host time per runtime component. Time outside every scope is guest AOT code.
-enum class Cost : unsigned {Guest,Scheduler,Host,Ge,Present,Idle,Kernel,Audio,Video,Io,Other,Count};
-inline constexpr const char* cost_names[]{"guest","sched","host","ge","present","idle","kernel","audio","video","io","other"};
-// Main machine thread only; raster workers and the PCM thread never enter a scope.
+enum class Cost : unsigned {Guest,Scheduler,Host,Ge,GeWait,Present,Idle,Kernel,Audio,Video,Io,Other,Count};
+inline constexpr const char* cost_names[]{"guest","sched","host","ge","gewait","present","idle","kernel","audio","video","io","other"};
+// Main machine thread only; raster workers and the PCM thread never enter a scope. gewait is the machine thread
+// blocked on raster lanes after it ran out of rows to claim itself.
 class CostClock {
 public:
     using Totals=std::array<std::uint64_t,unsigned(Cost::Count)>;

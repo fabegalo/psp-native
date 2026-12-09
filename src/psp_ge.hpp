@@ -12,6 +12,8 @@
 #include <type_traits>
 #include <bit>
 #include <utility>
+#include <memory>
+#include <new>
 
 namespace pspnative {
 // Exact inline forms of std::isfinite/std::floor for per-pixel paths (MSVC calls the CRT for both).
@@ -35,6 +37,7 @@ public:
     std::uint64_t commands{},clears{},draws{};
     std::uint64_t pixels{},colored_pixels{};
     std::uint64_t triangles{},culled_triangles{},fragment_inputs{},colored_inputs{};
+    std::uint64_t deferred_draws{};  // draws whose geometry the raster lanes computed
     std::uint64_t parallel_jobs{},parallel_pixels{},completed_lists{},pump_nanoseconds{},pumps{},stall_breaks{};
     bool parallel_enabled()const{return parallel_enabled_;}
     // A queued list has executable commands now (not paused or waiting at its stall address).
@@ -92,15 +95,73 @@ private:
     std::array<std::pair<unsigned,unsigned>,16> recent_commands_{};
     std::uint64_t recent_count_{};
     unsigned next_id_{1},vertex_address_{},index_address_{},offset_{};
-    float carried_u_{},carried_v_{};
-    std::array<float,3> carried_normal_{};
+    // Texture coordinates and normal a vertex without them takes from the last decoded vertex.
+    struct Carry {float u{},v{};std::array<float,3> normal{};};
+    Carry carry_;
+    // Registers, matrices and vertex layout one draw's geometry reads: the live ones on this thread, or the
+    // copies of a deferred draw that a raster lane transforms.
+    struct DrawContext {const unsigned* r;const float* m;VertexLayout layout;bool live;};
+    DrawContext live_context(){return {registers_.data(),matrices_.data(),vertex_layout(),true};}
+    struct Transformed {
+        std::array<float,4> position{},color{};
+        std::array<float,3> secondary{};
+        float u{},v{},q{1},fog{255};
+        unsigned outside{};  // bits for x, y and z beyond +w or below -w
+    };
+    struct Screen {
+        std::int64_t x{},y{};
+        float z{},invw{},u{},v{},q{},fog{255};
+        std::array<float,4> color{};
+        std::array<float,3> secondary{};
+    };
+    struct RasterTriangle {Screen a,b,c;std::int64_t area;std::array<int,4> bounds;std::array<float,4> flat_color;std::array<float,3> flat_secondary;};
+    // Per-thread working storage of build(); the machine thread keeps a separate one for serial draws, because
+    // a serial draw's hazard can land a batch whose deferred geometry this thread then helps compute.
+    struct Scratch {
+        std::vector<Transformed> vertices;std::vector<unsigned> order,stamps=std::vector<unsigned>(65536),slots=std::vector<unsigned>(65536);unsigned generation{};
+        std::vector<Screen> screens;std::vector<std::uint8_t> screen_states;
+    };
+    std::unique_ptr<Scratch> serial_scratch_=std::make_unique<Scratch>();
+    struct Bounds {int x0,y0,x1,y1;std::uint64_t work;};
+    // Transforms one draw's vertices and appends its visible triangles. indices (count entries) is null for
+    // non-indexed draws; run, when given, holds every referenced vertex from index `lowest` on.
+    Bounds build(const DrawContext& c,Carry& carry,unsigned type,unsigned count,const std::uint16_t* indices,const std::uint8_t* run,unsigned run_stride,
+        unsigned lowest,unsigned vertex_address,Scratch& scratch,std::vector<RasterTriangle>& out,std::uint64_t& triangle_count,std::uint64_t& culled);
+    // A batched draw whose geometry the lanes compute when its batch starts or flushes.
+    struct DeferredDraw {
+        std::array<unsigned,256> registers;std::array<float,148> matrices;VertexLayout layout;Carry carry;
+        const std::uint8_t* run{};unsigned run_stride{},lowest{},type{},count{};
+        std::vector<std::uint16_t> indices;std::vector<RasterTriangle> triangles;std::uint64_t triangle_count{},culled{};Bounds bounds{};
+    };
+    // Like triangles, deferred draws live in the arena of their batch; [pending, used) still need geometry.
+    std::array<std::deque<DeferredDraw>,2> deferred_;std::array<std::size_t,2> deferred_used_{},deferred_pending_{};
+    unsigned geometry_arena_{};std::size_t geometry_first_{},geometry_count_{};  // the draws geometry_jobs() indexes
+    static void geometry_jobs(void* context,int begin,int end,RasterCounters&);
+    static void geometry_rows(void* context,int& first,int& last);
+    // The pending draws of `arena` as the first phase of a lane job.
+    RasterWorkers::Prelude geometry_prelude(unsigned arena);
+    // Adds the computed draws' triangle counters and returns their row hull and raster work; marks them done.
+    Bounds finish_geometry(unsigned arena);
     float zero_normal_sign_{1};
     unsigned relative(unsigned value) const;
     void prepare_raster_memory();
     bool independent_rows(int first,int last,int left,int right)const;
     // Row-independent draws rasterize together when the GE next touches overlapping memory or pump() returns.
     struct Span {std::uintptr_t first{},last{};};
-    struct RasterJob {int first{},last{};std::function<void(int,int,RasterCounters&)> body;};
+    // Batched bodies live in the arena of their batch (like its triangles) until it lands; they are trivially
+    // destructible, so resetting the arena releases them.
+    struct RasterJob {int first{},last{};void(*call)(const void*,int,int,RasterCounters&){};const void* body{};};
+    struct BodyArena {
+        static constexpr std::size_t capacity=1<<16;
+        std::vector<std::unique_ptr<std::byte[]>> chunks;std::size_t chunk{},used{};
+        void* allocate(std::size_t size,std::size_t alignment){
+            used=(used+alignment-1)&~(alignment-1);
+            if(chunk>=chunks.size()||used+size>capacity){if(chunk<chunks.size())++chunk;used=0;if(chunk==chunks.size())chunks.push_back(std::make_unique<std::byte[]>(capacity));}
+            auto* p=chunks[chunk].get()+used;used+=size;return p;
+        }
+        void clear(){chunk=0;used=0;}
+    };
+    std::array<BodyArena,2> body_arenas_;
     std::vector<RasterJob> batch_;
     Span batch_color_,batch_depth_,batch_textures_;
     std::array<std::uintptr_t,5> batch_layout_{};
@@ -108,11 +169,13 @@ private:
     // A batch the lanes rasterize while this thread decodes the next draws. It lands before the GE reads memory it
     // writes and with every flush; its triangles and columns stay in the other of two arenas.
     std::vector<RasterJob> running_;Span running_color_,running_depth_;unsigned arena_{};
+    unsigned running_arena_{};
     static void run_jobs(void* jobs,int begin,int end,RasterCounters& counts);
     void start_raster();
     void land_running();
     static bool overlaps(Span a,Span b){return a.first<b.last&&b.first<a.last;}
-    void batch(int first,int last,int left,int right,std::uint64_t work,std::function<void(int,int,RasterCounters&)> body);
+    // Deferred jobs cover their scissor rectangle; their rows and work count once their geometry is known.
+    void batch(int first,int last,int left,int right,std::uint64_t work,RasterJob job,bool deferred=false);
     void flush_raster();
     // The GE's own reads see batched writes first; mirrors resolve to the same host bytes, unresolved ranges flush.
     void hazard(unsigned address,unsigned size){
@@ -122,10 +185,24 @@ private:
         if(!p||overlaps(read,batch_color_)||overlaps(read,batch_depth_))flush_raster();
         else if(overlaps(read,running_color_)||overlaps(read,running_depth_))land_running();
     }
+    // hazard() for bytes already resolved to live host storage.
+    void hazard_bytes(const std::uint8_t* p,unsigned size){
+        if(batch_.empty()&&running_.empty())return;
+        const Span read{reinterpret_cast<std::uintptr_t>(p),reinterpret_cast<std::uintptr_t>(p)+size};
+        if(overlaps(read,batch_color_)||overlaps(read,batch_depth_))flush_raster();
+        else if(overlaps(read,running_color_)||overlaps(read,running_depth_))land_running();
+    }
     // Bodies own their state (captured by value); the batch may run them after this draw's locals are gone.
+    bool batchable(int first,int last,int left,int right)const{return parallel_enabled_&&parallel_raster_&&raster_threads_!=1&&right>left&&last>first&&independent_rows(first,last,left,right);}
+    template<class Body>void queue(int first,int last,int left,int right,std::uint64_t work,Body&& body,bool deferred=false){
+        using Stored=std::decay_t<Body>;static_assert(std::is_trivially_destructible_v<Stored>&&alignof(Stored)<=16);
+        auto& arena=body_arenas_[arena_];if(batch_.empty())arena.clear();
+        const auto* stored=new(arena.allocate(sizeof(Stored),alignof(Stored))) Stored(std::forward<Body>(body));
+        batch(first,last,left,right,work,{first,last,[](const void* item,int begin,int end,RasterCounters& counts){(*static_cast<const Stored*>(item))(begin,end,counts);},stored},deferred);
+    }
     template<class Body>void raster_rows(int first,int last,int left,int right,Body&& body,std::uint64_t work=0){
         if(!work&&right>left&&last>first)work=std::uint64_t(right-left)*(last-first);
-        if(parallel_enabled_&&parallel_raster_&&raster_threads_!=1&&right>left&&last>first&&independent_rows(first,last,left,right)){batch(first,last,left,right,work,std::forward<Body>(body));return;}
+        if(batchable(first,last,left,right)){queue(first,last,left,right,work,std::forward<Body>(body));return;}
         flush_raster();
         RasterCounters counts{};body(first,last,counts);
         fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;
@@ -164,7 +241,7 @@ private:
     // Lighting vectors that depend only on registers and matrices, normalized at their first use in a draw (where
     // they may throw) and reused for its later vertices.
     struct LightCache {std::array<float,3> view{};std::array<std::array<float,3>,4> direction{},halfway{},spot{};unsigned ready{};};
-    std::pair<unsigned,unsigned> light(const Vertex& vertex,LightCache& cache) const;
+    std::pair<unsigned,unsigned> light(const DrawContext& draw,const Vertex& vertex,LightCache& cache) const;
     FragmentState fragment_state() const;
     TextureState texture_state() const;
     void fragment(const FragmentState& state,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog=255);
@@ -172,9 +249,13 @@ private:
     PSP_NATIVE_FORCEINLINE unsigned texel(const TextureState& state,unsigned row,unsigned x) const;
     unsigned shade(const TextureState& state,unsigned color,float u,float v,bool linear) const;
     [[noreturn]] void unsupported(const std::string& reason) const;
+    // unsupported() for live draws; a deferred draw reports its own register copies instead of the live state.
+    [[noreturn]] void fail(const DrawContext& c,const std::string& reason) const;
     void transfer(unsigned value);
     const VertexLayout& vertex_layout();
     // raw, when given, holds this vertex's bytes inside a run the caller already range- and hazard-checked.
-    Vertex vertex(unsigned address,unsigned& stride,unsigned index=0,const std::uint8_t* raw=nullptr);
+    // Without raw (live contexts only) the vertex is range- and hazard-checked and read through the device path.
+    // carry_only stops after the uv and normal that the next vertex may carry.
+    Vertex vertex(const DrawContext& c,Carry& carry,unsigned address,unsigned& stride,unsigned index=0,const std::uint8_t* raw=nullptr,bool carry_only=false);
 };
 }

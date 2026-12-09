@@ -30,30 +30,30 @@ PSP_NATIVE_FORCEINLINE float power(float base,float exponent){
     return std::bit_cast<float>(static_cast<unsigned>(bits));
 }
 }
-std::pair<unsigned,unsigned> GeServices::light(const Vertex& input,LightCache& cache) const {
-    auto reg=[&](unsigned index){return std::bit_cast<float>(registers_[index]<<8);};
+std::pair<unsigned,unsigned> GeServices::light(const DrawContext& draw,const Vertex& input,LightCache& cache) const {
+    auto reg=[&](unsigned index){return std::bit_cast<float>(draw.r[index]<<8);};
     auto channel=[](unsigned color,unsigned c){return (color>>(8*c))&255;};
     Vector model_normal{input.nx,input.ny,input.nz};
     if(model_normal==Vector{})model_normal.fill(zero_normal_sign_);
-    if(registers_[0x51]&1)for(auto& value:model_normal)value=-value;
-    Vector normal{};for(unsigned row=0;row<3;++row)for(unsigned col=0;col<3;++col)normal[row]+=matrices_[96+col*3+row]*model_normal[col];
+    if(draw.r[0x51]&1)for(auto& value:model_normal)value=-value;
+    Vector normal{};for(unsigned row=0;row<3;++row)for(unsigned col=0;col<3;++col)normal[row]+=draw.m[96+col*3+row]*model_normal[col];
     const auto normal_squared=dot(normal,normal);
-    if(!finite(normal_squared)||normal_squared<0)unsupported("Invalid GE transformed normal");
+    if(!finite(normal_squared)||normal_squared<0)fail(draw,"Invalid GE transformed normal");
     const auto inverse_normal=normal_squared?1.0f/std::sqrt(normal_squared):0.0f;
-    if(!(cache.ready&1)){cache.view=normalized({matrices_[114],matrices_[115],matrices_[116]});cache.ready|=1;}
+    if(!(cache.ready&1)){cache.view=normalized({draw.m[114],draw.m[115],draw.m[116]});cache.ready|=1;}
     const auto& view=cache.view;
-    const unsigned flags=registers_[0x53];
-    const unsigned ambient=(flags&1)?input.color:registers_[0x55],diffuse=(flags&2)?input.color:registers_[0x56],specular=(flags&4)?input.color:registers_[0x57];
+    const unsigned flags=draw.r[0x53];
+    const unsigned ambient=(flags&1)?input.color:draw.r[0x55],diffuse=(flags&2)?input.color:draw.r[0x56],specular=(flags&4)?input.color:draw.r[0x57];
     std::array<unsigned,3> primary{},secondary{};
-    for(unsigned c=0;c<3;++c)primary[c]=channel(registers_[0x54],c)+product(channel(ambient,c),channel(registers_[0x5c],c));
-    for(unsigned id=0;id<4;++id)if(registers_[0x18+id]&1) {
-        const auto mode=registers_[0x5f+id],type=(mode>>8)&3,computation=mode&3;
-        if(type>2||computation>2)unsupported("Unimplemented GE light type/computation");
+    for(unsigned c=0;c<3;++c)primary[c]=channel(draw.r[0x54],c)+product(channel(ambient,c),channel(draw.r[0x5c],c));
+    for(unsigned id=0;id<4;++id)if(draw.r[0x18+id]&1) {
+        const auto mode=draw.r[0x5f+id],type=(mode>>8)&3,computation=mode&3;
+        if(type>2||computation>2)fail(draw,"Unimplemented GE light type/computation");
         // Directional lights (type 0) point the same way for every vertex.
         const unsigned directional=2u<<id;Vector l;float length_squared=0;
         if(type) {
             Vector direction{};
-            for(unsigned c=0;c<3;++c)direction[c]=f24(float(double(reg(0x63+id*3+c))-matrices_[105+c]-double(input.x)*matrices_[96+c]-double(input.y)*matrices_[99+c]-double(input.z)*matrices_[102+c]));
+            for(unsigned c=0;c<3;++c)direction[c]=f24(float(double(reg(0x63+id*3+c))-draw.m[105+c]-double(input.x)*draw.m[96+c]-double(input.y)*draw.m[99+c]-double(input.z)*draw.m[102+c]));
             length_squared=dot(direction,direction);l=normalized(direction);
         } else {
             if(!(cache.ready&directional)){cache.direction[id]=normalized({reg(0x63+id*3),reg(0x64+id*3),reg(0x65+id*3)});cache.ready|=directional;}
@@ -63,7 +63,7 @@ std::pair<unsigned,unsigned> GeServices::light(const Vertex& input,LightCache& c
         if(type) {
             const auto length=length_squared?std::sqrt(length_squared):0.0f;
             const auto denominator=reg(0x7b+id*3)+reg(0x7c+id*3)*length+reg(0x7d+id*3)*length_squared;
-            if(!finite(denominator))unsupported("Nonfinite GE light attenuation");
+            if(!finite(denominator))fail(draw,"Nonfinite GE light attenuation");
             attenuation=denominator==0?1:std::clamp(1.0f/denominator,0.0f,1.0f);
         }
         if(type==2) {
@@ -84,14 +84,14 @@ std::pair<unsigned,unsigned> GeServices::light(const Vertex& input,LightCache& c
             specular_factor=power(f24(dot(normal,halfway)*inverse_normal),reg(0x5b));
         }
         for(unsigned c=0;c<3;++c) {
-            const auto a=scale(scale(product(channel(ambient,c),channel(registers_[0x8f+id*3],c)),attenuation),spot);
-            const auto d=scale(scale(scale(product(channel(diffuse,c),channel(registers_[0x90+id*3],c)),diffuse_factor),attenuation),spot);
-            const auto s=scale(scale(scale(product(channel(specular,c),channel(registers_[0x91+id*3],c)),specular_factor),attenuation),spot);
-            primary[c]+=a+d;if(registers_[0x5e]&1)secondary[c]+=s;else primary[c]+=s;
+            const auto a=scale(scale(product(channel(ambient,c),channel(draw.r[0x8f+id*3],c)),attenuation),spot);
+            const auto d=scale(scale(scale(product(channel(diffuse,c),channel(draw.r[0x90+id*3],c)),diffuse_factor),attenuation),spot);
+            const auto s=scale(scale(scale(product(channel(specular,c),channel(draw.r[0x91+id*3],c)),specular_factor),attenuation),spot);
+            primary[c]+=a+d;if(draw.r[0x5e]&1)secondary[c]+=s;else primary[c]+=s;
         }
     }
-    const auto material_alpha=(flags&1)?input.color>>24:registers_[0x58]&255;
-    unsigned p=product(material_alpha,registers_[0x5d]&255)<<24,s=0;
+    const auto material_alpha=(flags&1)?input.color>>24:draw.r[0x58]&255;
+    unsigned p=product(material_alpha,draw.r[0x5d]&255)<<24,s=0;
     for(unsigned c=0;c<3;++c){p|=std::min(primary[c],255u)<<(8*c);s|=std::min(secondary[c],255u)<<(8*c);}return {p,s};
 }
 }
