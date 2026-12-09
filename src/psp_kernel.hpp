@@ -1,4 +1,5 @@
 #pragma once
+#include "psp_cost.hpp"
 #include "psprecomp/elf32.hpp"
 #include "psprecomp/runtime.hpp"
 #include <chrono>
@@ -32,6 +33,8 @@ public:
     psprecomp::GuestMemory& memory;
     bool exited{};
     bool interrupts_enabled{true};
+    std::uint64_t ticks{};
+    bool host_busy{};
     unsigned compiled_sdk{}, compiler_version{}, exit_callback{};
     unsigned pll_mhz{222},cpu_mhz{222},bus_mhz{111};
 private:
@@ -77,7 +80,7 @@ private:
     unsigned current_{}, next_id_{0x100}, gp_{}, return_pc_{}, callback_return_pc_{};
     unsigned interrupt_thread_{};
     std::uint64_t order_{};
-    std::chrono::steady_clock::time_point epoch_{std::chrono::steady_clock::now()};
+    std::chrono::steady_clock::time_point epoch_{std::chrono::steady_clock::now()},next_observation_{};
     unsigned new_thread(std::string name, unsigned entry, unsigned priority, unsigned stack_size, unsigned attributes);
     void start(unsigned id, unsigned size, unsigned pointer);
     void reserve(unsigned first, unsigned size);

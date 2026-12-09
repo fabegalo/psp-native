@@ -23,7 +23,8 @@ try {
     [IO.File]::WriteAllText($temporary,"$Sequence $Buttons $AnalogX $AnalogY $DurationMs`n",[Text.UTF8Encoding]::new($false))
     for($attempt=0;;++$attempt){
         try{[IO.File]::Move($temporary,$target,$true);break}
-        catch [IO.IOException]{if($attempt -ge 9){throw};Start-Sleep -Milliseconds 20}
+        # The session's reader or a scanner can briefly hold either file (sharing violation or access denied).
+        catch [IO.IOException],[UnauthorizedAccessException]{if($attempt -ge 49){throw};Start-Sleep -Milliseconds 20}
     }
     Write-Output "Submitted PSP input $Sequence; wait for the native acceptance log before sending the next command"
 } finally {

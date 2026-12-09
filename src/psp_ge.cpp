@@ -64,11 +64,12 @@ void GeServices::enqueue(bool head) {
 }
 void GeServices::pump() {
     if(queue_.empty()&&callbacks_pending_.empty())return;
-    const auto started=std::chrono::steady_clock::now();
+    CostScope scope(Cost::Ge);
+    const auto started=std::chrono::steady_clock::now();const auto before=commands;
     for(unsigned budget=0;budget<4096&&!queue_.empty()&&!kernel_.machine.stopped();++budget) {
         auto& list=lists_.at(queue_.front());if(list.paused)break;
         if(!list.started){offset_=0;list.started=true;}
-        if(list.stall&&list.pc==list.stall){list.status=3;break;}
+        if(list.stall&&list.pc==list.stall){list.status=3;++stall_breaks;break;}
         list.status=2;const auto address=list.pc;unsigned word{};
         try{word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(list.stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
         recent_commands_[recent_count_++%16]={address,word};const auto op=word>>24,value=word&0x00ffffff;list.pc+=4;++commands;
@@ -100,6 +101,7 @@ void GeServices::pump() {
         default:if(op<0x10||op>0xee)throw psprecomp::Error("Unknown GE command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address));break;
         }}catch(const psprecomp::Error& error){unsupported("GE command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address)+" vertex="+psprecomp::hex32(vertex_address_)+" index="+psprecomp::hex32(index_address_)+": "+error.what());}
     }
+    if(commands!=before)++pumps;
     if(!callbacks_pending_.empty()){const auto& callback=callbacks_pending_.front();if(kernel_.interrupt(callback.entry,callback.value,callback.argument,callback.gp))callbacks_pending_.pop_front();}
     pump_nanoseconds+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count();
 }

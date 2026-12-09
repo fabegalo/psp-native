@@ -9,6 +9,8 @@ namespace pspnative {
 class MpegServices {
 public:
     MpegServices(Kernel& kernel,UtilityModules& modules);
+    // Delivered access units, written pictures and the last delivered AVC presentation time (90 kHz).
+    std::uint64_t avc_units{},avc_pictures{},atrac_units{},video_pts{};
 private:
     struct Ring {unsigned packets{},data{},callback{},argument{},gp{},read{},written{},buffered{},mpeg{};bool putting{};};
     struct Queued {AvcUnit unit;unsigned packet_end{};};

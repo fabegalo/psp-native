@@ -18,10 +18,16 @@
 #include <chrono>
 #include <charconv>
 #include <cstdlib>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string_view>
+#define NOMINMAX
+#include <windows.h>
+#include <mmsystem.h>
+#include <psapi.h>
 
 namespace {
 std::chrono::steady_clock::time_point deadline;
@@ -40,6 +46,8 @@ int wmain(int argc, wchar_t** argv) {
         const std::filesystem::path input = argv[1];
         if (psprecomp::sha256_file(input) != pspnative::module_sha256)
             throw psprecomp::Error("Module differs from the compiled AOT source");
+        // Windows defaults to ~15.6 ms timer slices; 1 ms keeps idle vblank/device/audio polling near its requested period.
+        struct TimerPeriod {TimerPeriod(){timeBeginPeriod(1);}~TimerPeriod(){timeEndPeriod(1);}} timer_period;
         // shortcut: /Od corpus frames overflow a 1 MiB host stack at the SDK's 48-level default; qualify optimized chaining separately.
         if(!std::getenv("PSPRECOMP_CHAIN_DEPTH"))_putenv_s("PSPRECOMP_CHAIN_DEPTH","1");
         psprecomp::Runtime machine;
@@ -92,12 +100,35 @@ int wmain(int argc, wchar_t** argv) {
         }
         storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,pspnative::memory_stick_root);
         bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        // One compact line per second: guest-visible frame rate plus exclusive host cost per component.
+        struct PerfSample {std::chrono::steady_clock::time_point at;pspnative::CostClock::Totals costs;std::uint64_t frames,lists,pixels,triangles,ticks,vblank_waits,cpu,draws,pumps,stalls,avc,pictures,atrac,pcm_submitted,pcm_played;};
+        auto perf_sample=[&](std::chrono::steady_clock::time_point at){
+            FILETIME created{},exited{},kernel_time{},user_time{};GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel_time,&user_time);
+            auto ticks100ns=[](FILETIME time){return (std::uint64_t(time.dwHighDateTime)<<32)|time.dwLowDateTime;};
+            const auto pcm=audio.statistics();
+            return PerfSample{at,pspnative::CostClock::instance().snapshot(),display.changed_images,ge.completed_lists,ge.pixels,ge.triangles,kernel.ticks,display.vblank_waits,ticks100ns(kernel_time)+ticks100ns(user_time),ge.draws,ge.pumps,ge.stall_breaks,mpeg.avc_units,mpeg.avc_pictures,mpeg.atrac_units,pcm.submitted,pcm.played};
+        };
+        const auto session_start=std::chrono::steady_clock::now();auto last_perf=perf_sample(session_start);
         kernel.pump=[&]{
+            pspnative::CostScope host_cost(pspnative::Cost::Host);
             window.pump();
             if(window.take_raster_toggle()){
                 ge.toggle_parallel();std::cout<<"GE parallel="<<ge.parallel_enabled()<<" lists="<<ge.completed_lists<<" ge_ns="<<ge.pump_nanoseconds<<'\n';
             }
             storage->pump();controller.pump();ge.pump();display.pump();const auto now=std::chrono::steady_clock::now();
+            if(now-last_perf.at>=std::chrono::seconds(1)){
+                const auto sample=perf_sample(now);const double wall=std::chrono::duration<double,std::milli>(sample.at-last_perf.at).count();
+                PROCESS_MEMORY_COUNTERS memory{};K32GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory));
+                std::ostringstream line;line<<std::fixed<<std::setprecision(1)<<"Perf: t="<<std::chrono::duration<double>(now-session_start).count()<<" wall_ms="<<wall
+                    <<" fps="<<(sample.frames-last_perf.frames)*1000.0/wall<<" lists="<<sample.lists-last_perf.lists<<" vwaits="<<sample.vblank_waits-last_perf.vblank_waits
+                    <<" kpixels="<<(sample.pixels-last_perf.pixels)/1000<<" triangles="<<sample.triangles-last_perf.triangles<<" ticks="<<sample.ticks-last_perf.ticks
+                    <<" draws="<<sample.draws-last_perf.draws<<" pumps="<<sample.pumps-last_perf.pumps<<" stalls="<<sample.stalls-last_perf.stalls
+                    <<" avc="<<sample.avc-last_perf.avc<<" pictures="<<sample.pictures-last_perf.pictures<<" atrac="<<sample.atrac-last_perf.atrac<<" video_pts_s="<<mpeg.video_pts/90000.0
+                    <<" pcm_in="<<sample.pcm_submitted-last_perf.pcm_submitted<<" pcm_out="<<sample.pcm_played-last_perf.pcm_played;
+                for(unsigned i=0;i<sample.costs.size();++i)line<<' '<<pspnative::cost_names[i]<<"_ms="<<(sample.costs[i]-last_perf.costs[i])/1e6;
+                line<<" proc_cpu="<<(sample.cpu-last_perf.cpu)/1e4/wall<<" ws_mb="<<(memory.WorkingSetSize>>20)<<" private_mb="<<(memory.PagefileUsage>>20)<<" last_open="<<storage->last_open<<'\n';
+                std::cout<<line.str();last_perf=sample;
+            }
             if(display.nonzero_frames>=30&&(!captured||now>=next_capture)){
                 captured=true;next_capture=now+std::chrono::seconds(15);
                 std::cout<<"Progress: pc="<<psprecomp::hex32(cpu.pc)<<" thread="<<psprecomp::runtime_thread_uid()<<" disc_bytes="<<storage->read_bytes<<" last_open="<<storage->last_open<<" display="<<display.presentations<<" buttons="<<controller.button_samples
@@ -105,6 +136,7 @@ int wmain(int argc, wchar_t** argv) {
                     <<" ge_lists="<<ge.completed_lists<<" ge_draws="<<ge.draws<<" ge_pixels="<<ge.pixels<<" ge_triangles="<<ge.triangles<<" ge_ns="<<ge.pump_nanoseconds<<" parallel="<<ge.parallel_enabled()<<" parallel_jobs="<<ge.parallel_jobs<<" lanes="<<ge.raster_lanes()<<'\n';
                 try{window.capture(pspnative::capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}
             }
+            kernel.host_busy=ge.busy();
             if(window.take_home()&&kernel.exit_callback)kernel.notify(kernel.exit_callback,0);
             if(window.closing()&&!kernel.exit_callback)machine.stop("Host requested session close");
             if(now>=deadline)machine.stop("Session duration limit reached");

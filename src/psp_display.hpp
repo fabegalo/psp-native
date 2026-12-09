@@ -8,7 +8,7 @@ class DisplayServices {
 public:
     DisplayServices(Kernel& kernel,HostWindow& window);
     void pump();
-    std::uint64_t presentations{},nonzero_frames{},framebuffer_sets{},changed_images{};
+    std::uint64_t presentations{},nonzero_frames{},framebuffer_sets{},changed_images{},vblank_waits{};
 private:
     struct Framebuffer {unsigned address{},stride{},format{};};
     struct Interrupt {unsigned entry{},argument{},gp{};bool enabled{},pending{};};

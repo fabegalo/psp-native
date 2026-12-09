@@ -79,6 +79,7 @@ void MpegServices::get_au(unsigned type) {
     auto timestamp=[&](unsigned offset,std::uint64_t value){kernel_.memory.store32(au+offset,static_cast<unsigned>(value>>32));kernel_.memory.store32(au+offset+4,static_cast<unsigned>(value));};
     timestamp(0,item.unit.pts);timestamp(8,item.unit.dts.value_or(UINT64_MAX));kernel_.memory.store32(au+20,static_cast<unsigned>(item.unit.bytes.size()));
     if(attribute)kernel_.memory.store32(attribute,type==0?1:0);
+    if(type==0){++avc_units;video_pts=item.unit.pts;}else ++atrac_units;
     stream.consumed=item.packet_end;stream.units.pop_front();release_packets(*ctx);kernel_.result(0);
 }
 void MpegServices::write_picture(Context& ctx,unsigned output,unsigned stride,unsigned status) {
@@ -97,7 +98,7 @@ void MpegServices::write_picture(Context& ctx,unsigned output,unsigned stride,un
         if(ctx.pixel_format==3)kernel_.memory.device_store32(address,r|(g<<8)|(b<<16)|0xff000000);
         else{const unsigned packed=ctx.pixel_format==0?(r>>3)|((g>>2)<<5)|((b>>3)<<11):ctx.pixel_format==1?(r>>3)|((g>>3)<<5)|((b>>3)<<10)|0x8000:(r>>4)|((g>>4)<<4)|((b>>4)<<8)|0xf000;kernel_.memory.device_store16(address,packed);}
     }
-    ctx.pictures.pop_front();kernel_.memory.store32(status,1);
+    ctx.pictures.pop_front();kernel_.memory.store32(status,1);++avc_pictures;
 }
 MpegServices::MpegServices(Kernel& kernel,UtilityModules& modules):kernel_(kernel),modules_(modules) {
     modules.provide(0x303,"MPEGBASE",[this]{if(!modules_.loaded(0x300))throw psprecomp::Error("MPEGBASE requires AVCODEC");initialized_=false;},[this]{

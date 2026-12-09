@@ -47,10 +47,12 @@ void Kernel::result(std::uint64_t value) {machine.cpu().gpr[2]=static_cast<unsig
 std::uint64_t Kernel::now() const {return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-epoch_).count();}
 void Kernel::bind(std::string library,unsigned nid,std::string name,std::function<void()> function) {
     const auto label=library+"::"+name;
-    machine.register_hle(std::move(library),nid,[this,label,function=std::move(function)](auto&,auto& cpu) {
+    const auto cost=library=="sceAtrac3plus"||library=="sceSasCore"||library=="sceAudio"?Cost::Audio:library=="sceMpeg"?Cost::Video
+        :library=="IoFileMgrForUser"||library=="sceUmdUser"?Cost::Io:library=="ThreadManForUser"||library=="SysMemUserForUser"||library=="UtilsForUser"||library=="Kernel_Library"||library=="InterruptManager"?Cost::Kernel:Cost::Other;
+    machine.register_hle(std::move(library),nid,[this,label,cost,function=std::move(function)](auto&,auto& cpu) {
         if(traced_.size()<256 && traced_.insert(label).second) std::cout << "HLE " << label << '\n';
         const auto token=psprecomp::capture_runtime_execution_context();const auto pc=cpu.pc;
-        function();
+        {CostScope scope(cost);function();}
         if(!machine.stopped() && psprecomp::runtime_execution_context_matches(token) && cpu.pc==pc) cpu.pc=cpu.gpr[31];
         if(!machine.stopped()) tick();
     });
@@ -144,6 +146,7 @@ void Kernel::update_waiters() {
     }
 }
 void Kernel::tick() {
+    CostScope scope(Cost::Scheduler);++ticks;
     if(pump) pump();
     update_waiters();
     if(current_ && threads_.at(current_).state==State::Running) {
@@ -168,7 +171,8 @@ void Kernel::schedule(bool rotate) {
         if(std::none_of(threads_.begin(),threads_.end(),[](const auto& item){return item.second.state==State::Waiting;})) {machine.stop("All PSP threads exited");return;}
         if(machine.stopped()) return;
         // No guest thread can execute while all are blocked; devices and timers remain live.
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // Queued host device work (GE commands) continues without yielding a host timer slice.
+        if(!host_busy){CostScope idle(Cost::Idle);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
         if(pump) pump();
         update_waiters();
     }
@@ -200,7 +204,14 @@ void Kernel::trampoline(psprecomp::Runtime&,psprecomp::AllegrexContext& cpu) {
         if(frame.wait){auto& wait=*frame.wait;t.cpu=cpu;t.state=State::Waiting;t.wait=wait.type;t.wait_id=wait.id;t.count=wait.count;t.mode=wait.mode;t.out=wait.out;t.timeout=wait.timeout;t.due=wait.due;t.callbacks=wait.callbacks;t.poll=std::move(wait.poll);active->tick();}
     } else active->exit_thread(static_cast<int>(cpu.gpr[2]));
 }
-void Kernel::dispatch_tick(psprecomp::Runtime&,psprecomp::AllegrexContext&) {if(active) active->tick();}
+void Kernel::dispatch_tick(psprecomp::Runtime&,psprecomp::AllegrexContext&) {
+    if(!active) return;
+    // Guest-only stretches observe host devices at most every 50 us; kernel calls still tick immediately.
+    const auto now=std::chrono::steady_clock::now();
+    if(now<active->next_observation_) return;
+    active->next_observation_=now+std::chrono::microseconds(50);
+    active->tick();
+}
 void Kernel::invoke(unsigned entry,unsigned a0,unsigned a1,unsigned a2,std::function<void(unsigned)> finish) {
     if(!machine.has_function(entry)) {machine.stop("Unprepared callback "+psprecomp::hex32(entry));return;}
     auto& t=threads_.at(current_);std::optional<WaitState> wait;

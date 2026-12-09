@@ -15,7 +15,7 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
         if(address)++framebuffer_sets;
         Framebuffer buffer{address,stride,format};if(sync){pending_=buffer;latched_=true;}else{framebuffer_=buffer;latched_=false;}kernel_.result(0);
     });
-    auto wait=[this](bool callbacks){const auto next=vblank_index(kernel_.now())+1;kernel_.wait_device([this,next]()->std::optional<unsigned>{return vcount_>=next?std::optional<unsigned>{0}:std::optional<unsigned>{};},callbacks);};
+    auto wait=[this](bool callbacks){++vblank_waits;const auto next=vblank_index(kernel_.now())+1;kernel_.wait_device([this,next]()->std::optional<unsigned>{return vcount_>=next?std::optional<unsigned>{0}:std::optional<unsigned>{};},callbacks);};
     bind(0x984C27E7,"sceDisplayWaitVblankStart",[wait]{wait(false);});bind(0x46F186C3,"sceDisplayWaitVblankStartCB",[wait]{wait(true);});
     bind(0x9C6EAAD7,"sceDisplayGetVcount",[this]{kernel_.result(static_cast<unsigned>(vblank_index(kernel_.now())));});
     bind(0xDEA197D4,"sceDisplayGetMode",[this]{kernel_.memory.store32(kernel_.arg(0),0);kernel_.memory.store32(kernel_.arg(1),480);kernel_.memory.store32(kernel_.arg(2),272);kernel_.result(0);});
@@ -34,6 +34,7 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
 }
 void DisplayServices::present() {
     if(!mode_set_||!framebuffer_.address)return;
+    CostScope scope(Cost::Present);
     std::array<std::uint8_t,480*4> row;bool nonzero=false,changed=false;
     const unsigned bytes=framebuffer_.format==3?4:2;
     for(unsigned y=0;y<272;++y){

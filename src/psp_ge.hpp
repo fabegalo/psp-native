@@ -16,7 +16,7 @@ public:
     std::uint64_t commands{},clears{},draws{};
     std::uint64_t pixels{},colored_pixels{};
     std::uint64_t triangles{},culled_triangles{},fragment_inputs{},colored_inputs{};
-    std::uint64_t parallel_jobs{},completed_lists{},pump_nanoseconds{};
+    std::uint64_t parallel_jobs{},completed_lists{},pump_nanoseconds{},pumps{},stall_breaks{};
     bool parallel_enabled()const{return parallel_enabled_;}
     void toggle_parallel(){parallel_enabled_=!parallel_enabled_;}
     unsigned raster_lanes() const {return workers_?workers_->lanes():1;}
@@ -24,6 +24,8 @@ private:
     struct List {unsigned pc{},stall{},callback{},status{1},finish{};bool finished{},paused{},started{};std::vector<std::pair<unsigned,unsigned>> stack;};
     struct Callback {unsigned signal{},signal_arg{},finish{},finish_arg{},gp{};};
     struct Pending {unsigned entry{},value{},argument{},gp{};};
+    // A queued list has executable commands now (not paused or waiting at its stall address).
+    bool busy()const{if(queue_.empty())return false;const auto& list=lists_.at(queue_.front());return !list.paused&&!(list.stall&&list.pc==list.stall);}
     struct Vertex {float x{},y{},z{},u{},v{},nx{},ny{},nz{};unsigned color{};};
     Kernel& kernel_;
     DeviceReads reads_;
