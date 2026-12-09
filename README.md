@@ -55,8 +55,9 @@ guest CPU time per list there fell by more than half, reaching about 17 fps. Fou
 SDK patches, CLUT versions that keep the raster queue across palette reloads and shorter
 final raster chunks raised that intro to about 19 fps with four raster lanes; eight lanes,
 which rasterize one batch while the GE decodes the next, reach about 24 fps. Actual walking
-gameplay in the street after that intro runs at about 15 fps with eight lanes. Original
-gameplay speed has not been reached.
+gameplay in the street after that intro runs at about 15–16 fps with eight lanes after
+vectorized skinning and cached per-vertex triangle setup. Original gameplay speed has not
+been reached.
 Performance and sustained correctness remain unresolved.
 
 ## Required experience
