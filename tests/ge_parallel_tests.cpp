@@ -213,11 +213,21 @@ std::vector<std::uint8_t> batch_hazards(unsigned lanes,std::uint64_t& parallel){
     command(0x1e,0);sprite(0,0,64,64,0xff33cc11,0);
     sprite(0,100,8,102,0x00300010,0);                               // F's pixels (alpha is kept stencil) are G's vertices: (16,-208)-(-208,16)
     command(0x10,0x040000);command(0x12,0x800100);command(1,100*row);command(0x55,0xff);command(0x58,0xff);command(4,(6<<16)|2);
+    // Indexed sprites queued across CLUT reloads and a palette format change keep the colors decoded for them.
+    constexpr unsigned indexed=0x08902000,clut_a=0x08903000,clut_b=0x08903040;
+    for(unsigned i=0;i<256;++i)memory.store8(indexed+i,1);
+    memory.store32(clut_a+4,0xff0000ff);memory.store32(clut_b,0x12345678);memory.store32(clut_b+4,0xff00ff00);
+    command(0x10,0x080000);command(0x12,0x80011e);command(0x1e,1);command(0xa0,indexed&0xffffff);command(0xa8,0x080010);command(0xb8,0x0404);command(0xc3,5);command(0xc5,0xff03);
+    command(0xb0,clut_a&0xffffff);command(0xb1,0x080000);command(0xc4,1);sprite(200,0,264,64,0xffffffff,16);
+    command(0xb0,clut_b&0xffffff);command(0xc4,1);sprite(300,0,364,64,0xffffffff,16);
+    command(0xc5,0xff00);sprite(400,0,464,64,0xffffffff,16);
     command(15,0);command(12,0);
     auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
     runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);require(!runtime.stopped());ge.pump();
     parallel=ge.parallel_jobs;std::vector<std::uint8_t> image_bytes(0x200000);memory.device_copy_out(vram,image_bytes);
     require(memory.device_load32(vram+200*row+100*4)==0x000055aa&&memory.device_load32(vram+20*row+20*4)==0xff33cc11&&memory.device_load32(vram)==0xff0000ff&&memory.device_load32(vram+16*row+16*4)==0xff33cc11&&memory.device_load32(vram+100*row)==0xff300010);
+    // Without a stencil test the 8888 alpha (stencil) bits keep the cleared destination's zero.
+    require(memory.device_load32(vram+63*row+200*4)==0x000000ff&&memory.device_load32(vram+300*4)==0x0000ff00&&memory.device_load32(vram+20*row+463*4)==(pspnative::rgba_from_pixel(0x1234,0)&0xffffff));
     return image_bytes;
 }
 int main(){try{

@@ -99,7 +99,7 @@ void GeServices::pump() {
             const unsigned count=op==0x2b?96:op==0x3f?16:12;
             matrices_[start+(index%count)]=std::bit_cast<float>(value<<8);registers_[index_register]=(index+1)%count;break;
         }
-        case 0xc4:{flush_raster();const unsigned bytes=(value&63)*32;if(bytes>palette_.size())throw psprecomp::Error("GE CLUT load exceeds palette capacity");palette_dirty_bytes_=std::max(palette_dirty_bytes_,bytes);if(bytes){const auto source=(registers_[0xb0]&0x00fffff0)|((registers_[0xb1]&0x00ff0000)<<8);kernel_.memory.device_copy_out(source,std::span(palette_).first(bytes));}break;}
+        case 0xc4:{const unsigned bytes=(value&63)*32;if(bytes>palette_.size())throw psprecomp::Error("GE CLUT load exceeds palette capacity");palette_dirty_bytes_=std::max(palette_dirty_bytes_,bytes);if(bytes){const auto source=(registers_[0xb0]&0x00fffff0)|((registers_[0xb1]&0x00ff0000)<<8);hazard(source,bytes);kernel_.memory.device_copy_out(source,std::span(palette_).first(bytes));}break;}
         case 0xea:transfer(value);break;
         default:if(op<0x10||op>0xee)throw psprecomp::Error("Unknown GE command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address));break;
         }}catch(const psprecomp::Error& error){unsupported("GE command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address)+" vertex="+psprecomp::hex32(vertex_address_)+" index="+psprecomp::hex32(index_address_)+": "+error.what());}

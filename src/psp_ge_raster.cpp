@@ -35,10 +35,12 @@ void GeServices::prepare_raster_memory() {
     if(format<4)return;
     const auto palette_format=registers_[0xc5]&3;
     if(palette_dirty_bytes_||decoded_palette_format_!=palette_format){
-        flush_raster();  // batched draws sample the palette decoded for them
+        // Queued draws keep sampling the current version, so the new colors go into a copy.
+        if(!batch_.empty()){const auto queued=decoded_palettes_.back();decoded_palettes_.push_back(queued);}
+        auto& decoded=decoded_palettes_.back();
         // Entries beyond the reloaded prefix keep their bytes, so with an unchanged format their decoded colors stand.
         const unsigned bytes=palette_format==3?4:2,dirty=decoded_palette_format_!=palette_format?unsigned(palette_.size()):palette_dirty_bytes_;
-        for(unsigned i=0;i<(dirty+bytes-1)/bytes;++i){unsigned color=0;for(unsigned j=0;j<bytes;++j)color|=unsigned(palette_[i*bytes+j])<<(8*j);decoded_palette_[i]=rgba_from_pixel(color,palette_format);}
+        for(unsigned i=0;i<(dirty+bytes-1)/bytes;++i){unsigned color=0;for(unsigned j=0;j<bytes;++j)color|=unsigned(palette_[i*bytes+j])<<(8*j);decoded[i]=rgba_from_pixel(color,palette_format);}
         palette_dirty_bytes_=0;decoded_palette_format_=palette_format;
     }
     decoded_palette_size_=palette_format==3?256:512;
@@ -91,6 +93,7 @@ void GeServices::flush_raster(){
     }else rows(batch_first_,batch_last_,counts);
     fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;
     jobs.clear();batch_=std::move(jobs);  // keeps capacity for the next batch
+    while(decoded_palettes_.size()>1)decoded_palettes_.pop_front();
 }
 GeServices::TextureState GeServices::texture_state() const {
     TextureState s;
@@ -105,7 +108,7 @@ GeServices::TextureState GeServices::texture_state() const {
     s.function=registers_[0xc9]&7;s.rgba=registers_[0xc9]&0x100;s.scale=(registers_[0xc9]&0x10000)?2:1;s.environment=registers_[0xca];
     // prepare_raster_memory sizes the view to the last texel of this exact layout.
     if(!s.invalid&&texture_memory_.bytes&&psprecomp::GuestMemory::canonical(s.base)==texture_memory_.address)s.direct=texture_memory_.bytes;
-    s.palette_size=decoded_palette_size_;
+    s.palette_size=decoded_palette_size_;s.palette=decoded_palettes_.back().data();
     return s;
 }
 static_assert(std::endian::native==std::endian::little,"Direct texel loads assume little-endian host memory");
@@ -125,7 +128,7 @@ PSP_NATIVE_FORCEINLINE unsigned GeServices::texel(const TextureState& s,unsigned
     const unsigned index=((value>>((mode>>2)&31))&((mode>>8)&255))|(((mode>>16)&31)<<4);
     const unsigned palette_offset=index*s.palette_bytes,bytes=s.palette_bytes;
     if(palette_offset+bytes>palette_.size())unsupported("GE CLUT index exceeds loaded palette storage");
-    if(index<s.palette_size)return decoded_palette_[index];
+    if(index<s.palette_size)return s.palette[index];
     unsigned color=0;for(unsigned i=0;i<bytes;++i)color|=unsigned(palette_[palette_offset+i])<<(8*i);
     return rgba_from_pixel(color,s.palette_format);
 }

@@ -62,6 +62,7 @@ private:
         unsigned base{},width{},height{},format{},bits{},row_bytes{},mode{},palette_format{},palette_bytes{},function{},scale{},environment{};
         const std::uint8_t* direct{};  // live view covering every texel, or null
         unsigned palette_size{};  // decoded CLUT entries when the primitive was set up
+        const unsigned* palette{};  // the colors decoded for that setup
     };
     ReadView texture_memory_;
     WriteView color_memory_,depth_memory_;
@@ -69,7 +70,9 @@ private:
     bool parallel_raster_{};
     unsigned raster_threads_{};
     std::unique_ptr<RasterWorkers> workers_;
-    std::array<unsigned,512> decoded_palette_{};
+    // Decoded CLUT colors, newest last. Queued draws keep sampling the version decoded for them, so a CLUT
+    // reload does not land the queue; older versions are dropped when it lands.
+    std::deque<std::array<unsigned,512>> decoded_palettes_=std::deque<std::array<unsigned,512>>(1);
     unsigned decoded_palette_format_{UINT32_MAX},decoded_palette_size_{};
     unsigned palette_dirty_bytes_{1024};  // CLUT loads rewrite a prefix of palette_
     std::array<unsigned,256> registers_{};
