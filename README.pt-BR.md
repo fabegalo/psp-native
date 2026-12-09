@@ -53,6 +53,9 @@ que pertencem, então o filme de introdução original apresenta cerca de 30 qua
 decodificados por segundo com áudio ATRAC em tempo real. Lotes de desenhos pequenos
 rasterizados em paralelo por linhas reduziram pela metade o custo do GE por lista na rua
 calma de Gotham, que subiu de cerca de 9 para 14 fps (andando: de cerca de 8 para 11 fps).
+As unidades geradas agora cobrem 4 KiB, porque o MSVC deixava de otimizar unidades de
+16 KiB; o tempo de CPU do guest por lista ali caiu mais da metade, chegando a cerca de
+17 fps parado e 16 fps andando.
 A velocidade original do gameplay ainda não foi atingida. Desempenho e estabilidade
 continuam pendentes.
 

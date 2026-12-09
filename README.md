@@ -50,7 +50,9 @@ frame. Host audio now follows the device playback position and PES timestamps st
 the access unit they belong to, so the original intro movie presents about 30 decoded
 pictures per second with real-time ATRAC audio. Row-parallel batches of small draws halved
 GE time per list in the quiet Gotham street, which rose from about 9 to 14 fps (walking:
-about 8 to 11 fps). Original gameplay speed has not been reached.
+about 8 to 11 fps). Generated units now span 4 KiB because MSVC skipped its optimizer for
+16 KiB units; guest CPU time per list there fell by more than half, reaching about 17 fps
+stationary and 16 fps walking. Original gameplay speed has not been reached.
 Performance and sustained correctness remain unresolved.
 
 ## Required experience

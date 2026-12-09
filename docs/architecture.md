@@ -135,8 +135,8 @@ The third patch sends targets absent from the prepared entry map through exact
 native lookup with their original PC; it never names a nonexistent C++ unit or
 falls back to interpreting instructions. An unresolved target remains an explicit
 runtime stop. These patches repair shared code generation, not game logic.
-Generated module libraries currently use diagnostic `/Od /Ob0` compilation on MSVC;
-optimized builds remain unqualified. Completed preparation transactions are preserved;
+Generated module libraries use `/O2` on MSVC by default (`-Optimization diagnostic`
+selects `/Od /Ob0`); optimized builds remain unqualified. Completed preparation transactions are preserved;
 `prepare.ps1 -Resume <local-cache-directory>` resumes only unfinished local work
 after checking its source identity. Tools are rebuilt incrementally before generation,
 and receipts record their hashes and reject changes to integration inputs mid-run.
@@ -227,11 +227,15 @@ hardware-cycle timing and performance remain unqualified. Firmware PSAR/module
 preparation, original VSH/reset boot, physical Media Engine execution, persistent
 Memory Stick/saves and other hardware profiles remain additional integration work.
 
-MSVC module preparation uses diagnostic `/Od /Ob0` again. The known working
-integration reached the first level with this library and the software runtime;
-the later optimized preparation and renderer changes did not establish equivalent
-images or a measured gameplay speedup. Their visual regression remains under
-investigation. Completed offline libraries can be linked in a clean Release build
+Generated units span 4 KiB of guest code. At 16 KiB, MSVC skipped its optimizer for
+unit functions (warning C4883), so earlier `/O2` libraries still ran unoptimized unit
+code: guest register accesses stayed `std::array::operator[]` calls, and 198 of the
+199 unit functions reserved 157 KB of stack at the median (229 KB at most). At 4 KiB
+the optimizer runs and the largest frames sampled stay under 1 KB; `/w14883` keeps
+any unit it would still skip visible in the preparation log.
+Emitted statements, entry maps and exact cross-unit transfers are unchanged; more
+fixed edges cross units through the existing chaining and dispatch paths. Completed
+offline libraries can be linked in a clean Release build
 with `PSP_NATIVE_REUSE_PREPARED_LIBRARY=ON`. Configuration checks the receipt's
 module/base, library SHA-256, pinned recompiler and complete dependency lock before
 reuse. This does not regenerate code or enable compilation during a session.

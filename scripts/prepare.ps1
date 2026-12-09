@@ -51,7 +51,8 @@ $toolHashes = @('psp_analyze.exe','psp_recomp.exe') | ForEach-Object {
     [pscustomobject]@{path=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $tools $_)).Hash.ToLowerInvariant()}
 }
 Invoke-Checked (Join-Path $tools 'psp_analyze.exe') @((Join-Path $work 'module.elf'),(Join-Path $work 'analysis.json'),$loadAddress)
-Invoke-Checked (Join-Path $tools 'psp_recomp.exe') @((Join-Path $work 'module.elf'),'--auto',(Join-Path $work 'generated'),$loadAddress,'0x4000')
+# MSVC skips /O2 for functions as large as 16 KiB units (C4883); 4 KiB units stay optimized.
+Invoke-Checked (Join-Path $tools 'psp_recomp.exe') @((Join-Path $work 'module.elf'),'--auto',(Join-Path $work 'generated'),$loadAddress,'0x1000')
 Invoke-Checked $CMake @('-S',$root,'-B',$build,'-G','Visual Studio 17 2022','-A','x64',"-DPSP_NATIVE_AOT_DIR=$(Join-Path $work 'generated')")
 Invoke-Checked $CMake @('--build',$build,'--config','Release','--target','psp_prepared_module','--parallel','3')
 Copy-Item -LiteralPath (Join-Path $build 'Release\psp_prepared_module.lib') -Destination (Join-Path $work 'module.lib')
