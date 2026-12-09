@@ -46,7 +46,11 @@ corrigido já chega ao gameplay/HUD original de Gotham pela navegação automati
 comandos temporizados do analógico e X movem Batman e produzem um salto visível.
 Leituras de 16/32 bits da CPU com validação, seleção de filtros iguais e consultas limitadas
 à fila do Windows reduziram custos medidos; o runtime atualizado voltou ao gameplay
-interativo pela automação. Desempenho e estabilidade continuam pendentes.
+interativo pela automação. Relatórios de custo por componente e snapshots de estado por
+desenho no GE reduziram o custo medido do GE por quadro, mas o gameplay em Gotham ainda
+mediu cerca de 10 fps. O áudio do host agora segue a posição de reprodução do dispositivo,
+e o filme de introdução original decodifica vídeo e áudio ATRAC em ritmo de tempo real,
+em vez de cerca de 0,55x. Desempenho e estabilidade continuam pendentes.
 
 ## Experiência obrigatória
 

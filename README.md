@@ -45,6 +45,10 @@ now reaches original Gotham gameplay/HUD through automated menu navigation; time
 analog holds and cross visibly move Batman and produce a jump. Checked wide CPU
 reads, sampling with matching texture filters and bounded Windows message polling reduce measured
 host costs; the updated runtime again reaches interactive gameplay by automation.
+Per-component cost reports and per-draw GE state snapshots lowered measured GE cost per
+frame, but Gotham gameplay still measured about 10 fps. Host audio now follows the device
+playback position, so the original intro movie decodes video and ATRAC audio at real-time
+rates instead of about 0.55x.
 Performance and sustained correctness remain unresolved.
 
 ## Required experience
