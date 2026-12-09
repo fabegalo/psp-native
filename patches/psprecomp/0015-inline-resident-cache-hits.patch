@@ -1,0 +1,77 @@
+diff --git a/include/psprecomp/guest_memory.hpp b/include/psprecomp/guest_memory.hpp
+index 6d0707c..74d5432 100644
+--- a/include/psprecomp/guest_memory.hpp
++++ b/include/psprecomp/guest_memory.hpp
+@@ -85,25 +85,29 @@ public:
+     class AotFastView {
+     public:
+         [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint8_t aot_load8(std::uint32_t address) const {
+-            if(owner_->data_cache_enabled_)return owner_->load8(address);
++            if(owner_->data_cache_enabled_){if(const auto* line=owner_->resident(address,1u))return line->bytes[address&63u];return owner_->load8(address);}
+             const std::uint32_t offset = ram_offset_of_fast(address);
+             if (offset <= ram_limit8_) return ram_data_[offset];
+             return owner_->aot_load8_slow(address);
+         }
+         [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint16_t aot_load16(std::uint32_t address) const {
+-            if(owner_->data_cache_enabled_)return owner_->load16(address);
++            if(owner_->data_cache_enabled_){if(const auto* line=owner_->resident(address,2u))return GuestMemory::read_le16(line->bytes.data()+(address&63u));return owner_->load16(address);}
+             const std::uint32_t offset = ram_offset_of_fast(address);
+             if (offset <= ram_limit16_) return GuestMemory::read_le16(ram_data_ + offset);
+             return owner_->aot_load16_slow(address);
+         }
+         [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint32_t aot_load32(std::uint32_t address) const {
+-            if(owner_->data_cache_enabled_)return owner_->load32(address);
++            if(owner_->data_cache_enabled_){if(const auto* line=owner_->resident(address,4u))return GuestMemory::read_le32(line->bytes.data()+(address&63u));return owner_->load32(address);}
+             const std::uint32_t offset = ram_offset_of_fast(address);
+             if (offset <= ram_limit32_) return GuestMemory::read_le32(ram_data_ + offset);
+             return owner_->aot_load32_slow(address);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store8(std::uint32_t address, std::uint8_t value) const {
+-            if(owner_->data_cache_enabled_){owner_->store8(address,value);return;}
++            // Unwatched hits update the resident line in place after the executable guard, as store8 does.
++            if(owner_->data_cache_enabled_){
++                if(!write_watch_enabled_){owner_->check_write(address,1u);if(auto* line=owner_->resident(address,1u)){line->bytes[address&63u]=value;line->dirty=true;return;}}
++                owner_->store8(address,value);return;
++            }
+             owner_->check_write(address, 1u);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+@@ -117,7 +121,10 @@ public:
+             owner_->aot_store8_slow(address, value);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store16(std::uint32_t address, std::uint16_t value) const {
+-            if(owner_->data_cache_enabled_){owner_->store16(address,value);return;}
++            if(owner_->data_cache_enabled_){
++                if(!write_watch_enabled_){owner_->check_write(address,2u);if(auto* line=owner_->resident(address,2u)){GuestMemory::write_le16(line->bytes.data()+(address&63u),value);line->dirty=true;return;}}
++                owner_->store16(address,value);return;
++            }
+             owner_->check_write(address, 2u);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+@@ -131,7 +138,10 @@ public:
+             owner_->aot_store16_slow(address, value);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store32(std::uint32_t address, std::uint32_t value) const {
+-            if(owner_->data_cache_enabled_){owner_->store32(address,value);return;}
++            if(owner_->data_cache_enabled_){
++                if(!write_watch_enabled_){owner_->check_write(address,4u);if(auto* line=owner_->resident(address,4u)){GuestMemory::write_le32(line->bytes.data()+(address&63u),value);line->dirty=true;return;}}
++                owner_->store32(address,value);return;
++            }
+             owner_->check_write(address, 4u);
+             const std::uint32_t offset = ram_offset_of_fast(address);
+ #if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+@@ -288,6 +298,14 @@ private:
+     mutable CacheStatistics cache_statistics_{};
+     mutable std::uint64_t cache_age_{};
+     [[nodiscard]] bool cached(std::uint32_t address) const noexcept;
++    // Generated code takes resident-line hits inline, with the age and statistics cache_line() gives a hit.
++    // Tags are canonical addresses of cached lines (below 0x20000000, never the scratchpad), so comparing the
++    // raw address leaves uncached segments, kernel aliases, line crossings and misses to the out-of-line path.
++    [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH CacheLine* resident(std::uint32_t address,std::uint32_t length) const noexcept {
++        if((address&63u)+length>64u)return nullptr;
++        for(auto& line:data_cache_[(address>>6)&127u])if(line.valid&&line.address==(address&~63u)){line.age=++cache_age_;++cache_statistics_.hits;return &line;}
++        return nullptr;
++    }
+     // Checks the access range only on a miss: resident lines were range-checked when filled.
+     CacheLine& cache_line(std::uint32_t address,std::size_t length=1u) const;
+     void writeback_line(CacheLine& line) const;

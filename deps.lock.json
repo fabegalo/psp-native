@@ -277,6 +277,17 @@
               "after_sha256": "72128a40cab92509861742fc2d530c1c851639a333317716bf28413b0a75d5ac"
             }
           ]
+        },
+        {
+          "path": "patches/psprecomp/0015-inline-resident-cache-hits.patch",
+          "sha256": "780d7d12795ee00dcec875d3ad9a24de99f458ac84c1daad595ed186f4d04a12",
+          "files": [
+            {
+              "path": "include/psprecomp/guest_memory.hpp",
+              "before_sha256": "e90570e232f5d014282afa65796a0738e58c3118bc469d48c3b00ee60b5946b6",
+              "after_sha256": "5142c3777184219a518879e2cf9959e832fb286e28eb2cf91e641f758778a77c"
+            }
+          ]
         }
       ],
       "source_sha256": {
@@ -288,7 +299,7 @@
         "include/psprecomp/decoder.hpp": "ae0659b0618da2f61e33e7be32269066daa23b71cc14af5698d66b23fd28220d",
         "include/psprecomp/deflate.hpp": "2e4cbb9fce4cdd32cdda09331e4b0094619f88100024d793ca9d6ffc50159c5f",
         "include/psprecomp/elf32.hpp": "958870a314c2856b0920595af6fabea9a6ef50ce0691e53ba4ba4e35793dd21a",
-        "include/psprecomp/guest_memory.hpp": "e90570e232f5d014282afa65796a0738e58c3118bc469d48c3b00ee60b5946b6",
+        "include/psprecomp/guest_memory.hpp": "5142c3777184219a518879e2cf9959e832fb286e28eb2cf91e641f758778a77c",
         "include/psprecomp/nid_registry.hpp": "3d72204ede4798d1ac7710d3b601d5a6aef7beede77be295251534e7e359ffa9",
         "include/psprecomp/program_analysis.hpp": "d8c0dc190fb159bfd5229b261a79233513869101e1a0f015143bdebe9a915dd0",
         "include/psprecomp/runtime.hpp": "5f91009fe1154759d7261c1699cb9f9ae2c700a862df0624a5dd5b4cfb8ba664",

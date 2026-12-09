@@ -164,6 +164,13 @@ the earlier order. All fourteen patches replay from the pinned source with
 intermediate/final hashes verified, and the changed lock again requires a fresh AOT
 preparation.
 
+The fifteenth patch takes resident data-cache hits inline in generated loads and
+stores. Line tags hold canonical addresses of cached lines, so comparing the raw
+address leaves uncached segments, kernel aliases, the scratchpad, line crossings and
+misses to the out-of-line paths. A hit ages the line and counts as `cache_line()`
+did; unwatched stores still pass the executable guard before marking it dirty. All
+fifteen patches replay from the pinned source with intermediate/final hashes verified.
+
 The independently written software GE uses hardware observations documented in the
 [vertex pipeline](https://www.ppsspp.org/docs/psp-hardware/gpu/ge-vertex-pipeline/),
 [lighting](https://www.ppsspp.org/docs/psp-hardware/gpu/lighting/) and

@@ -27,6 +27,13 @@ int main() {
         if (memory.raw_pointer(code,4) || !std::as_const(memory).raw_pointer(code,4)) throw std::runtime_error("Mutable executable pointer exposed");
         memory.aot_store32(code+16,123);
         if(memory.load32(code+16)!=123) throw std::runtime_error("Unprotected data write failed");
+        // Generated stores test the guard before a resident cache line takes the write.
+        memory.enable_data_cache();
+        if(memory.aot_fast_view().aot_load32(code)!=0x03e00008) throw std::runtime_error("Cached code read failed");
+        rejects([&]{memory.aot_fast_view().aot_store32(code,1);});
+        rejects([&]{memory.aot_fast_view().aot_store8(code+3,1);});
+        memory.aot_fast_view().aot_store32(code+32,9);
+        if(memory.aot_fast_view().aot_load32(code+32)!=9) throw std::runtime_error("Cached data write beside code failed");
         std::cout << "CPU aliases, AOT views, bulk writes and mutable pointers preserve executable code\n";
         return 0;
     } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}

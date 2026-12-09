@@ -66,6 +66,21 @@ int main() {
             rejected=false;try{memory.store32(at,1);}catch(const std::exception&){rejected=true;}require(rejected);
             rejected=false;try{(void)memory.load8(at);}catch(const std::exception&){rejected=true;}require(rejected);
         }
+        // AOT views take resident hits inline with cache_line()'s age, statistics and dirty state; misses,
+        // line crossings, uncached aliases and the scratchpad keep the out-of-line paths.
+        memory.dcache_all(true,true);const auto aot_before=memory.cache_statistics();
+        fast.aot_store32(address+3072,0x0badf00d);fast.aot_store16(address+3076,0x4455);fast.aot_store8(address+3078,0x66);
+        require(fast.aot_load32(address+3072)==0x0badf00d&&fast.aot_load16(address+3076)==0x4455&&fast.aot_load8(address+3078)==0x66);
+        fast.aot_store32(0x00010010,7);require(fast.aot_load32(0x00010010)==7);
+        fast.aot_store32((address+3200)|0x40000000,9);require(fast.aot_load32((address+3200)|0x40000000)==9);
+        require(fast.aot_load32((address+3072)|0x80000000u)==0x0badf00d);  // a kernel alias hits the same line out of line
+        const auto aot_after=memory.cache_statistics();require(aot_after.misses==aot_before.misses+1&&aot_after.hits==aot_before.hits+6);
+        require(memory.device_load32(address+3072)==0);memory.dcache_range(address+3072,64,true,false);
+        require(memory.device_load32(address+3072)==0x0badf00d&&memory.device_load32(address+3076)==0x00664455);
+        fast.aot_store32(address+3134,0x11223344);require(fast.aot_load32(address+3134)==0x11223344&&memory.load32(address+3134)==0x11223344);
+        const unsigned way_a=address+0x4000,way_b=way_a+8192,way_c=way_b+8192;  // three tags of one set
+        memory.dcache_all(true,true);fast.aot_store32(way_a,0xa);fast.aot_store32(way_b,0xb);require(fast.aot_load32(way_a)==0xa);
+        fast.aot_store32(way_c,0xc);require(memory.device_load32(way_b)==0xb&&memory.device_load32(way_a)==0);  // the hit kept way_a recent
         memory.store32(address+1024,0x12345678);const auto begin=std::chrono::steady_clock::now();std::uint64_t sum=0;
         for(unsigned i=0;i<1'000'000;++i)sum+=memory.load32(address+1024);
         require(sum==std::uint64_t{0x12345678}*1'000'000);

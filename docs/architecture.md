@@ -297,6 +297,10 @@ Cached CPU accesses check their address range only on a line miss, because a res
 line was range-checked when filled; unwatched stores within one line update it in place
 with the same line state and statistics. Write-watch diagnostics, line crossings and
 executable guards keep the previous paths.
+Generated loads and stores take resident data-cache hits inline with the same line age,
+statistics and dirty state; stores pass the executable guard before marking the line.
+Misses, line crossings, uncached segments, kernel aliases, the scratchpad and write
+watches keep the out-of-line paths.
 
 The host window checks its Windows message queue at most once per millisecond;
 kernel observations can occur much more often. Rendering/presentation, PSP clocks
