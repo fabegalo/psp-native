@@ -87,6 +87,7 @@ void GeServices::flush_raster(){
         if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
         ++parallel_jobs;
         counts=workers_->run(batch_first_,batch_last_,&rows,[](void* context,int begin,int end,RasterCounters& counters){(*static_cast<Rows*>(context))(begin,end,counters);});
+        parallel_pixels+=counts.pixels;
     }else rows(batch_first_,batch_last_,counts);
     fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;
     jobs.clear();batch_=std::move(jobs);  // keeps capacity for the next batch

@@ -101,12 +101,12 @@ int wmain(int argc, wchar_t** argv) {
         storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,pspnative::memory_stick_root);
         bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         // One compact line per second: guest-visible frame rate plus exclusive host cost per component.
-        struct PerfSample {std::chrono::steady_clock::time_point at;pspnative::CostClock::Totals costs;std::uint64_t frames,lists,pixels,triangles,ticks,vblank_waits,cpu,draws,pumps,stalls,avc,pictures,atrac,pcm_submitted,pcm_played;};
+        struct PerfSample {std::chrono::steady_clock::time_point at;pspnative::CostClock::Totals costs;std::uint64_t frames,lists,pixels,triangles,ticks,vblank_waits,cpu,draws,pumps,stalls,avc,pictures,atrac,pcm_submitted,pcm_played,parallel_pixels;};
         auto perf_sample=[&](std::chrono::steady_clock::time_point at){
             FILETIME created{},exited{},kernel_time{},user_time{};GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel_time,&user_time);
             auto ticks100ns=[](FILETIME time){return (std::uint64_t(time.dwHighDateTime)<<32)|time.dwLowDateTime;};
             const auto pcm=audio.statistics();
-            return PerfSample{at,pspnative::CostClock::instance().snapshot(),display.changed_images,ge.completed_lists,ge.pixels,ge.triangles,kernel.ticks,display.vblank_waits,ticks100ns(kernel_time)+ticks100ns(user_time),ge.draws,ge.pumps,ge.stall_breaks,mpeg.avc_units,mpeg.avc_pictures,mpeg.atrac_units,pcm.submitted,pcm.played};
+            return PerfSample{at,pspnative::CostClock::instance().snapshot(),display.changed_images,ge.completed_lists,ge.pixels,ge.triangles,kernel.ticks,display.vblank_waits,ticks100ns(kernel_time)+ticks100ns(user_time),ge.draws,ge.pumps,ge.stall_breaks,mpeg.avc_units,mpeg.avc_pictures,mpeg.atrac_units,pcm.submitted,pcm.played,ge.parallel_pixels};
         };
         const auto session_start=std::chrono::steady_clock::now();auto last_perf=perf_sample(session_start);
         // PSP_NATIVE_HLE_COUNTS prints the most frequent HLE imports of each Perf second.
@@ -123,7 +123,7 @@ int wmain(int argc, wchar_t** argv) {
                 PROCESS_MEMORY_COUNTERS memory{};K32GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory));
                 std::ostringstream line;line<<std::fixed<<std::setprecision(1)<<"Perf: t="<<std::chrono::duration<double>(now-session_start).count()<<" wall_ms="<<wall
                     <<" fps="<<(sample.frames-last_perf.frames)*1000.0/wall<<" lists="<<sample.lists-last_perf.lists<<" vwaits="<<sample.vblank_waits-last_perf.vblank_waits
-                    <<" kpixels="<<(sample.pixels-last_perf.pixels)/1000<<" triangles="<<sample.triangles-last_perf.triangles<<" ticks="<<sample.ticks-last_perf.ticks
+                    <<" kpixels="<<(sample.pixels-last_perf.pixels)/1000<<" parallel_kpixels="<<(sample.parallel_pixels-last_perf.parallel_pixels)/1000<<" triangles="<<sample.triangles-last_perf.triangles<<" ticks="<<sample.ticks-last_perf.ticks
                     <<" draws="<<sample.draws-last_perf.draws<<" pumps="<<sample.pumps-last_perf.pumps<<" stalls="<<sample.stalls-last_perf.stalls
                     <<" avc="<<sample.avc-last_perf.avc<<" pictures="<<sample.pictures-last_perf.pictures<<" atrac="<<sample.atrac-last_perf.atrac<<" video_pts_s="<<mpeg.video_pts/90000.0
                     <<" pcm_in="<<sample.pcm_submitted-last_perf.pcm_submitted<<" pcm_out="<<sample.pcm_played-last_perf.pcm_played;

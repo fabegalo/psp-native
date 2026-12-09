@@ -23,7 +23,7 @@ public:
     std::uint64_t commands{},clears{},draws{};
     std::uint64_t pixels{},colored_pixels{};
     std::uint64_t triangles{},culled_triangles{},fragment_inputs{},colored_inputs{};
-    std::uint64_t parallel_jobs{},completed_lists{},pump_nanoseconds{},pumps{},stall_breaks{};
+    std::uint64_t parallel_jobs{},parallel_pixels{},completed_lists{},pump_nanoseconds{},pumps{},stall_breaks{};
     bool parallel_enabled()const{return parallel_enabled_;}
     // A queued list has executable commands now (not paused or waiting at its stall address).
     bool busy()const{if(queue_.empty())return false;const auto& list=lists_.at(queue_.front());return !list.paused&&!(list.stall&&list.pc==list.stall);}
