@@ -1,4 +1,5 @@
 #include "psp_audio.hpp"
+#include "psp_audio_mixer.hpp"
 #include "psprecomp/common.hpp"
 #define NOMINMAX
 #include <windows.h>
@@ -12,11 +13,11 @@
 
 namespace pspnative {
 struct AudioServices::State {
-    struct Block {std::vector<std::int16_t> pcm;unsigned cursor{};};
-    struct Channel {bool reserved{};unsigned samples{},format{},pending{},left{32768},right{32768};std::deque<Block> blocks;};
-    struct Buffer {WAVEHDR header{};std::array<std::int16_t,512> pcm{};std::array<unsigned,8> consumed{};bool submitted{};};
+    using Block=AudioBlock;
+    using Channel=AudioChannel;
+    struct Buffer {WAVEHDR header{};std::array<std::int16_t,512> pcm{};bool submitted{};};
     std::array<Channel,8> channels;
-    std::array<Buffer,4> buffers;
+    std::array<Buffer,8> buffers;  // the Windows waveOut path sustains 44.1 kHz only with ~2048 queued frames
     mutable std::mutex mutex;
     HWAVEOUT device{};
     std::jthread worker;
@@ -36,22 +37,19 @@ struct AudioServices::State {
         std::cout<<"Audio host PCM opened: 44100 Hz, stereo S16\n";
     }
     void run(std::stop_token stop) {
+        MixerPace pace;std::deque<std::int16_t> mixed;std::uint32_t last_position{};std::uint64_t played{};
         while(!stop.stop_requested()) {
             {
                 std::lock_guard lock(mutex);
+                MMTIME position{};position.wType=TIME_SAMPLES;
+                if(waveOutGetPosition(device,&position,sizeof(position))!=MMSYSERR_NOERROR||(position.wType!=TIME_SAMPLES&&position.wType!=TIME_BYTES)){error="Windows PCM playback position is unavailable";return;}
+                const auto raw=position.wType==TIME_SAMPLES?position.u.sample:position.u.cb;
+                played+=static_cast<std::uint32_t>(raw-last_position)/(position.wType==TIME_SAMPLES?1u:4u);last_position=raw;  // wraps modulo 2^32
+                for(const auto taken:mix_frames(channels,pace.due(played),mixed))stats.played+=taken;
                 for(auto& buffer:buffers) {
+                    if(mixed.size()<buffer.pcm.size())break;
                     if(buffer.submitted && !(buffer.header.dwFlags&WHDR_DONE))continue;
-                    if(buffer.submitted)for(unsigned i=0;i<8;++i) {channels[i].pending-=buffer.consumed[i];stats.played+=buffer.consumed[i];}
-                    buffer.consumed.fill(0);
-                    for(unsigned sample=0;sample<256;++sample) {
-                        int left=0,right=0;
-                        for(unsigned index=0;index<8;++index) {
-                            auto& channel=channels[index];if(channel.blocks.empty())continue;
-                            auto& block=channel.blocks.front();left+=block.pcm[block.cursor*2];right+=block.pcm[block.cursor*2+1];
-                            ++buffer.consumed[index];if(++block.cursor*2==block.pcm.size())channel.blocks.pop_front();
-                        }
-                        buffer.pcm[sample*2]=static_cast<std::int16_t>(std::clamp(left,-32768,32767));buffer.pcm[sample*2+1]=static_cast<std::int16_t>(std::clamp(right,-32768,32767));
-                    }
+                    std::copy_n(mixed.begin(),buffer.pcm.size(),buffer.pcm.begin());mixed.erase(mixed.begin(),mixed.begin()+buffer.pcm.size());
                     if(waveOutWrite(device,&buffer.header,sizeof(WAVEHDR))!=MMSYSERR_NOERROR){error="Windows PCM submission failed";return;}buffer.submitted=true;
                 }
             }

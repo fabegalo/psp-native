@@ -213,7 +213,12 @@ full float24 matrix/plane arithmetic, morphing, patches, antialiasing, compresse
 and precise hardware arithmetic/timing remain unqualified or explicitly unsupported.
 This is not full graphics or gameplay qualification.
 
-Windows PCM output uses one mixed device queue; keyboard/XInput feed controller
+Windows PCM output mixes the eight PSP channels in small steps that follow the device
+playback position, a fixed 2,048 frames ahead, through eight 256-frame waveOut buffers.
+Taking samples frees channel room immediately, so blocking outputs stay at most two
+blocks ahead. Mixing per completed host buffer was rejected: Windows completes them in
+~10-20 ms batches, which emptied short channels and slowed audio-paced guest loops.
+Device time lost to a host stall is not mixed later. Keyboard/XInput feed controller
 sampling. Display reads physical VRAM. Kernel waits, controller sampling and vblank
 currently derive from one monotonic host clock, with a common vblank ratio. Calibrated
 hardware-cycle timing and performance remain unqualified. Firmware PSAR/module
