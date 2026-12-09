@@ -1,6 +1,8 @@
 #include "psp_ge_workers.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <exception>
 #include <mutex>
@@ -8,7 +10,7 @@
 #include <vector>
 #include <cfenv>
 #if defined(_M_X64) || defined(__x86_64__)
-#include <xmmintrin.h>
+#include <emmintrin.h>
 #endif
 
 namespace pspnative {
@@ -18,8 +20,9 @@ struct RasterWorkers::State {
     std::vector<std::thread> workers;
     std::array<RasterCounters,8> counts{};
     bool stopping{};
-    unsigned generation{},active{},lanes{};
-    int next{},last{},chunk{1};
+    unsigned generation{},lanes{};
+    std::atomic<unsigned> active{};  // the caller polls it without the mutex for the last chunks
+    int next{},last{};
     void* context{};
     Function function{};
     std::exception_ptr error;
@@ -28,7 +31,8 @@ struct RasterWorkers::State {
     unsigned mxcsr{};
 #endif
     // Called with the mutex held. Rows are independent, so any chunk order yields the same pixels and counter sums.
-    bool claim(int& begin,int& end){if(next>=last)return false;begin=next;end=next=std::min(last,next+chunk);return true;}
+    // Chunks shrink with the rows left, so the last ones are short and lanes finish close together.
+    bool claim(int& begin,int& end){if(next>=last)return false;begin=next;end=next=std::min(last,next+std::max(1,(last-next)/int(2*lanes)));return true;}
     explicit State(unsigned requested){
         const auto hardware=std::thread::hardware_concurrency();
         lanes=requested?std::clamp(requested,1u,8u):std::clamp(hardware/2,1u,7u);
@@ -63,7 +67,7 @@ RasterWorkers::~RasterWorkers()=default;
 unsigned RasterWorkers::lanes()const{return state_->lanes;}
 RasterCounters RasterWorkers::run(int first,int last,void* context,Function function){
     // Lanes claim row chunks; the caller waits only for chunks already claimed, never for lanes still waking.
-    auto& s=*state_;std::unique_lock lock(s.mutex);s.counts={};s.error=nullptr;s.next=first;s.last=last;s.chunk=std::max(1,(last-first)/int(s.lanes*4));
+    auto& s=*state_;std::unique_lock lock(s.mutex);s.counts={};s.error=nullptr;s.next=first;s.last=last;
     s.context=context;s.function=function;std::fegetenv(&s.environment);
 #if defined(_M_X64) || defined(__x86_64__)
     s.mxcsr=_mm_getcsr();
@@ -73,6 +77,16 @@ RasterCounters RasterWorkers::run(int first,int last,void* context,Function func
     while(s.claim(begin,end)){
         lock.unlock();std::exception_ptr failure;try{function(context,begin,end,s.counts[0]);}catch(...){failure=std::current_exception();}
         lock.lock();if(failure){if(!s.error)s.error=failure;s.next=s.last;}
+    }
+    if(s.active){
+        // Other lanes now hold only short chunks; polling them briefly avoids a kernel wake-up per job.
+        lock.unlock();const auto until=std::chrono::steady_clock::now()+std::chrono::microseconds(100);
+        while(s.active.load(std::memory_order_acquire)&&std::chrono::steady_clock::now()<until){
+#if defined(_M_X64) || defined(__x86_64__)
+            _mm_pause();
+#endif
+        }
+        lock.lock();
     }
     s.done.wait(lock,[&]{return s.active==0;});if(s.error)std::rethrow_exception(s.error);
     RasterCounters total{};for(unsigned i=0;i<s.lanes;++i){const auto& c=s.counts[i];total.inputs+=c.inputs;total.colored_inputs+=c.colored_inputs;total.pixels+=c.pixels;total.colored_pixels+=c.colored_pixels;}return total;

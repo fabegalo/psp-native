@@ -254,14 +254,15 @@ retain all guards. Write-watch diagnostics disable these views. Indexed palettes
 are decoded only after CLUT load/format changes. Optional `PSP_NATIVE_RASTER_THREADS`
 (1–8, default 1) lets the caller and workers claim chunks of independent destination
 rows, preserving primitive order within every row; the caller waits only for chunks
-already claimed, never for a worker still waking. Texture feedback and overlapping
-color/depth writes remain serial. Row-independent draws sharing one color/depth layout
-queue and rasterize as one job. Queued indexed draws keep the CLUT colors decoded for
-them; a reload or format change decodes into a new version. The queue lands first when
-a draw would sample memory it writes or write a texture it samples, when color and
-depth ranges of different draws meet, before clears and transfers, before the GE
-fetches commands, vertices, indices or CLUT entries overlapping queued writes, and
-before pump() returns.
+already claimed, never for a worker still waking. Chunks shrink with the rows left, and
+the caller polls the last ones for up to 100 µs before sleeping. Texture feedback and
+overlapping color/depth writes remain serial. Row-independent draws sharing one
+color/depth layout queue and rasterize as one job. Queued indexed draws keep the CLUT
+colors decoded for them; a reload or format change decodes into a new version. The
+queue lands first when a draw would sample memory it writes or write a texture it
+samples, when color and depth ranges of different draws meet, before clears and
+transfers, before the GE fetches commands, vertices, indices or CLUT entries
+overlapping queued writes, and before pump() returns.
 Workers share canonical memory, inherit the caller's floating environment and join
 before the guest CPU, callbacks or display resume. F8 toggles worker dispatch for
 same-session measurements; it does not change guest code or effects. Default raster
