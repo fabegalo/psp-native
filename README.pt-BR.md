@@ -66,7 +66,7 @@ máquina e esperas ociosas que terminam no próximo prazo do guest, o gameplay p
 andando chega a cerca de 21 fps e a introdução a cerca de 26–27 fps. Executar as listas de
 exibição numa thread do GE ao lado da CPU do guest (A6) elevou o gameplay automatizado,
 parado e andando, a cerca de 29–30 fps. Primitivos de linha, que o gancho desenha, agora são
-rasterizados pela regra de saída do losango; o gancho ainda aguarda confirmação em jogo.
+rasterizados pela regra de saída do losango; o mantenedor confirmou o gancho funcionando em jogo.
 A velocidade original do gameplay ainda não foi atingida. Desempenho e estabilidade
 continuam pendentes.
 
