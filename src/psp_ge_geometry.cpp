@@ -12,6 +12,7 @@ struct Transformed {
     std::array<float,4> position{},color{};
     std::array<float,3> secondary{};
     float u{},v{},q{1},fog{255};
+    unsigned outside{};  // bits for x, y and z beyond +w or below -w
 };
 struct Screen {
     std::int64_t x{},y{};
@@ -74,6 +75,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
             }
         }
         for(float component:v.position)if(!finite(component))unsupported("Nonfinite GE transformed position");
+        if(!through)for(unsigned axis=0;axis<3;++axis)v.outside|=unsigned(v.position[axis]>v.position[3])<<(2*axis)|unsigned(-v.position[axis]>v.position[3])<<(2*axis+1);
         vertices.push_back(v);
     }
     const auto clip1=registers_[0xd4],clip2=registers_[0xd5],region1=registers_[0x15],region2=registers_[0x16];
@@ -84,18 +86,22 @@ void GeServices::geometry(unsigned type,unsigned count) {
     const auto first_triangle=triangle_arena.size();std::uint64_t raster_work=0;
     triangle_arena.reserve(first_triangle+(count>=3?(type==3?count/3:count-2):0));
     int batch_x0=max_x,batch_y0=max_y,batch_x1=min_x,batch_y1=min_y;
+    // Strip and fan triangles share vertices; unclipped triangles project each vertex once per draw.
+    static thread_local std::vector<Screen> screen_cache;static thread_local std::vector<std::uint8_t> screen_states;
+    screen_cache.resize(vertices.size());screen_states.assign(vertices.size(),0);
     auto raster=[&](const Transformed& v0,const Transformed& v1,const Transformed& v2){
         // A triangle clipped against one plane has at most four vertices.
         std::array<Transformed,4> polygon{v0,v1,v2};unsigned polygon_size=3;
         const bool clipping=registers_[0x1c]&1;
         if(!through) {
-            for(unsigned axis=0;axis<3;++axis)for(int sign:{-1,1})if(std::all_of(polygon.begin(),polygon.begin()+polygon_size,[&](const auto& v){return sign*v.position[axis]>v.position[3];}))return;
+            if(v0.outside&v1.outside&v2.outside)return;  // all three lie beyond one plane
             if(!clipping&&std::any_of(polygon.begin(),polygon.begin()+polygon_size,[](const auto& v){return v.position[3]<=0;}))return;
         }
         // GE clips only the near Z plane. Partial X/Y/far-plane crossings retain their geometry.
         auto distance=[](const Transformed& v){return v.position[3]+v.position[2];};
         // With every distance >=0 (NaN fails) the pass below reproduces the polygon unchanged.
-        if(!through&&clipping&&!(distance(v0)>=0&&distance(v1)>=0&&distance(v2)>=0)) {
+        const bool clipped=!through&&clipping&&!(distance(v0)>=0&&distance(v1)>=0&&distance(v2)>=0);
+        if(clipped) {
             std::array<Transformed,4> output;unsigned output_size=0;auto previous=polygon[polygon_size-1];auto previous_distance=distance(previous);
             for(const auto& next:std::span(polygon).first(polygon_size)) {
                 const auto next_distance=distance(next);
@@ -123,7 +129,17 @@ void GeServices::geometry(unsigned type,unsigned count) {
             out.x=static_cast<std::int64_t>(x*16);out.y=static_cast<std::int64_t>(y*16);
             if(!through){out.x-=registers_[0x4c]&0xffff;out.y-=registers_[0x4d]&0xffff;}return out;
         };
-        std::array<Screen,4> projected;for(unsigned i=0;i<polygon_size;++i)projected[i]=screen(polygon[i]);if(invalid_screen)return;
+        std::array<Screen,4> projected;
+        if(clipped)for(unsigned i=0;i<polygon_size;++i)projected[i]=screen(polygon[i]);
+        else {
+            const std::array<const Transformed*,3> corners{&v0,&v1,&v2};
+            for(unsigned i=0;i<3;++i) {
+                const auto index=std::size_t(corners[i]-vertices.data());auto& state=screen_states[index];
+                if(!state){const bool earlier=invalid_screen;invalid_screen=false;screen_cache[index]=screen(*corners[i]);state=invalid_screen?2:1;invalid_screen=earlier;}
+                invalid_screen|=state==2;projected[i]=screen_cache[index];
+            }
+        }
+        if(invalid_screen)return;
         const auto& root=projected[0];
         for(std::size_t i=1;i+1<polygon_size;++i) {
             Screen a=root,b=projected[i],c=projected[i+1];auto area=edge(a,b,c.x,c.y);if(!area)continue;
