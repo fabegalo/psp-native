@@ -183,7 +183,9 @@ Tracks without loop metadata return the real no-loop error. Streamed internal lo
 with a tail still require the second-buffer contract and return that requirement.
 MPEG ring refills execute prepared guest callbacks, preserving GP and full context
 across blocking waits. Packet ownership and bounded video/audio assemblers feed
-guest ES buffers; H.264 pictures and ATRAC PCM return through the shared memory/cache
+guest ES buffers. As in MPEG-2 systems, a PES PTS/DTS belongs only to the first access
+unit commencing in that packet; later units report all-ones timestamps, which original
+movie players extrapolate. H.264 pictures and ATRAC PCM return through the shared memory/cache
 contracts. Original-media probes exercise ring wrap, AVC/ATRAC decoding and cleanup;
 they do not establish playback by the original game's movie loop. MPEG PCM streams,
 YCbCr output and additional decode modes remain unsupported.

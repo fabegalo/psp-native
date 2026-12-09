@@ -77,9 +77,10 @@ void MpegServices::get_au(unsigned type) {
     if(item.unit.bytes.size()>capacity||!kernel_.memory.contains(destination,item.unit.bytes.size()))throw psprecomp::Error("MPEG access unit exceeds its guest ES buffer");
     kernel_.memory.copy_in(destination,item.unit.bytes);
     auto timestamp=[&](unsigned offset,std::uint64_t value){kernel_.memory.store32(au+offset,static_cast<unsigned>(value>>32));kernel_.memory.store32(au+offset+4,static_cast<unsigned>(value));};
-    timestamp(0,item.unit.pts);timestamp(8,item.unit.dts.value_or(UINT64_MAX));kernel_.memory.store32(au+20,static_cast<unsigned>(item.unit.bytes.size()));
+    // -1: the AU carries no PES timestamp of its own.
+    timestamp(0,item.unit.pts.value_or(UINT64_MAX));timestamp(8,item.unit.dts.value_or(UINT64_MAX));kernel_.memory.store32(au+20,static_cast<unsigned>(item.unit.bytes.size()));
     if(attribute)kernel_.memory.store32(attribute,type==0?1:0);
-    if(type==0){++avc_units;video_pts=item.unit.pts;}else ++atrac_units;
+    if(type==0){++avc_units;if(item.unit.pts)video_pts=*item.unit.pts;}else ++atrac_units;
     stream.consumed=item.packet_end;stream.units.pop_front();release_packets(*ctx);kernel_.result(0);
 }
 void MpegServices::write_picture(Context& ctx,unsigned output,unsigned stride,unsigned status) {

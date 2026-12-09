@@ -5,6 +5,15 @@
 
 namespace pspnative {
 namespace {
+// A PES packet's timestamp goes to the first unit commencing in its payload range [offset,end); later units carry none.
+template<class Stamp> const Stamp* take_stamp(std::vector<Stamp>& stamps,std::size_t start) {
+    for(auto& stamp:stamps)if(stamp.offset<=start&&start<stamp.end){stamp.end=0;return &stamp;}
+    return nullptr;
+}
+template<class Stamp> void retire_stamps(std::vector<Stamp>& stamps,std::size_t consumed) {
+    std::erase_if(stamps,[&](const Stamp& stamp){return stamp.end<=consumed;});
+    for(auto& stamp:stamps){stamp.offset=stamp.offset>consumed?stamp.offset-consumed:0;stamp.end-=consumed;}
+}
 unsigned le16(std::span<const std::uint8_t> b,unsigned p) {return b[p]|(unsigned(b[p+1])<<8);}
 unsigned le32(std::span<const std::uint8_t> b,unsigned p) {return le16(b,p)|(le16(b,p+2)<<16);}
 unsigned be16(std::span<const std::uint8_t> b,unsigned p) {return (unsigned(b[p])<<8)|b[p+1];}
@@ -87,7 +96,7 @@ std::vector<MpegPacket> MpegDemux::push(std::span<const std::uint8_t> bytes) {
 }
 std::vector<AvcUnit> AvcAssembler::push(const MpegPacket& packet,bool finish) {
     if(pending_.size()+packet.payload.size()>8*1024*1024)throw psprecomp::Error("AVC access-unit buffer budget exceeded");
-    if(packet.pts)timestamps_.push_back({pending_.size(),*packet.pts,packet.dts});
+    if(packet.pts)timestamps_.push_back({pending_.size(),pending_.size()+packet.payload.size(),*packet.pts,packet.dts});
     pending_.insert(pending_.end(),packet.payload.begin(),packet.payload.end());
     std::vector<std::size_t> starts;
     for(std::size_t i=0;i+3<pending_.size();++i) {
@@ -101,23 +110,17 @@ std::vector<AvcUnit> AvcAssembler::push(const MpegPacket& packet,bool finish) {
     if(finish&&!pending_.empty())starts.push_back(pending_.size());
     std::vector<AvcUnit> units;std::size_t consumed=0;
     for(std::size_t i=1;i<starts.size();++i) {
-        std::optional<std::uint64_t> time,dts;
-        for(const auto& stamp:timestamps_) {if(stamp.offset>starts[i-1])break;time=stamp.pts;dts=stamp.dts;}
-        if(!time)throw psprecomp::Error("AVC access unit has no presentation timestamp");
-        units.push_back({std::vector<std::uint8_t>(pending_.begin()+consumed,pending_.begin()+starts[i]),*time,dts});consumed=starts[i];
+        AvcUnit unit{std::vector<std::uint8_t>(pending_.begin()+consumed,pending_.begin()+starts[i]),{},{}};
+        if(const auto* stamp=take_stamp(timestamps_,starts[i-1])){unit.pts=stamp->pts;unit.dts=stamp->dts;}
+        units.push_back(std::move(unit));consumed=starts[i];
     }
-    if(consumed) {
-        std::optional<Stamp> previous;std::vector<Stamp> kept;
-        for(auto stamp:timestamps_) {if(stamp.offset<=consumed){stamp.offset=0;previous=stamp;}else{stamp.offset-=consumed;kept.push_back(stamp);}}
-        if(previous)kept.insert(kept.begin(),*previous);timestamps_=std::move(kept);
-        pending_.erase(pending_.begin(),pending_.begin()+consumed);
-    }
+    if(consumed){retire_stamps(timestamps_,consumed);pending_.erase(pending_.begin(),pending_.begin()+consumed);}
     return units;
 }
 std::vector<AvcUnit> PsmfAudioAssembler::push(const MpegPacket& packet) {
     if(packet.stream!=0xbd||packet.payload.size()<4)throw psprecomp::Error("Invalid PSMF audio PES header");
     if(pending_.size()+packet.payload.size()-4>65536)throw psprecomp::Error("PSMF audio assembly budget exceeded");
-    if(packet.pts)timestamps_.push_back({pending_.size(),*packet.pts,++stamp_id_});
+    if(packet.pts)timestamps_.push_back({pending_.size(),pending_.size()+packet.payload.size()-4,*packet.pts});
     pending_.insert(pending_.end(),packet.payload.begin()+4,packet.payload.end());
     std::vector<AvcUnit> units;std::size_t consumed=0;
     while(pending_.size()-consumed>=8){
@@ -125,12 +128,11 @@ std::vector<AvcUnit> PsmfAudioAssembler::push(const MpegPacket& packet) {
         if(b[0]!=15||b[1]!=208)throw psprecomp::Error("Invalid PSMF ATRAC sync header");
         const unsigned bytes=((((b[2]&3)<<8)|b[3])+1)*8,total=bytes+8;
         if(total>2112)throw psprecomp::Error("PSMF ATRAC access unit exceeds ES capacity");if(b.size()<total)break;
-        for(const auto& stamp:timestamps_)if(stamp.offset<=consumed&&stamp.id>used_stamp_){used_stamp_=stamp.id;base_pts_=stamp.pts;frames_=0;timed_=true;}
-        if(!timed_)throw psprecomp::Error("PSMF audio has no presentation timestamp");
-        const auto pts=base_pts_+frames_*2048*90000/44100;++frames_;
-        units.push_back({std::vector<std::uint8_t>(b.begin(),b.begin()+total),pts,{}});consumed+=total;
+        AvcUnit unit{std::vector<std::uint8_t>(b.begin(),b.begin()+total),{},{}};
+        if(const auto* stamp=take_stamp(timestamps_,consumed))unit.pts=stamp->pts;
+        units.push_back(std::move(unit));consumed+=total;
     }
-    if(consumed){std::vector<Stamp> kept;std::optional<Stamp> previous;for(auto stamp:timestamps_){if(stamp.offset<=consumed){stamp.offset=0;previous=stamp;}else{stamp.offset-=consumed;kept.push_back(stamp);}}if(previous)kept.insert(kept.begin(),*previous);timestamps_=std::move(kept);pending_.erase(pending_.begin(),pending_.begin()+consumed);}
+    if(consumed){retire_stamps(timestamps_,consumed);pending_.erase(pending_.begin(),pending_.begin()+consumed);}
     return units;
 }
 }

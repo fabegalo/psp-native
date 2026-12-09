@@ -26,14 +26,15 @@ private:
     std::vector<std::uint8_t> pending_;
     bool ended_{};
 };
-struct AvcUnit {std::vector<std::uint8_t> bytes;std::uint64_t pts{};std::optional<std::uint64_t> dts;};
+// MPEG-2 systems: a PES timestamp belongs only to the first access unit commencing in that packet.
+struct AvcUnit {std::vector<std::uint8_t> bytes;std::optional<std::uint64_t> pts,dts;};
 class AvcAssembler {
 public:
     std::vector<AvcUnit> push(const MpegPacket& packet,bool finish=false);
     bool empty() const {return pending_.empty();}
 private:
     std::vector<std::uint8_t> pending_;
-    struct Stamp {std::size_t offset;std::uint64_t pts;std::optional<std::uint64_t> dts;};
+    struct Stamp {std::size_t offset,end;std::uint64_t pts;std::optional<std::uint64_t> dts;};
     std::vector<Stamp> timestamps_;
 };
 class PsmfAudioAssembler {
@@ -42,9 +43,7 @@ public:
     bool empty() const {return pending_.empty();}
 private:
     std::vector<std::uint8_t> pending_;
-    struct Stamp {std::size_t offset;std::uint64_t pts,id;};
+    struct Stamp {std::size_t offset,end;std::uint64_t pts;};
     std::vector<Stamp> timestamps_;
-    std::uint64_t stamp_id_{},used_stamp_{},base_pts_{},frames_{};
-    bool timed_{};
 };
 }

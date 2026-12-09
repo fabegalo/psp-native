@@ -111,9 +111,15 @@ int wmain(int argc,wchar_t** argv) {
         pspnative::MpegPacket fragment;fragment.stream=0xbd;fragment.pts=90000;fragment.payload={0,0,0,0};fragment.payload.insert(fragment.payload.end(),encoded_frame.begin(),encoded_frame.begin()+5);
         require(audio_frames.push(fragment).empty(),"Partial PSMF frame emitted");
         fragment.pts.reset();fragment.payload={0,0,0,0};fragment.payload.insert(fragment.payload.end(),encoded_frame.begin()+5,encoded_frame.end());fragment.payload.insert(fragment.payload.end(),encoded_frame.begin(),encoded_frame.end());
-        const auto assembled=audio_frames.push(fragment);require(assembled.size()==2&&assembled[0].pts==90000&&assembled[1].pts==90000+2048ull*90000/44100&&audio_frames.empty(),"PSMF split-frame or sample-clock timestamp failed");
+        const auto assembled=audio_frames.push(fragment);require(assembled.size()==2&&assembled[0].pts==90000&&!assembled[1].pts&&audio_frames.empty(),"PSMF timestamp must stay with the frame commencing in its packet");
         for(const auto& frame:assembled)require(std::equal(frame.bytes.begin(),frame.bytes.end(),encoded_frame.begin(),encoded_frame.end()),"PSMF frame payload changed");
         fragment.pts=180000;fragment.payload={0,0,0,0};fragment.payload.insert(fragment.payload.end(),encoded_frame.begin(),encoded_frame.end());require(audio_frames.push(fragment).at(0).pts==180000,"New PSMF timestamp was ignored");
+        auto avc_packet=[](std::optional<std::uint64_t> pts,std::optional<std::uint64_t> dts,std::vector<std::uint8_t> payload){pspnative::MpegPacket packet;packet.stream=0xe0;packet.pts=pts;packet.dts=dts;packet.payload=std::move(payload);return packet;};
+        pspnative::AvcAssembler avc_units;
+        const auto stamped=avc_units.push(avc_packet(1000,900,{0,0,0,1,9,0xf0,0x65,1,0,0,0,1,9,0xf0,0x41,2}));
+        const auto unstamped=avc_units.push(avc_packet({},{},{0,0,0,1,9,0xf0,0x41,3}));
+        const auto flushed=avc_units.push(avc_packet(4000,{},{0,0,0,1,9,0xf0,0x41,4}),true);
+        require(stamped.size()==1&&stamped[0].pts==1000&&stamped[0].dts==900&&unstamped.size()==1&&!unstamped[0].pts&&!unstamped[0].dts&&flushed.size()==2&&!flushed[0].pts&&flushed[1].pts==4000,"AVC timestamps must belong only to the first access unit commencing in a PES packet");
         fragment.payload[4]=0;rejected=false;try{audio_frames.push(fragment);}catch(const std::exception&){rejected=true;}require(rejected,"Invalid PSMF frame sync accepted");
         pspnative::H264Decoder decoder(480,272);
         if(argc==1){std::cout<<"RIFF rejection, split PES framing and Windows H.264 initialization passed\n";return 0;}
@@ -139,7 +145,7 @@ int wmain(int argc,wchar_t** argv) {
         pspnative::MpegDemux stream;pspnative::AvcAssembler assembler;unsigned frames=0,submitted=0;
         auto submit=[&](const pspnative::AvcUnit& unit) {
             if(submitted++>=32)return;
-            for(const auto& frame:decoder.submit(unit.bytes,static_cast<std::int64_t>(unit.pts*1000/9))) {
+            for(const auto& frame:decoder.submit(unit.bytes,static_cast<std::int64_t>(unit.pts.value_or(0)*1000/9))) {
                 require(frame.width&&frame.height&&!frame.nv12.empty(),"Empty decoded frame");
                 if(!frames)std::cout<<"Original AVC: "<<frame.width<<'x'<<frame.height<<" stride="<<frame.stride<<'\n';++frames;
             }
