@@ -288,6 +288,17 @@
               "after_sha256": "5142c3777184219a518879e2cf9959e832fb286e28eb2cf91e641f758778a77c"
             }
           ]
+        },
+        {
+          "path": "patches/psprecomp/0016-float-tests-without-classification-calls.patch",
+          "sha256": "e76216a73ab644e6f16023e5f91f7304a03d9c7db18497f2d19b567754d9c7d2",
+          "files": [
+            {
+              "path": "tools/codegen_main.cpp",
+              "before_sha256": "1bdd1a42a010d0ce7efdce0e9b5a185610db77071825cdb779c45d39aedfd9d3",
+              "after_sha256": "62078f382bb3e55c8edc4d93b3c5fde626710c738dd90af30b1fa406cb1354ca"
+            }
+          ]
         }
       ],
       "source_sha256": {
@@ -314,7 +325,7 @@
         "src/sha256.cpp": "9e6a495ecdd79cc380b9a028b0b5b35445a055351d535cde0155d274f49e5d27",
         "tests/test_main.cpp": "063b980e802e0064605546478f57e78294fd220f04447e7c9fade9fd51c4ca3b",
         "tools/analyzer_main.cpp": "389b7a13f1c62784c0e8c12a4aed213e6446cb70861098e1b9ef0fd36c6da516",
-        "tools/codegen_main.cpp": "1bdd1a42a010d0ce7efdce0e9b5a185610db77071825cdb779c45d39aedfd9d3",
+        "tools/codegen_main.cpp": "62078f382bb3e55c8edc4d93b3c5fde626710c738dd90af30b1fa406cb1354ca",
         "tools/dump_function.cpp": "fe444745472037ad61dec2e4924822b8028168dd87b4c2210afe495fbb5c2eda"
       },
       "source_hash_mode": "UTF-8 text with CRLF normalized to LF; patch file hashes remain raw SHA-256"

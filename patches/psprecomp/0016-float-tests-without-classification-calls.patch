@@ -1,0 +1,38 @@
+diff --git a/tools/codegen_main.cpp b/tools/codegen_main.cpp
+index 3c24785..56af59d 100644
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -270,9 +270,11 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
+         out << "    ctx.fpr[" << d.sa << "] = ctx.fpr[" << d.rd << "] - ctx.fpr[" << d.rt << "];\n";
+         break;
+     case psprecomp::OpcodeKind::MulS:
+-        out << "    { const float fs = ctx.fpr[" << d.rd << "]; const float ft = ctx.fpr[" << d.rt << "]; "
+-            << "if ((std::isinf(fs) && ft == 0.0f) || (std::isinf(ft) && fs == 0.0f)) ctx.set_fpr_bits(" << d.sa << ", 0x7FC00000u); "
+-            << "else ctx.fpr[" << d.sa << "] = fs * ft; }\n";
++        // Only inf*0 turns two non-NaN operands into NaN, so testing the product selects the same results
++        // without MSVC's out-of-line isinf on every multiply; NaN operands still propagate as before.
++        out << "    { const float fs = ctx.fpr[" << d.rd << "]; const float ft = ctx.fpr[" << d.rt << "]; const float product = fs * ft; "
++            << "if (product != product && fs == fs && ft == ft) ctx.set_fpr_bits(" << d.sa << ", 0x7FC00000u); "
++            << "else ctx.fpr[" << d.sa << "] = product; }\n";
+         break;
+     case psprecomp::OpcodeKind::DivS:
+         out << "    ctx.fpr[" << d.sa << "] = ctx.fpr[" << d.rd << "] / ctx.fpr[" << d.rt << "];\n";
+@@ -311,7 +313,8 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
+         const std::uint32_t condition = d.word & 0xFu;
+         const std::string fs = "ctx.fpr[" + std::to_string(d.rd) + "]";
+         const std::string ft = "ctx.fpr[" + std::to_string(d.rt) + "]";
+-        const std::string unordered = "(std::isnan(" + fs + ") || std::isnan(" + ft + "))";
++        // Only NaN compares unequal to itself; MSVC's isnan is an out-of-line classification call.
++        const std::string unordered = "(" + fs + " != " + fs + " || " + ft + " != " + ft + ")";
+         std::string expression;
+         switch (condition) {
+         case 0u: case 8u: expression = "false"; break;
+@@ -403,7 +406,7 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
+             << "      ctx.apply_vfpu_source_prefix(vfpu_s, " << length << "u, 0u);\n"
+             << "      const float vfpu_scale = std::ldexp(1.0f, static_cast<int>(" << immediate << "u));\n"
+             << "      for (std::uint32_t vfpu_i = 0; vfpu_i < " << length << "u; ++vfpu_i) {\n"
+-            << "        if (std::isnan(vfpu_s[vfpu_i])) { vfpu_d[vfpu_i] = std::numeric_limits<std::int32_t>::max(); continue; }\n"
++            << "        if (vfpu_s[vfpu_i] != vfpu_s[vfpu_i]) { vfpu_d[vfpu_i] = std::numeric_limits<std::int32_t>::max(); continue; }\n"
+             << "        const double vfpu_scaled = static_cast<double>(vfpu_s[vfpu_i] * vfpu_scale);\n"
+             << "        if (vfpu_scaled > static_cast<double>(std::numeric_limits<std::int32_t>::max())) vfpu_d[vfpu_i] = std::numeric_limits<std::int32_t>::max();\n"
+             << "        else if (vfpu_scaled <= static_cast<double>(std::numeric_limits<std::int32_t>::min())) vfpu_d[vfpu_i] = std::numeric_limits<std::int32_t>::min();\n"

@@ -51,6 +51,16 @@ try {
         $expected = if ($instruction -eq 0x486000FF) { 'rt.memory().memory_barrier();' } else { 'reserved VFPU transfer register' }
         if (-not $unit.Contains($expected) -or $unit.Contains('<255u>')) { throw 'Incorrect VFPU interlock or reserved-register lowering' }
     }
+    # MUL.S keeps Allegrex's default NaN for inf*0 by testing the product (fpu_lowering_tests checks the equivalence).
+    U32 0x100 0x460C6002
+    $generated = Generate 'mul-s'
+    $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+    if (-not $unit.Contains('const float product = fs * ft; if (product != product && fs == fs && ft == ft) ctx.fpr[0] = std::bit_cast<float>(0x7FC00000u); else ctx.fpr[0] = product;') -or $unit.Contains('std::isinf')) { throw 'Unexpected MUL.S lowering' }
+    # C.EQ.S tests NaN operands by self-comparison instead of an out-of-line classification call.
+    U32 0x100 0x46020832
+    $generated = Generate 'c-eq-s'
+    $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+    if (-not $unit.Contains('ctx.set_fpu_condition((!(ctx.fpr[1] != ctx.fpr[1] || ctx.fpr[2] != ctx.fpr[2]) && ctx.fpr[1] == ctx.fpr[2]));') -or $unit.Contains('std::isnan')) { throw 'Unexpected C.EQ.S lowering' }
     foreach ($opcode in @(0x08000000,0x0C000000)) {
         U32 0x100 ($opcode -bor ((0x0880C000 -shr 2) -band 0x03FFFFFF))
         $generated = Generate "unprepared-$opcode"

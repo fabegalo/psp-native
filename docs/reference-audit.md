@@ -171,6 +171,12 @@ misses to the out-of-line paths. A hit ages the line and counts as `cache_line()
 did; unwatched stores still pass the executable guard before marking it dirty. All
 fifteen patches replay from the pinned source with intermediate/final hashes verified.
 
+The sixteenth patch lowers MUL.S, FPU compares and the VFPU float-to-integer NaN test
+without MSVC's out-of-line classification calls: of two non-NaN operands only
+infinity times zero yields NaN, and only NaN compares unequal to itself. MUL.S still
+writes Allegrex's default NaN for that product. All sixteen patches replay with
+intermediate/final hashes verified.
+
 The independently written software GE uses hardware observations documented in the
 [vertex pipeline](https://www.ppsspp.org/docs/psp-hardware/gpu/ge-vertex-pipeline/),
 [lighting](https://www.ppsspp.org/docs/psp-hardware/gpu/lighting/) and
