@@ -49,10 +49,14 @@ Per-component cost reports and per-draw GE state snapshots lowered measured GE c
 frame. Host audio now follows the device playback position and PES timestamps stay with
 the access unit they belong to, so the original intro movie presents about 30 decoded
 pictures per second with real-time ATRAC audio. Row-parallel batches of small draws halved
-GE time per list in the quiet Gotham street, which rose from about 9 to 14 fps (walking:
-about 8 to 11 fps). Generated units now span 4 KiB because MSVC skipped its optimizer for
-16 KiB units; guest CPU time per list there fell by more than half, reaching about 17 fps
-stationary and 16 fps walking. Original gameplay speed has not been reached.
+GE time per list in the Gotham street's in-engine intro cutscene, which rose from about 9 to
+14 fps. Generated units now span 4 KiB because MSVC skipped its optimizer for 16 KiB units;
+guest CPU time per list there fell by more than half, reaching about 17 fps. Four further
+SDK patches, CLUT versions that keep the raster queue across palette reloads and shorter
+final raster chunks raised that intro to about 19 fps with four raster lanes; eight lanes,
+which rasterize one batch while the GE decodes the next, reach about 24 fps. Actual walking
+gameplay in the street after that intro runs at about 15 fps with eight lanes. Original
+gameplay speed has not been reached.
 Performance and sustained correctness remain unresolved.
 
 ## Required experience

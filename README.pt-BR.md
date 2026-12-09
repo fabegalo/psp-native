@@ -51,11 +51,15 @@ desenho no GE reduziram o custo medido do GE por quadro. O áudio do host agora 
 posição de reprodução do dispositivo e os timestamps PES ficam com a unidade de acesso a
 que pertencem, então o filme de introdução original apresenta cerca de 30 quadros
 decodificados por segundo com áudio ATRAC em tempo real. Lotes de desenhos pequenos
-rasterizados em paralelo por linhas reduziram pela metade o custo do GE por lista na rua
-calma de Gotham, que subiu de cerca de 9 para 14 fps (andando: de cerca de 8 para 11 fps).
-As unidades geradas agora cobrem 4 KiB, porque o MSVC deixava de otimizar unidades de
-16 KiB; o tempo de CPU do guest por lista ali caiu mais da metade, chegando a cerca de
-17 fps parado e 16 fps andando.
+rasterizados em paralelo por linhas reduziram pela metade o custo do GE por lista na cena
+de introdução da rua de Gotham, renderizada pelo motor do jogo, que subiu de cerca de 9 para
+14 fps. As unidades geradas agora cobrem 4 KiB, porque o MSVC deixava de otimizar unidades
+de 16 KiB; o tempo de CPU do guest por lista ali caiu mais da metade, chegando a cerca de
+17 fps. Mais quatro patches do SDK, versões da CLUT que mantêm a fila de raster entre
+recargas de paleta e blocos finais de raster menores levaram essa introdução a cerca de
+19 fps com quatro lanes de raster; oito lanes, que rasterizam um lote enquanto o GE
+decodifica o próximo, chegam a cerca de 24 fps. O gameplay real andando pela rua, depois
+dessa introdução, roda a cerca de 15 fps com oito lanes.
 A velocidade original do gameplay ainda não foi atingida. Desempenho e estabilidade
 continuam pendentes.
 
