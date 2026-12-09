@@ -2,6 +2,7 @@
 #include "psp_ge.hpp"
 #include "psp_pixels.hpp"
 #include "psprecomp/common.hpp"
+#include <atomic>
 #include <iostream>
 #include <bit>
 #include <source_location>
@@ -198,5 +199,12 @@ int main(){try{
     const int previous_rounding=std::fegetround();require(std::fesetround(FE_DOWNWARD)==0);
     const auto rounded=workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){volatile double value=1.75;counts.inputs+=static_cast<unsigned>(std::nearbyint(value))*(last-first);});
     require(std::fesetround(previous_rounding)==0&&rounded.inputs==32);
+    // Claimed chunks cover each row once, also when lanes wake after the caller already finished a job.
+    std::array<std::atomic<unsigned>,64> visits{};
+    for(int job=0;job<2000;++job){
+        const int first=job%7,last=first+1+job%57;for(auto& visit:visits)visit=0;
+        const auto covered=workers.run(first,last,&visits,[](void* context,int begin,int end,pspnative::RasterCounters& counts){auto& rows=*static_cast<std::array<std::atomic<unsigned>,64>*>(context);for(int y=begin;y<end;++y)++rows[y];counts.inputs+=end-begin;});
+        require(covered.inputs==unsigned(last-first));for(int y=0;y<64;++y)require(visits[y]==unsigned(y>=first&&y<last));
+    }
     std::cout<<"GE checked/direct/four-lane paths: complete VRAM/depth/stencil and counters match; independent rows, sequential feedback, cache visibility and executable guards passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
