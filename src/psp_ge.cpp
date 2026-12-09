@@ -241,13 +241,14 @@ void GeServices::primitive(unsigned value) {
         else if(format==1){color=((color&255)>>3)|((((color>>8)&255)>>3)<<5)|((((color>>16)&255)>>3)<<10)|((color>>16)&0x8000);if(registers_[0xd3]&0x100)mask|=0x7fff;if(registers_[0xd3]&0x200)mask|=0x8000;}
         else {color=((color&255)>>4)|((((color>>8)&255)>>4)<<4)|((((color>>16)&255)>>4)<<8)|((color>>16)&0xf000);if(registers_[0xd3]&0x100)mask|=0xfff;if(registers_[0xd3]&0x200)mask|=0xf000;}
         // Live views from prepare_raster_memory cover the scissor/region rectangle that bounds this clear.
-        const unsigned bytes=format==3?4:2;const bool clear_depth=registers_[0xd3]&0x400;
+        const unsigned bytes=format==3?4:2,full=format==3?0xffffffffu:0xffffu;const bool clear_depth=registers_[0xd3]&0x400;
         const auto depth_value=static_cast<std::uint16_t>(std::clamp(second.z,0.0f,65535.0f));
         for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
             const auto pixel=y*width+x;const auto address=color_base+pixel*bytes;
             if(mask){
                 if(auto* p=color_memory_.bytes?color_memory_.bytes+std::size_t(pixel)*bytes:nullptr){
-                    unsigned old=unsigned(p[0])|(unsigned(p[1])<<8);if(bytes==4)old|=(unsigned(p[2])<<16)|(unsigned(p[3])<<24);
+                    // A mask covering the whole pixel leaves nothing of the old value.
+                    unsigned old=0;if(mask!=full){old=unsigned(p[0])|(unsigned(p[1])<<8);if(bytes==4)old|=(unsigned(p[2])<<16)|(unsigned(p[3])<<24);}
                     const auto value=(old&~mask)|(color&mask);p[0]=std::uint8_t(value);p[1]=std::uint8_t(value>>8);if(bytes==4){p[2]=std::uint8_t(value>>16);p[3]=std::uint8_t(value>>24);}
                 }else if(format==3)write32(address,(read32(address)&~mask)|(color&mask));else write16(address,(read16(address)&~mask)|(color&mask));
             }
