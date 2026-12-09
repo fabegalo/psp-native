@@ -38,20 +38,20 @@ struct AudioServices::State {
     }
     void run(std::stop_token stop) {
         MixerPace pace;std::deque<std::int16_t> mixed;std::uint32_t last_position{};std::uint64_t played{};
+        // The mutex covers only the guest channels: blocking guest outputs poll it on every scheduler tick, so the
+        // device calls (which can take hundreds of microseconds) run outside it. Only this thread touches buffers.
+        auto fail=[this](const char* reason){std::lock_guard lock(mutex);error=reason;};
         while(!stop.stop_requested()) {
-            {
-                std::lock_guard lock(mutex);
-                MMTIME position{};position.wType=TIME_SAMPLES;
-                if(waveOutGetPosition(device,&position,sizeof(position))!=MMSYSERR_NOERROR||(position.wType!=TIME_SAMPLES&&position.wType!=TIME_BYTES)){error="Windows PCM playback position is unavailable";return;}
-                const auto raw=position.wType==TIME_SAMPLES?position.u.sample:position.u.cb;
-                played+=static_cast<std::uint32_t>(raw-last_position)/(position.wType==TIME_SAMPLES?1u:4u);last_position=raw;  // wraps modulo 2^32
-                for(const auto taken:mix_frames(channels,pace.due(played),mixed))stats.played+=taken;
-                for(auto& buffer:buffers) {
-                    if(mixed.size()<buffer.pcm.size())break;
-                    if(buffer.submitted && !(buffer.header.dwFlags&WHDR_DONE))continue;
-                    std::copy_n(mixed.begin(),buffer.pcm.size(),buffer.pcm.begin());mixed.erase(mixed.begin(),mixed.begin()+buffer.pcm.size());
-                    if(waveOutWrite(device,&buffer.header,sizeof(WAVEHDR))!=MMSYSERR_NOERROR){error="Windows PCM submission failed";return;}buffer.submitted=true;
-                }
+            MMTIME position{};position.wType=TIME_SAMPLES;
+            if(waveOutGetPosition(device,&position,sizeof(position))!=MMSYSERR_NOERROR||(position.wType!=TIME_SAMPLES&&position.wType!=TIME_BYTES)){fail("Windows PCM playback position is unavailable");return;}
+            const auto raw=position.wType==TIME_SAMPLES?position.u.sample:position.u.cb;
+            played+=static_cast<std::uint32_t>(raw-last_position)/(position.wType==TIME_SAMPLES?1u:4u);last_position=raw;  // wraps modulo 2^32
+            {std::lock_guard lock(mutex);for(const auto taken:mix_frames(channels,pace.due(played),mixed))stats.played+=taken;}
+            for(auto& buffer:buffers) {
+                if(mixed.size()<buffer.pcm.size())break;
+                if(buffer.submitted && !(buffer.header.dwFlags&WHDR_DONE))continue;
+                std::copy_n(mixed.begin(),buffer.pcm.size(),buffer.pcm.begin());mixed.erase(mixed.begin(),mixed.begin()+buffer.pcm.size());
+                if(waveOutWrite(device,&buffer.header,sizeof(WAVEHDR))!=MMSYSERR_NOERROR){fail("Windows PCM submission failed");return;}buffer.submitted=true;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
