@@ -88,6 +88,14 @@ int main(){try{
     memory.dcache_range(vertices,112,true,false);
     cursor=list;command(1,vertices&0xffffff);command(0x12,0x1fc);fp(0x42,1);fp(0x45,1);command(0x4c,0);command(0x17,1);command(0x18,1);command(0x53,0);command(0x54,0);command(0x55,0);command(0x56,0xffffff);command(0x57,0);command(0x58,255);command(0x5c,0);command(0x5d,255);command(0x5f,0);fp(0x63,0);fp(0x64,0);fp(0x65,1);command(0x8f,0);command(0x90,0x0000ff);command(0x91,0);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
     require((memory.device_load32(0x04000000)&0xffffff)==0xff);
+    // Each directional light keeps its own per-draw vectors: the light facing away adds nothing from either slot.
+    for(unsigned facing:{1u,0u}){
+        cursor=list;command(1,vertices&0xffffff);command(0x19,1);command(0x60,0);
+        fp(0x63+facing*3,0);fp(0x64+facing*3,0);fp(0x65+facing*3,1);command(0x90+facing*3,0x0000ff);
+        fp(0x66-facing*3,1);fp(0x67-facing*3,0);fp(0x68-facing*3,0);command(0x93-facing*3,0x00ff00);
+        command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff);
+    }
+    cursor=list;command(0x19,0);command(15,0);command(12,0);submit();
     cursor=list;command(1,vertices&0xffffff);command(0x51,1);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0);
     cursor=list;command(1,vertices&0xffffff);command(0x51,0);command(0x5f,0x100);fp(0x7b,2);fp(0x7c,0);fp(0x7d,0);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==74);
     cursor=list;command(1,vertices&0xffffff);command(0x5f,0x200);fp(0x6f,0);fp(0x70,0);fp(0x71,1);fp(0x87,0);fp(0x8b,0.75f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0);

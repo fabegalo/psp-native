@@ -30,7 +30,7 @@ PSP_NATIVE_FORCEINLINE float power(float base,float exponent){
     return std::bit_cast<float>(static_cast<unsigned>(bits));
 }
 }
-std::pair<unsigned,unsigned> GeServices::light(const Vertex& input) const {
+std::pair<unsigned,unsigned> GeServices::light(const Vertex& input,LightCache& cache) const {
     auto reg=[&](unsigned index){return std::bit_cast<float>(registers_[index]<<8);};
     auto channel=[](unsigned color,unsigned c){return (color>>(8*c))&255;};
     Vector model_normal{input.nx,input.ny,input.nz};
@@ -40,7 +40,8 @@ std::pair<unsigned,unsigned> GeServices::light(const Vertex& input) const {
     const auto normal_squared=dot(normal,normal);
     if(!finite(normal_squared)||normal_squared<0)unsupported("Invalid GE transformed normal");
     const auto inverse_normal=normal_squared?1.0f/std::sqrt(normal_squared):0.0f;
-    const auto view=normalized({matrices_[114],matrices_[115],matrices_[116]});
+    if(!(cache.ready&1)){cache.view=normalized({matrices_[114],matrices_[115],matrices_[116]});cache.ready|=1;}
+    const auto& view=cache.view;
     const unsigned flags=registers_[0x53];
     const unsigned ambient=(flags&1)?input.color:registers_[0x55],diffuse=(flags&2)?input.color:registers_[0x56],specular=(flags&4)?input.color:registers_[0x57];
     std::array<unsigned,3> primary{},secondary{};
@@ -48,13 +49,16 @@ std::pair<unsigned,unsigned> GeServices::light(const Vertex& input) const {
     for(unsigned id=0;id<4;++id)if(registers_[0x18+id]&1) {
         const auto mode=registers_[0x5f+id],type=(mode>>8)&3,computation=mode&3;
         if(type>2||computation>2)unsupported("Unimplemented GE light type/computation");
-        Vector direction{};
-        for(unsigned c=0;c<3;++c) {
-            direction[c]=reg(0x63+id*3+c);
-            if(type)direction[c]=f24(float(double(direction[c])-matrices_[105+c]-double(input.x)*matrices_[96+c]-double(input.y)*matrices_[99+c]-double(input.z)*matrices_[102+c]));
+        // Directional lights (type 0) point the same way for every vertex.
+        const unsigned directional=2u<<id;Vector l;float length_squared=0;
+        if(type) {
+            Vector direction{};
+            for(unsigned c=0;c<3;++c)direction[c]=f24(float(double(reg(0x63+id*3+c))-matrices_[105+c]-double(input.x)*matrices_[96+c]-double(input.y)*matrices_[99+c]-double(input.z)*matrices_[102+c]));
+            length_squared=dot(direction,direction);l=normalized(direction);
+        } else {
+            if(!(cache.ready&directional)){cache.direction[id]=normalized({reg(0x63+id*3),reg(0x64+id*3),reg(0x65+id*3)});cache.ready|=directional;}
+            l=cache.direction[id];
         }
-        const auto length_squared=dot(direction,direction);
-        const auto l=normalized(direction);
         float attenuation=1,spot=1;
         if(type) {
             const auto length=length_squared?std::sqrt(length_squared):0.0f;
@@ -65,14 +69,18 @@ std::pair<unsigned,unsigned> GeServices::light(const Vertex& input) const {
         if(type==2) {
             Vector spot_direction{reg(0x6f+id*3),reg(0x70+id*3),reg(0x71+id*3)};
             if(std::any_of(spot_direction.begin(),spot_direction.end(),[](float v){return !finite(v);}))for(auto& v:spot_direction)v=finite(v)?0.0f:std::copysign(1.0f,v);
-            const auto cosine=dot(normalized(spot_direction),l);
+            const unsigned spot_ready=0x200u<<id;
+            if(!(cache.ready&spot_ready)){cache.spot[id]=normalized(spot_direction);cache.ready|=spot_ready;}
+            const auto cosine=dot(cache.spot[id],l);
             spot=cosine<reg(0x8b+id)?0:power(cosine,reg(0x87+id));
         }
         const auto nl=f24(dot(normal,l)*inverse_normal);
         const auto diffuse_factor=computation==2?power(nl,reg(0x5b)):std::max(nl,0.0f);
         float specular_factor=0;
         if(computation==1&&nl>=0) {
-            const auto halfway=normalized({f24(l[0]+view[0]),f24(l[1]+view[1]),f24(l[2]+view[2])});
+            const unsigned halfway_ready=0x20u<<id;
+            if(type||!(cache.ready&halfway_ready)){cache.halfway[id]=normalized({f24(l[0]+view[0]),f24(l[1]+view[1]),f24(l[2]+view[2])});if(!type)cache.ready|=halfway_ready;}
+            const auto& halfway=cache.halfway[id];
             specular_factor=power(f24(dot(normal,halfway)*inverse_normal),reg(0x5b));
         }
         for(unsigned c=0;c<3;++c) {

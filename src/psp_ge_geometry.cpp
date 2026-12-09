@@ -36,6 +36,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
     auto affine=[&](unsigned start,const std::array<float,4>& input){std::array<float,4> result{0,0,0,1};for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col)result[row]+=matrices_[start+col*3+row]*input[col];return result;};
     // Scratch storage reused across draws; raster workers reach it through these local references.
     static thread_local std::vector<Transformed> vertex_scratch;auto& vertices=vertex_scratch;vertices.clear();vertices.reserve(count);
+    LightCache light_cache;
     for(unsigned i=0;i<count;++i) {
         unsigned index=0;if(index_kind){hazard(index_address_,index_kind);index=index_kind==1?kernel_.memory.device_load8(index_address_):read16(index_address_);if(index_address_>UINT32_MAX-index_kind)unsupported("GE index address overflow");index_address_+=index_kind;}
         unsigned stride{};const auto input=vertex(vertex_address_,stride,index);if(!index_kind)vertex_address_+=stride;
@@ -61,7 +62,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
                 v.u*=float(1u<<(registers_[0xb8]&15));v.v*=float(1u<<((registers_[0xb8]>>8)&15));
             }
             if(lighting) {
-                const auto [primary,secondary]=light(input);
+                const auto [primary,secondary]=light(input,light_cache);
                 for(unsigned c=0;c<4;++c)v.color[c]=float((primary>>(8*c))&255);
                 for(unsigned c=0;c<3;++c)v.secondary[c]=float((secondary>>(8*c))&255);
             }
