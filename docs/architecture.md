@@ -306,6 +306,9 @@ self-comparison instead of out-of-line classification calls; MUL.S still writes 
 default NaN when infinity meets zero.
 The per-block scheduler checkpoint stays inline with the same counters and stop checks
 in the same order; one boundary per scheduler interval leaves it.
+A flag per 4 KiB page of main RAM marks protected code and the page before it. Stores
+of at most one page that start on an unflagged page skip the executable range list;
+all other stores keep the exact check.
 
 The host window checks its Windows message queue at most once per millisecond;
 kernel observations can occur much more often. Rendering/presentation, PSP clocks

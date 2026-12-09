@@ -1,0 +1,46 @@
+diff --git a/include/psprecomp/guest_memory.hpp b/include/psprecomp/guest_memory.hpp
+index 74d5432..6845a34 100644
+--- a/include/psprecomp/guest_memory.hpp
++++ b/include/psprecomp/guest_memory.hpp
+@@ -313,7 +313,15 @@ private:
+     struct ProtectedCode { std::uint32_t first; std::uint64_t end; };
+     std::vector<ProtectedCode> protected_code_;
+     [[nodiscard]] bool overlaps_code(std::uint32_t address, std::size_t length) const noexcept;
+-    void check_write(std::uint32_t address, std::size_t length) const;
++    // One flag per 4 KiB page of 64 MiB main RAM that holds protected code or precedes such a page. A store
++    // of at most one page spans its first page and the next, so that one flag decides; longer spans,
++    // addresses outside main RAM and flagged pages keep the exact out-of-line range check.
++    std::array<std::uint8_t, ((64u << 20) >> 12)> code_pages_{};
++    PSPRECOMP_MEMORY_FAST_PATH void check_write(std::uint32_t address, std::size_t length) const {
++        const std::size_t page = (canonical(address) - kPhysicalBase) >> 12;
++        if (length - 1u >= 4096u || page >= code_pages_.size() || code_pages_[page]) check_code_write(address, length);
++    }
++    void check_code_write(std::uint32_t address, std::size_t length) const;
+     enum class Region { Vram, Ram, Scratchpad };
+     struct ResolvedAddress {
+         Region region;
+diff --git a/src/guest_memory.cpp b/src/guest_memory.cpp
+index 67b73d3..b99a804 100644
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -471,7 +471,7 @@ bool GuestMemory::overlaps_code(std::uint32_t address, std::size_t length) const
+         if (first < range.end && (first >= range.first || length > range.first - first)) return true;
+     return false;
+ }
+-void GuestMemory::check_write(std::uint32_t address, std::size_t length) const {
++void GuestMemory::check_code_write(std::uint32_t address, std::size_t length) const {
+     if (overlaps_code(address, length))
+         throw Error("Unprepared executable write at " + hex32(address) + "; offline code variant required");
+ }
+@@ -479,7 +479,10 @@ void GuestMemory::protect_executable(std::uint32_t address, std::size_t length)
+     const auto first = canonical(address);
+     if (first < kPhysicalBase || !contains(first, length) || length > bytes_.size())
+         throw Error("Executable protection outside main RAM at " + hex32(address));
+-    if (length) protected_code_.push_back({first, static_cast<std::uint64_t>(first) + length});
++    if (!length) return;
++    protected_code_.push_back({first, static_cast<std::uint64_t>(first) + length});
++    const std::size_t first_page = (first - kPhysicalBase) >> 12, last_page = (first - kPhysicalBase + length - 1u) >> 12;
++    for (std::size_t page = first_page ? first_page - 1u : 0u; page <= last_page; ++page) code_pages_[page] = 1u;
+ }
+ const std::vector<std::uint8_t> &GuestMemory::vram_bytes() const noexcept { return vram_; }
+ 

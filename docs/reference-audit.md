@@ -181,6 +181,12 @@ The seventeenth keeps the per-block scheduler checkpoint inline with the same co
 and stop checks in the same order, leaving one out-of-line boundary per scheduler
 interval. All seventeen patches replay with intermediate/final hashes verified.
 
+The eighteenth flags each 4 KiB page of main RAM that holds protected code or precedes
+such a page. A store of at most one page whose first page is unflagged skips the
+range list; longer spans, other regions and flagged pages keep the exact check. All
+eighteen patches replay from the pinned source with intermediate/final hashes
+verified, and the changed lock requires a fresh AOT preparation.
+
 The independently written software GE uses hardware observations documented in the
 [vertex pipeline](https://www.ppsspp.org/docs/psp-hardware/gpu/ge-vertex-pipeline/),
 [lighting](https://www.ppsspp.org/docs/psp-hardware/gpu/lighting/) and
