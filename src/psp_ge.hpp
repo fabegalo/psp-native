@@ -146,6 +146,8 @@ private:
         std::array<float,3> secondary{};
     };
     struct RasterTriangle {Screen a,b,c;std::int64_t area;std::array<int,4> bounds;std::array<float,4> flat_color;std::array<float,3> flat_secondary;};
+    // A projected line segment from a to b; flat shading takes the second vertex's colors.
+    struct RasterLine {Screen a,b;std::array<float,4> flat_color;std::array<float,3> flat_secondary;};
     // Per-thread working storage of build(); the machine thread keeps a separate one for serial draws, because
     // a serial draw's hazard can land a batch whose deferred geometry this thread then helps compute.
     struct Scratch {
@@ -154,10 +156,12 @@ private:
     };
     std::unique_ptr<Scratch> serial_scratch_=std::make_unique<Scratch>();
     struct Bounds {int x0,y0,x1,y1;std::uint64_t work;};
-    // Transforms one draw's vertices and appends its visible triangles. indices (count entries) is null for
-    // non-indexed draws; run, when given, holds every referenced vertex from index `lowest` on.
+    // Transforms one draw's vertices and appends its visible triangles (types 3-5) or, into lines, its visible
+    // segments (types 1-2). indices (count entries) is null for non-indexed draws; run, when given, holds every
+    // referenced vertex from index `lowest` on.
     Bounds build(const DrawContext& c,Carry& carry,unsigned type,unsigned count,const std::uint16_t* indices,const std::uint8_t* run,unsigned run_stride,
-        unsigned lowest,unsigned vertex_address,Scratch& scratch,std::vector<RasterTriangle>& out,std::uint64_t& triangle_count,std::uint64_t& culled);
+        unsigned lowest,unsigned vertex_address,Scratch& scratch,std::vector<RasterTriangle>& out,std::uint64_t& triangle_count,std::uint64_t& culled,
+        std::vector<RasterLine>* lines=nullptr);
     // A batched draw whose geometry the lanes compute when its batch starts or flushes.
     struct DeferredDraw {
         std::array<unsigned,256> registers;std::array<float,148> matrices;VertexLayout layout;Carry carry;
@@ -269,6 +273,7 @@ private:
     void primitive(unsigned value);
     void rectangles(unsigned count);
     void geometry(unsigned type,unsigned count);
+    void draw_line(const RasterLine& line,const FragmentState& fragments,const TextureState& textures,int min_x,int min_y,int max_x,int max_y,RasterCounters& counts);
     // Lighting vectors that depend only on registers and matrices, normalized at their first use in a draw (where
     // they may throw) and reused for its later vertices.
     struct LightCache {std::array<float,3> view{};std::array<std::array<float,3>,4> direction{},halfway{},spot{};unsigned ready{};};

@@ -19,7 +19,8 @@ std::array<int,4> scissor(const unsigned* r){
 }
 }
 GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned type,unsigned count,const std::uint16_t* indices,const std::uint8_t* run,unsigned run_stride,
-    unsigned lowest,unsigned vertex_address,Scratch& s,std::vector<RasterTriangle>& out,std::uint64_t& triangle_count,std::uint64_t& culled) {
+    unsigned lowest,unsigned vertex_address,Scratch& s,std::vector<RasterTriangle>& out,std::uint64_t& triangle_count,std::uint64_t& culled,
+    std::vector<RasterLine>* lines) {
     const unsigned* r=c.r;
     const bool through=r[0x12]&(1u<<23),textured=r[0x1e]&1;
     const bool fogged=!through&&(r[0x1f]&1);
@@ -82,10 +83,20 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
     // Strip and fan triangles share vertices; unclipped triangles project each vertex once per draw.
     auto& screen_cache=s.screens;auto& screen_states=s.screen_states;
     screen_cache.resize(vertices.size());screen_states.assign(vertices.size(),0);
+    const bool clipping=r[0x1c]&1;bool invalid_screen=false;
+    auto screen=[&](const Transformed& v){
+        Screen out;out.color=v.color;out.secondary=v.secondary;out.fog=v.fog;out.invw=through?1.0f:1.0f/v.position[3];out.u=v.u*out.invw;out.v=v.v*out.invw;out.q=v.q*out.invw;
+        float x=v.position[0],y=v.position[1];out.z=v.position[2];
+        if(!through){x=x*out.invw*value(0x42)+value(0x45);y=y*out.invw*value(0x43)+value(0x46);out.z=out.z*out.invw*value(0x44)+value(0x47);}
+        if(!finite(x)||!finite(y)||(!through&&(x<0||x>=4096||y<0||y>=4096||(!clipping&&(out.z<0||out.z>=65536))))){invalid_screen=true;return out;}
+        if(through&&(std::abs(x)>65536||std::abs(y)>65536))fail(c,"GE projected vertex exceeds supported fixed-point range");
+        if(!through&&clipping)out.z=std::clamp(out.z,0.0f,65535.0f);
+        out.x=static_cast<std::int64_t>(x*16);out.y=static_cast<std::int64_t>(y*16);
+        if(!through){out.x-=r[0x4c]&0xffff;out.y-=r[0x4d]&0xffff;}return out;
+    };
     auto raster=[&](const Transformed& v0,const Transformed& v1,const Transformed& v2){
         // A triangle clipped against one plane has at most four vertices.
         std::array<Transformed,4> polygon{v0,v1,v2};unsigned polygon_size=3;
-        const bool clipping=r[0x1c]&1;
         if(!through) {
             if(v0.outside&v1.outside&v2.outside)return;  // all three lie beyond one plane
             if(!clipping&&std::any_of(polygon.begin(),polygon.begin()+polygon_size,[](const auto& v){return v.position[3]<=0;}))return;
@@ -111,17 +122,7 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
             polygon=output;polygon_size=output_size;
         }
         if(polygon_size<3)return;
-        bool invalid_screen=false;
-        auto screen=[&](const Transformed& v){
-            Screen out;out.color=v.color;out.secondary=v.secondary;out.fog=v.fog;out.invw=through?1.0f:1.0f/v.position[3];out.u=v.u*out.invw;out.v=v.v*out.invw;out.q=v.q*out.invw;
-            float x=v.position[0],y=v.position[1];out.z=v.position[2];
-            if(!through){x=x*out.invw*value(0x42)+value(0x45);y=y*out.invw*value(0x43)+value(0x46);out.z=out.z*out.invw*value(0x44)+value(0x47);}
-            if(!finite(x)||!finite(y)||(!through&&(x<0||x>=4096||y<0||y>=4096||(!clipping&&(out.z<0||out.z>=65536))))){invalid_screen=true;return out;}
-            if(through&&(std::abs(x)>65536||std::abs(y)>65536))fail(c,"GE projected vertex exceeds supported fixed-point range");
-            if(!through&&clipping)out.z=std::clamp(out.z,0.0f,65535.0f);
-            out.x=static_cast<std::int64_t>(x*16);out.y=static_cast<std::int64_t>(y*16);
-            if(!through){out.x-=r[0x4c]&0xffff;out.y-=r[0x4d]&0xffff;}return out;
-        };
+        invalid_screen=false;
         std::array<Screen,4> projected;
         if(clipped)for(unsigned i=0;i<polygon_size;++i)projected[i]=screen(polygon[i]);
         else {
@@ -150,6 +151,30 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
             bounds.x0=std::min(bounds.x0,x0);bounds.y0=std::min(bounds.y0,y0);bounds.x1=std::max(bounds.x1,x1);bounds.y1=std::max(bounds.y1,y1);
         }
     };
+    if(type<3){
+        // Lines clip only at the near plane and are dropped whole when either end leaves the screen range.
+        auto segment=[&](const Transformed& v0,const Transformed& v1){
+            Transformed p=v0,q=v1;
+            if(!through){
+                if(v0.outside&v1.outside)return;
+                if(!clipping&&(v0.position[3]<=0||v1.position[3]<=0))return;
+                const float d0=v0.position[3]+v0.position[2],d1=v1.position[3]+v1.position[2];
+                if(clipping&&!(d0>=0&&d1>=0)){
+                    if(!(d0>=0)&&!(d1>=0))return;
+                    const float t=d0/(d0-d1);Transformed cut;
+                    for(unsigned k=0;k<4;++k){cut.position[k]=v0.position[k]+(v1.position[k]-v0.position[k])*t;cut.color[k]=v0.color[k]+(v1.color[k]-v0.color[k])*t;}
+                    for(unsigned k=0;k<3;++k)cut.secondary[k]=v0.secondary[k]+(v1.secondary[k]-v0.secondary[k])*t;
+                    cut.fog=v0.fog+(v1.fog-v0.fog)*t;cut.u=v0.u+(v1.u-v0.u)*t;cut.v=v0.v+(v1.v-v0.v)*t;cut.q=v0.q+(v1.q-v0.q)*t;
+                    (d0>=0?q:p)=cut;
+                }
+            }
+            invalid_screen=false;const auto a=screen(p),b=screen(q);if(invalid_screen)return;
+            lines->push_back({a,b,v1.color,v1.secondary});
+        };
+        if(type==1)for(unsigned i=0;i+1<count;i+=2)segment(at(i),at(i+1));
+        else for(unsigned i=1;i<count;++i)segment(at(i-1),at(i));
+        return bounds;
+    }
     if(type==3)for(unsigned i=0;i+2<count;i+=3)raster(at(i),at(i+1),at(i+2));
     else if(type==4)for(unsigned i=2;i<count;++i){if(i&1)raster(at(i-1),at(i-2),at(i));else raster(at(i-2),at(i-1),at(i));}
     else for(unsigned i=2;i<count;++i)raster(at(0),at(i-1),at(i));
@@ -279,7 +304,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
     // Batchable draws leave their geometry to the lanes: they copy the registers and matrices it reads, while
     // the hazard checks above already ran at this point of the list, so later GE writes land first or wait.
     const auto [min_x,min_y,max_x,max_y]=scissor(registers_.data());
-    if(count>=3&&run&&max_x>min_x&&max_y>min_y&&batchable(min_y,max_y,min_x,max_x)){
+    if(type>=3&&count>=3&&run&&max_x>min_x&&max_y>min_y&&batchable(min_y,max_y,min_x,max_x)){
         if(batch_.empty())deferred_used_[arena_]=deferred_pending_[arena_]=0;
         auto& draws=deferred_[arena_];if(deferred_used_[arena_]==draws.size())draws.emplace_back();
         auto& d=draws[deferred_used_[arena_]];
@@ -296,6 +321,18 @@ void GeServices::geometry(unsigned type,unsigned count) {
         ++deferred_draws;queue(min_y,max_y,min_x,max_x,0,body(&d.triangles,0,SIZE_MAX),true);
         return;
     }
+    if(type<3){
+        static thread_local std::vector<RasterLine> segments;segments.clear();std::vector<RasterTriangle> none;
+        build(live,carry_,type,count,index_kind?indices.data():nullptr,run,run_stride,index_kind?lowest:0,vertex_address_,*serial_scratch_,none,triangles,culled_triangles,&segments);
+        if(!index_kind&&count)vertex_address_+=count*run_stride;
+        if(segments.empty())return;
+        if(textured&&((filter&7)>1||((filter>>8)&7)>1))unsupported("GE mipmapped line filtering requires implementation");
+        flush_raster();  // lines draw on this thread, after every earlier primitive
+        const auto fragments=fragment_state();const auto textures=texture_state();RasterCounters counts{};
+        for(const auto& line:segments)draw_line(line,fragments,textures,min_x,min_y,max_x,max_y,counts);
+        fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;
+        return;
+    }
     // Scratch storage reused across draws; batched triangles stay in the arena of their batch until it rasterizes.
     static thread_local std::array<std::vector<RasterTriangle>,2> triangle_arenas;auto& triangle_arena=triangle_arenas[arena_];if(batch_.empty())triangle_arena.clear();
     const auto first_triangle=triangle_arena.size();
@@ -303,5 +340,78 @@ void GeServices::geometry(unsigned type,unsigned count) {
     if(!index_kind&&count)vertex_address_+=count*run_stride;
     const auto last_triangle=triangle_arena.size();if(last_triangle==first_triangle)return;
     raster_rows(bounds.y0,bounds.y1,bounds.x0,bounds.x1,body(&triangle_arena,first_triangle,last_triangle),bounds.work);
+}
+// Pixels of a line follow the diamond-exit rule, as the PPSSPP reference describes it from hardware probes: a pixel
+// is lit when the segment meets its diamond (|ox|+|oy|<8 subpixels from the center; boundary points only with a
+// negative minor offset: y for x-major lines, x for y-major ones) and the end point lies outside it. Attributes
+// interpolate by the signed distance along the major axis; the GE's fixed-point setup reciprocal is not reproduced.
+void GeServices::draw_line(const RasterLine& line,const FragmentState& fragments,const TextureState& textures,int min_x,int min_y,int max_x,int max_y,RasterCounters& counts){
+    const auto& s=line.a;const auto& e=line.b;const std::int64_t dx=e.x-s.x,dy=e.y-s.y;
+    if(!dx&&!dy)return;  // the end point shares the start's diamond: nothing is lit
+    const bool x_major=std::abs(dx)>std::abs(dy),through=registers_[0x12]&(1u<<23),textured=registers_[0x1e]&1;
+    const bool fogged=!through&&(registers_[0x1f]&1),gouraud=registers_[0x50]&1,secondary_color=!through&&(registers_[0x17]&1)&&(registers_[0x5e]&1);
+    const float near_z=float(registers_[0xd6]&0xffff),far_z=float(registers_[0xd7]&0xffff);
+    const unsigned filter=registers_[0xc6],multiplier=textured&&(registers_[0xc9]&0x10000)?2:1;
+    const bool derivatives=textured&&((filter^(filter>>8))&1);
+    const std::pair<float,float> behind_q{float((1u<<(registers_[0xb8]&15))-1),float((1u<<((registers_[0xb8]>>8)&15))-1)};
+    // A boundary point (|ox|+|oy|==8) is inside only on the negative side of the minor axis.
+    auto inside=[&](std::int64_t x,std::int64_t y,int px,int py){
+        const auto ox=x-(std::int64_t(px)*16+8),oy=y-(std::int64_t(py)*16+8),d=std::abs(ox)+std::abs(oy);return d<8||(d==8&&(x_major?oy<0:ox<0));
+    };
+    // The segment meets the closed diamond's four half-planes for t in [lo,hi] (exact fractions). A chord of positive
+    // length is interior unless it runs along an edge, whose points share that edge's offset signs; a single contact
+    // point is on the boundary and decided by its own minor offset.
+    auto crosses=[&](int px,int py){
+        const std::int64_t ox0=s.x-(std::int64_t(px)*16+8),oy0=s.y-(std::int64_t(py)*16+8);
+        std::int64_t lo_n=0,lo_d=1,hi_n=1,hi_d=1;bool along=false;int edge_x=0,edge_y=0;
+        for(const int sx:{1,-1})for(const int sy:{1,-1}){
+            const std::int64_t a=sx*dx+sy*dy,b=8-(sx*ox0+sy*oy0);
+            if(!a){if(b<0)return false;if(!b){along=true;edge_x=sx;edge_y=sy;}}
+            else if(a>0){if(b*hi_d<hi_n*a){hi_n=b;hi_d=a;}}
+            else if(-b*lo_d>lo_n*-a){lo_n=-b;lo_d=-a;}
+        }
+        if(lo_n*hi_d>hi_n*lo_d)return false;
+        if(lo_n*hi_d<hi_n*lo_d)return !along||(x_major?edge_y<0:edge_x<0);
+        const auto ox=ox0*lo_d+lo_n*dx,oy=oy0*lo_d+lo_n*dy;  // the contact point's offsets times lo_d>0
+        return x_major?oy<0:ox<0;
+    };
+    const std::int64_t a0=x_major?s.x:s.y,a1=x_major?e.x:e.y,b0=x_major?s.y:s.x,b1=x_major?e.y:e.x,length=std::abs(a1-a0);
+    const int dir=a1>a0?1:-1;
+    auto floor_div=[](std::int64_t n,std::int64_t d){if(d<0){n=-n;d=-d;}return n>=0?n/d:-((-n+d-1)/d);};
+    const auto steps=length/16,steps1=std::max<std::int64_t>(steps,1);
+    auto uv=[&](double t){
+        const double q=s.q+(e.q-s.q)*t;if(q<=0)return behind_q;
+        return std::pair{float((s.u+(e.u-s.u)*t)/q),float((s.v+(e.v-s.v)*t)/q)};
+    };
+    const int last=int(floor_div(a1,16))+dir;
+    for(int column=int(floor_div(a0,16))-dir;;column+=dir){
+        const std::int64_t center=std::int64_t(column)*16+8;
+        const auto minor=floor_div(b0*(a1-a0)+(center-a0)*(b1-b0),a1-a0);const int row=int(floor_div(minor,16));
+        for(int m=row-1;m<=row+1;++m){
+            const int x=x_major?column:m,y=x_major?m:column;
+            if(x<min_x||x>=max_x||y<min_y||y>=max_y)continue;
+            if(inside(e.x,e.y,x,y)||(!inside(s.x,s.y,x,y)&&!crosses(x,y)))continue;
+            const double t=double(dir>0?center-a0:a0-center)/double(length);
+            const auto z=float(std::clamp(s.z+(e.z-s.z)*t,0.0,65535.0));
+            if(!through&&(z<near_z||z>far_z))continue;
+            unsigned color=0;
+            for(unsigned channel=0;channel<4;++channel){const auto component=gouraud?float(s.color[channel]+(e.color[channel]-s.color[channel])*t):line.flat_color[channel];color|=unsigned(std::min(std::max(component,0.0f),255.0f))<<(8*channel);}
+            // Fog and through-mode texture coordinates advance in whole steps of 16 subpixels.
+            const auto step=std::clamp<std::int64_t>(std::llround(t*double(steps)),0,steps);
+            if(textured){
+                const auto [u,v]=through?uv(double(step)/double(steps1)):uv(t);
+                bool linear=(filter&1)!=0;
+                if(derivatives){const auto [un,vn]=uv(t+16.0/double(length));linear=((filter>>(std::max(std::abs(un-u),std::abs(vn-v))>1?0:8))&1)!=0;}
+                color=shade(textures,color,u,v,linear);
+            }
+            if(secondary_color){
+                unsigned result=color&0xff000000;
+                for(unsigned channel=0;channel<3;++channel){const auto secondary=gouraud?float(s.secondary[channel]+(e.secondary[channel]-s.secondary[channel])*t):line.flat_secondary[channel];result|=std::min(255u,((color>>(8*channel))&255)+unsigned(std::min(std::max(secondary,0.0f),255.0f))*multiplier)<<(8*channel);}color=result;
+            }
+            const unsigned fog=fogged?unsigned(std::min(std::max((double(s.fog)*double(steps1-step)+double(e.fog)*double(step))/double(steps1),0.0),255.0)):255;
+            fragment(fragments,counts,x,y,z,color,fog);
+        }
+        if(column==last)break;
+    }
 }
 }

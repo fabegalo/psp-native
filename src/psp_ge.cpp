@@ -278,7 +278,7 @@ void GeServices::primitive(unsigned value) {
     ++draws;const auto count=value&0xffff,type=(value>>16)&7;
     if(!(registers_[0xd3]&1)) {
         if(type==6&&!(count&1)&&(registers_[0x12]&(1u<<23))&&!((registers_[0x12]>>11)&3)){rectangles(count);return;}
-        if(type>=3&&type<=5){geometry(type,count);return;}
+        if(type>=1&&type<=5){geometry(type,count);return;}
         unsupported("GE shaded primitive requires implementation: prim="+psprecomp::hex32(value));
     }
     if(type!=6||(count&1)||!(registers_[0x12]&(1u<<23))||((registers_[0x12]>>11)&3))throw psprecomp::Error("Unsupported GE clear geometry");

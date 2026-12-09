@@ -61,8 +61,8 @@ also transformed on the lanes, an audio lock no longer blocking the machine thre
 idle sleeps that end at the next guest deadline, stationary and walking gameplay reach
 about 21 fps and the intro about 26–27 fps. Executing display lists on a GE thread beside
 the guest CPU (A6) raised automated stationary and walking gameplay to about 29 fps.
-Line primitives, which the grappling hook draws, are not implemented yet and stop the
-session. Original gameplay speed has not been reached.
+Line primitives, which the grappling hook draws, now rasterize by the diamond-exit rule;
+the hook itself awaits gameplay confirmation. Original gameplay speed has not been reached.
 Performance and sustained correctness remain unresolved.
 
 ## Required experience

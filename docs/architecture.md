@@ -306,6 +306,17 @@ compare both modes byte for byte. F8 toggles worker dispatch for
 same-session measurements; it does not change guest code or effects. Default raster
 memory stays checked pending original-software qualification.
 
+Line lists and strips (types 1 and 2) pair vertices in submission order, clip only at
+the near plane and drop a segment whole when either end leaves the screen range.
+Pixels follow the diamond-exit rule as the audited PPSSPP reference describes it from
+hardware probes (behavior only; no code reused): a pixel is lit when the segment meets
+its diamond, |ox|+|oy|<8 subpixels from the center with boundary points only on the
+negative minor side, and the end point lies outside it. Flat lines take the second
+vertex's colors; attributes interpolate by the distance along the major axis, fog and
+through-mode texture coordinates in whole 16-subpixel steps. The GE's fixed-point setup
+reciprocal, line antialiasing and mipmapped line filtering are not reproduced (the last
+two stop explicitly). Lines draw on the executing thread after earlier batches land.
+
 The 2026-12-08 regression investigation found an unsigned return-type widening in
 the GE's 16-bit fast accessor. A conditional expression combining unsigned depth
 with signed vertex coordinates then promoted negative X/Y/Z to huge positive values.
