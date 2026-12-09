@@ -34,6 +34,7 @@ public:
     bool exited{};
     bool interrupts_enabled{true};
     std::uint64_t ticks{};
+    std::vector<std::string> hle_names;std::vector<std::uint64_t> hle_calls;  // per bound import, in bind order
     bool host_busy{};
     unsigned compiled_sdk{}, compiler_version{}, exit_callback{};
     unsigned pll_mhz{222},cpu_mhz{222},bus_mhz{111};

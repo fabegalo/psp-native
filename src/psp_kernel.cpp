@@ -49,7 +49,9 @@ void Kernel::bind(std::string library,unsigned nid,std::string name,std::functio
     const auto label=library+"::"+name;
     const auto cost=library=="sceAtrac3plus"||library=="sceSasCore"||library=="sceAudio"?Cost::Audio:library=="sceMpeg"?Cost::Video
         :library=="IoFileMgrForUser"||library=="sceUmdUser"?Cost::Io:library=="ThreadManForUser"||library=="SysMemUserForUser"||library=="UtilsForUser"||library=="Kernel_Library"||library=="InterruptManager"?Cost::Kernel:Cost::Other;
-    machine.register_hle(std::move(library),nid,[this,label,cost,function=std::move(function)](auto&,auto& cpu) {
+    const auto slot=hle_names.size();hle_names.push_back(label);hle_calls.push_back(0);
+    machine.register_hle(std::move(library),nid,[this,label,cost,slot,function=std::move(function)](auto&,auto& cpu) {
+        ++hle_calls[slot];
         if(traced_.size()<256 && traced_.insert(label).second) std::cout << "HLE " << label << '\n';
         const auto token=psprecomp::capture_runtime_execution_context();const auto pc=cpu.pc;
         {CostScope scope(cost);function();}

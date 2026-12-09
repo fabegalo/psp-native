@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include "psp_kernel.hpp"
 #include <memory>
 
@@ -7,7 +8,7 @@ class AudioServices {
 public:
     explicit AudioServices(Kernel& kernel);
     ~AudioServices();
-    struct Statistics {std::uint64_t submitted{},played{},nonzero{};};
+    struct Statistics {std::uint64_t submitted{},played{},nonzero{};std::array<std::uint64_t,8> channel_submitted{},channel_samples{};};
     Statistics statistics() const;
 private:
     struct State;

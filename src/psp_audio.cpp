@@ -125,7 +125,7 @@ void AudioServices::output(bool panned,bool blocking) {
             block.pcm[i*2]=static_cast<std::int16_t>((int(l)*int(volume_left))>>15);block.pcm[i*2+1]=static_cast<std::int16_t>((int(r)*int(volume_right))>>15);
             if(block.pcm[i*2]||block.pcm[i*2+1])++state_->stats.nonzero;
         }
-        channel.left=volume_left;channel.right=volume_right;channel.pending+=channel.samples;state_->stats.submitted+=channel.samples;
+        channel.left=volume_left;channel.right=volume_right;channel.pending+=channel.samples;state_->stats.submitted+=channel.samples;state_->stats.channel_submitted[index]+=channel.samples;state_->stats.channel_samples[index]=channel.samples;
         channel.blocks.push_back(std::move(block));return channel.samples;
     };
     if(blocking)kernel_.wait_device(std::move(enqueue));
