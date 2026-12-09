@@ -87,16 +87,19 @@ void MpegServices::write_picture(Context& ctx,unsigned output,unsigned stride,un
     if(ctx.pictures.empty()){kernel_.memory.store32(status,0);return;}
     const auto& picture=ctx.pictures.front();const unsigned bytes=ctx.pixel_format==3?4:2;
     if(stride<picture.width||stride>2048||!kernel_.memory.contains(output,((picture.height-1)*stride+picture.width)*bytes))throw psprecomp::Error("MPEG picture exceeds guest output buffer");
-    kernel_.memory.dcache_range(output,((picture.height-1)*stride+picture.width)*bytes,true,true);
+    const auto extent=((picture.height-1)*stride+picture.width)*bytes;kernel_.memory.dcache_range(output,extent,true,true);
+    // One physical view for the whole picture, as the GE uses for its targets; per-pixel device stores re-resolved each byte.
+    auto* view=kernel_.memory.raw_pointer(psprecomp::GuestMemory::canonical(output)|0x40000000u,extent);
     const auto chroma=std::size_t(picture.stride)*picture.height;
     auto clip=[](int value){return static_cast<unsigned>(std::clamp(value,0,255));};
     for(unsigned y=0;y<picture.height;++y)for(unsigned x=0;x<picture.width;++x){
         const int luma=int(picture.nv12[y*picture.stride+x])-16,u=int(picture.nv12[chroma+(y/2)*picture.stride+(x&~1u)])-128,v=int(picture.nv12[chroma+(y/2)*picture.stride+(x&~1u)+1])-128;
         const bool bt709=picture.matrix==1;
         const auto r=clip((298*luma+(bt709?459:409)*v+128)>>8),g=clip((298*luma-(bt709?55:100)*u-(bt709?136:208)*v+128)>>8),b=clip((298*luma+(bt709?541:516)*u+128)>>8);
-        const auto address=output+(y*stride+x)*bytes;
-        if(ctx.pixel_format==3)kernel_.memory.device_store32(address,r|(g<<8)|(b<<16)|0xff000000);
-        else{const unsigned packed=ctx.pixel_format==0?(r>>3)|((g>>2)<<5)|((b>>3)<<11):ctx.pixel_format==1?(r>>3)|((g>>3)<<5)|((b>>3)<<10)|0x8000:(r>>4)|((g>>4)<<4)|((b>>4)<<8)|0xf000;kernel_.memory.device_store16(address,packed);}
+        const auto offset=(y*stride+x)*bytes;
+        const unsigned packed=ctx.pixel_format==3?r|(g<<8)|(b<<16)|0xff000000:ctx.pixel_format==0?(r>>3)|((g>>2)<<5)|((b>>3)<<11):ctx.pixel_format==1?(r>>3)|((g>>3)<<5)|((b>>3)<<10)|0x8000:(r>>4)|((g>>4)<<4)|((b>>4)<<8)|0xf000;
+        if(view)for(unsigned i=0;i<bytes;++i)view[offset+i]=static_cast<std::uint8_t>(packed>>(8*i));
+        else if(bytes==4)kernel_.memory.device_store32(output+offset,packed);else kernel_.memory.device_store16(output+offset,packed);
     }
     ctx.pictures.pop_front();kernel_.memory.store32(status,1);++avc_pictures;
 }
