@@ -10,6 +10,7 @@ public:
     void pump();
     std::uint64_t read_bytes{};
     std::string last_open;
+    std::string opened;  // distinct paths opened since the last Perf line, '|'-separated, so markers within one second stay visible
 private:
     struct File {
         std::size_t entry{SIZE_MAX};std::uint64_t position{};

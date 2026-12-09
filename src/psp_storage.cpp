@@ -39,6 +39,7 @@ std::int64_t StorageServices::open(const std::string& original,unsigned flags,un
     if(!content_)return std::int32_t(0x80010013);
     const auto normalized=path(original);
     last_open=normalized;
+    if(('|'+opened+'|').find('|'+normalized+'|')==std::string::npos)opened+=(opened.empty()?"":"|")+normalized;
     if((flags&3)!=1||(flags&0x700))return read_only;
     const auto it=paths_.find(normalized);if(it==paths_.end()){last_open+=" (not found)";return not_found;}
     if(!reserved&&files_.size()+directories_.size()>=1024)return std::int32_t(0x80010018);

@@ -129,7 +129,7 @@ int wmain(int argc, wchar_t** argv) {
                     <<" pcm_in="<<sample.pcm_submitted-last_perf.pcm_submitted<<" pcm_out="<<sample.pcm_played-last_perf.pcm_played;
                 {const auto channels=audio.statistics();for(unsigned i=0;i<8;++i)if(const auto submitted=channels.channel_submitted[i]-last_channel_pcm[i])line<<" pcm_ch"<<i<<'x'<<channels.channel_samples[i]<<'='<<submitted;last_channel_pcm=channels.channel_submitted;}
                 for(unsigned i=0;i<sample.costs.size();++i)line<<' '<<pspnative::cost_names[i]<<"_ms="<<(sample.costs[i]-last_perf.costs[i])/1e6;
-                line<<" proc_cpu="<<(sample.cpu-last_perf.cpu)/1e4/wall<<" ws_mb="<<(memory.WorkingSetSize>>20)<<" private_mb="<<(memory.PagefileUsage>>20)<<" last_open="<<storage->last_open<<'\n';
+                line<<" proc_cpu="<<(sample.cpu-last_perf.cpu)/1e4/wall<<" ws_mb="<<(memory.WorkingSetSize>>20)<<" private_mb="<<(memory.PagefileUsage>>20)<<" last_open="<<storage->last_open<<" opened="<<storage->opened<<'\n';storage->opened.clear();
                 std::cout<<line.str();last_perf=sample;
                 if(hle_counts){
                     last_hle_calls.resize(kernel.hle_calls.size());std::vector<std::pair<std::uint64_t,std::size_t>> calls;
