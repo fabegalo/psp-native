@@ -74,7 +74,7 @@ void GeServices::pump() {
         if(!list.started){offset_=0;list.started=true;}
         if(list.stall&&list.pc==list.stall){list.status=3;++stall_breaks;break;}
         list.status=2;const auto address=list.pc;unsigned word{};
-        try{word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(list.stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
+        try{hazard(address,4);word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(list.stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
         recent_commands_[recent_count_++%16]={address,word};const auto op=word>>24,value=word&0x00ffffff;list.pc+=4;++commands;
         registers_[op]=value;
         try{switch(op) {
@@ -99,11 +99,12 @@ void GeServices::pump() {
             const unsigned count=op==0x2b?96:op==0x3f?16:12;
             matrices_[start+(index%count)]=std::bit_cast<float>(value<<8);registers_[index_register]=(index+1)%count;break;
         }
-        case 0xc4:{const unsigned bytes=(value&63)*32;if(bytes>palette_.size())throw psprecomp::Error("GE CLUT load exceeds palette capacity");palette_dirty_bytes_=std::max(palette_dirty_bytes_,bytes);if(bytes){const auto source=(registers_[0xb0]&0x00fffff0)|((registers_[0xb1]&0x00ff0000)<<8);kernel_.memory.device_copy_out(source,std::span(palette_).first(bytes));}break;}
+        case 0xc4:{flush_raster();const unsigned bytes=(value&63)*32;if(bytes>palette_.size())throw psprecomp::Error("GE CLUT load exceeds palette capacity");palette_dirty_bytes_=std::max(palette_dirty_bytes_,bytes);if(bytes){const auto source=(registers_[0xb0]&0x00fffff0)|((registers_[0xb1]&0x00ff0000)<<8);kernel_.memory.device_copy_out(source,std::span(palette_).first(bytes));}break;}
         case 0xea:transfer(value);break;
         default:if(op<0x10||op>0xee)throw psprecomp::Error("Unknown GE command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address));break;
         }}catch(const psprecomp::Error& error){unsupported("GE command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address)+" vertex="+psprecomp::hex32(vertex_address_)+" index="+psprecomp::hex32(index_address_)+": "+error.what());}
     }
+    flush_raster();
     if(commands!=before)++pumps;
     if(!callbacks_pending_.empty()){const auto& callback=callbacks_pending_.front();if(kernel_.interrupt(callback.entry,callback.value,callback.argument,callback.gp))callbacks_pending_.pop_front();}
     pump_nanoseconds+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count();
@@ -119,7 +120,7 @@ GeServices::Vertex GeServices::vertex(unsigned address,unsigned& stride,unsigned
     if(!position_kind)throw psprecomp::Error("GE vertex has no position");
     const auto indexed_address=std::uint64_t(address)+std::uint64_t(index)*stride;
     if(indexed_address>UINT32_MAX||!kernel_.memory.contains(static_cast<unsigned>(indexed_address),stride))throw psprecomp::Error("GE vertex range exceeds physical memory");
-    address=static_cast<unsigned>(indexed_address);
+    address=static_cast<unsigned>(indexed_address);hazard(address,stride);
     // Direct mode decodes the whole vertex from one live range; checked mode keeps per-component device reads.
     const auto* raw=reads_.pointer(address,stride);
     auto read_u8=[&](unsigned p)->std::uint8_t{return raw?raw[p-address]:kernel_.memory.device_load8(p);};
@@ -174,6 +175,7 @@ void GeServices::primitive(unsigned value) {
     const unsigned width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff,format=registers_[0xd2]&3;
     if(!width)throw psprecomp::Error("GE clear has no framebuffer stride");
     const auto color_base=framebuffer(registers_[0x9c],registers_[0x9d]),depth_base=framebuffer(registers_[0x9e],registers_[0x9f]);
+    flush_raster();
     for(unsigned i=0;i<count;i+=2) {
         unsigned stride{};const auto first=vertex(vertex_address_,stride),second=vertex(vertex_address_+stride,stride);vertex_address_+=2*stride;
         const auto clip1=registers_[0xd4],clip2=registers_[0xd5],region1=registers_[0x15],region2=registers_[0x16];
@@ -206,6 +208,7 @@ void GeServices::primitive(unsigned value) {
     ++clears;
 }
 void GeServices::transfer(unsigned value) {
+    flush_raster();
     const unsigned bytes=(value&1)?4:2,width=(registers_[0xee]&1023)+1,height=((registers_[0xee]>>10)&1023)+1;
     const auto source=framebuffer(registers_[0xb2],registers_[0xb3]),destination=framebuffer(registers_[0xb4],registers_[0xb5]);
     const auto source_width=registers_[0xb3]&0x7ff,destination_width=registers_[0xb5]&0x7ff;

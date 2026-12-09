@@ -37,7 +37,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
     // Scratch storage reused across draws; raster workers reach it through these local references.
     static thread_local std::vector<Transformed> vertex_scratch;auto& vertices=vertex_scratch;vertices.clear();vertices.reserve(count);
     for(unsigned i=0;i<count;++i) {
-        unsigned index=0;if(index_kind){index=index_kind==1?kernel_.memory.device_load8(index_address_):read16(index_address_);if(index_address_>UINT32_MAX-index_kind)unsupported("GE index address overflow");index_address_+=index_kind;}
+        unsigned index=0;if(index_kind){hazard(index_address_,index_kind);index=index_kind==1?kernel_.memory.device_load8(index_address_):read16(index_address_);if(index_address_>UINT32_MAX-index_kind)unsupported("GE index address overflow");index_address_+=index_kind;}
         unsigned stride{};const auto input=vertex(vertex_address_,stride,index);if(!index_kind)vertex_address_+=stride;
         Transformed v;v.position={input.x,input.y,input.z,1};v.u=input.u;v.v=input.v;
         for(unsigned channel=0;channel<4;++channel)v.color[channel]=float((input.color>>(8*channel))&255);
@@ -72,8 +72,10 @@ void GeServices::geometry(unsigned type,unsigned count) {
     const auto clip1=registers_[0xd4],clip2=registers_[0xd5],region1=registers_[0x15],region2=registers_[0x16];
     const int min_x=std::max(int(clip1&1023),int(region1&1023)),min_y=std::max(int((clip1>>10)&1023),int((region1>>10)&1023));
     const int max_x=std::min({int(registers_[0x9d]&0x7ff),int((clip2&1023)+1),int((region2&1023)+1)}),max_y=std::min(int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1));
-    static thread_local std::vector<RasterTriangle> triangle_scratch;auto& prepared=triangle_scratch;prepared.clear();std::uint64_t raster_work=0;
-    prepared.reserve(count>=3?(type==3?count/3:count-2):0);
+    // Batched draws keep their triangles here until the batch rasterizes; jobs index it through a captured pointer.
+    static thread_local std::vector<RasterTriangle> triangle_arena;if(batch_.empty())triangle_arena.clear();
+    const auto first_triangle=triangle_arena.size();std::uint64_t raster_work=0;
+    triangle_arena.reserve(first_triangle+(count>=3?(type==3?count/3:count-2):0));
     int batch_x0=max_x,batch_y0=max_y,batch_x1=min_x,batch_y1=min_y;
     auto raster=[&](const Transformed& v0,const Transformed& v1,const Transformed& v2){
         // A triangle clipped against one plane has at most four vertices.
@@ -128,22 +130,23 @@ void GeServices::geometry(unsigned type,unsigned count) {
             const int x1=std::min(max_x,int(std::ceil((std::max(a.x,std::max(b.x,c.x))-8)/16.0))),y1=std::min(max_y,int(std::ceil((std::max(a.y,std::max(b.y,c.y))-8)/16.0)));
             const auto filter=registers_[0xc6];if(textured&&((filter&7)>1||((filter>>8)&7)>1))unsupported("GE mipmapped triangle filtering requires implementation");
             if(x0>=x1||y0>=y1)continue;
-            prepared.push_back({a,b,c,area,{x0,y0,x1,y1},v2.color,v2.secondary});raster_work+=std::uint64_t(x1-x0)*(y1-y0);
+            triangle_arena.push_back({a,b,c,area,{x0,y0,x1,y1},v2.color,v2.secondary});raster_work+=std::uint64_t(x1-x0)*(y1-y0);
             batch_x0=std::min(batch_x0,x0);batch_y0=std::min(batch_y0,y0);batch_x1=std::max(batch_x1,x1);batch_y1=std::max(batch_y1,y1);
         }
     };
     if(type==3)for(unsigned i=0;i+2<count;i+=3)raster(vertices[i],vertices[i+1],vertices[i+2]);
     else if(type==4)for(unsigned i=2;i<count;++i){if(i&1)raster(vertices[i-1],vertices[i-2],vertices[i]);else raster(vertices[i-2],vertices[i-1],vertices[i]);}
     else for(unsigned i=2;i<count;++i)raster(vertices[0],vertices[i-1],vertices[i]);
-    if(prepared.empty())return;
+    const auto last_triangle=triangle_arena.size();if(last_triangle==first_triangle)return;
     const auto fragments=fragment_state();const auto textures=texture_state();
     const bool gouraud=registers_[0x50]&1,secondary_color=lighting&&(registers_[0x5e]&1);
     const float near_z=float(registers_[0xd6]&0xffff),far_z=float(registers_[0xd7]&0xffff);
     const unsigned filter=registers_[0xc6],multiplier=textured&&(registers_[0xc9]&0x10000)?2:1;
     const bool derivatives=textured&&((filter^(filter>>8))&1);
     const std::pair<float,float> behind_q{float((1u<<(registers_[0xb8]&15))-1),float((1u<<((registers_[0xb8]>>8)&15))-1)};
-    raster_rows(batch_y0,batch_y1,batch_x0,batch_x1,[&](int first,int last,RasterCounters& counts){
-        for(const auto& item:prepared){
+    raster_rows(batch_y0,batch_y1,batch_x0,batch_x1,[=,this,arena=&triangle_arena](int first,int last,RasterCounters& counts){
+        for(auto index=first_triangle;index<last_triangle;++index){
+            const auto& item=(*arena)[index];
             const auto& a=item.a;const auto& b=item.b;const auto& c=item.c;const auto area=item.area;
             const auto [x0,y0,x1,y1]=item.bounds;
             const int row_first=std::max(first,y0),row_last=std::min(last,y1);if(row_first>=row_last)continue;

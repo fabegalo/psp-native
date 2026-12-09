@@ -192,6 +192,34 @@ RenderResult render(bool direct_memory,unsigned raster_threads){
     bool write_rejected=false;try{submit();}catch(const psprecomp::Error& error){write_rejected=std::string(error.what()).find("Unprepared executable write")!=std::string::npos;}require(write_rejected&&memory.device_load32(protected_target)==0x12345678);
     return {memory.vram_bytes(),memory.bytes(),{ge.fragment_inputs,ge.colored_inputs,ge.pixels,ge.colored_pixels,ge.commands,ge.draws,ge.triangles,ge.completed_lists}};
 }
+// Batched draws: textures and vertices written earlier in the batch, and a texture an earlier draw still reads, keep serial results.
+std::vector<std::uint8_t> batch_hazards(unsigned lanes,std::uint64_t& parallel){
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
+    auto& memory=runtime.memory();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,true,lanes);
+    constexpr unsigned list=0x08900000,vertices=0x08901000,vram=0x04000000,row=512*4;
+    for(unsigned y=0;y<272;++y)for(unsigned x=0;x<64;++x)memory.device_store32(vram+y*row+x*4,0xff000000|(y<<8)|x);
+    unsigned cursor=list,vertex=vertices;auto command=[&](unsigned op,unsigned value){memory.store32(cursor,(op<<24)|(value&0xffffff));cursor+=4;};
+    auto sprite=[&](unsigned x0,unsigned y0,unsigned x1,unsigned y1,unsigned color,unsigned uv){
+        command(1,vertex&0xffffff);
+        for(const auto& [x,y,u]:{std::array{x0,y0,0u},std::array{x1,y1,uv}}){memory.store16(vertex,u);memory.store16(vertex+2,u);memory.store32(vertex+4,color);memory.store16(vertex+8,x);memory.store16(vertex+10,y);memory.store16(vertex+12,0);vertex+=16;}
+        command(4,(6<<16)|2);
+    };
+    command(0x10,0x080000);command(0x12,0x80011e);command(0x15,0);command(0x16,511|(271<<10));command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0xd4,0);command(0xd5,511|(271<<10));
+    command(0xa8,0x040200);command(0xb8,0x0606);command(0xc3,3);command(0xc6,0);command(0xc7,0);command(0xc9,0x100);
+    command(0x1e,0);sprite(500,270,502,272,0xff123456,0);sprite(500,270,502,272,0xff123456,0);  // the first-rectangle log flushes until a pixel lands
+    sprite(0,200,64,264,0xff0055aa,0);                              // A writes rows 200-263
+    command(0x1e,1);command(0xa0,0x064000);sprite(0,0,64,64,0xffffffff,64);  // B samples A's rows
+    command(0xa0,0);sprite(100,200,164,264,0xffffffff,64);          // C samples B's rows 0-63, which D then overwrites
+    command(0x1e,0);sprite(0,0,64,64,0xff33cc11,0);
+    sprite(0,100,8,102,0x00300010,0);                               // F's pixels (alpha is kept stencil) are G's vertices: (16,-208)-(-208,16)
+    command(0x10,0x040000);command(0x12,0x800100);command(1,100*row);command(0x55,0xff);command(0x58,0xff);command(4,(6<<16)|2);
+    command(15,0);command(12,0);
+    auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
+    runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);require(!runtime.stopped());ge.pump();
+    parallel=ge.parallel_jobs;std::vector<std::uint8_t> image_bytes(0x200000);memory.device_copy_out(vram,image_bytes);
+    require(memory.device_load32(vram+200*row+100*4)==0x000055aa&&memory.device_load32(vram+20*row+20*4)==0xff33cc11&&memory.device_load32(vram)==0xff0000ff&&memory.device_load32(vram+16*row+16*4)==0xff33cc11&&memory.device_load32(vram+100*row)==0xff300010);
+    return image_bytes;
+}
 int main(){try{
     const auto reference=render(false,1),direct=render(true,1),parallel=render(true,4);require(reference.vram==direct.vram&&reference.vram==parallel.vram&&reference.ram==direct.ram&&reference.ram==parallel.ram&&reference.counts==direct.counts&&reference.counts==parallel.counts);
     pspnative::RasterWorkers workers(4);bool failed=false;try{workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){if(first)throw std::runtime_error("worker failure");counts.inputs+=last-first;});}catch(const std::runtime_error&){failed=true;}require(failed);
@@ -199,6 +227,7 @@ int main(){try{
     const int previous_rounding=std::fegetround();require(std::fesetround(FE_DOWNWARD)==0);
     const auto rounded=workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){volatile double value=1.75;counts.inputs+=static_cast<unsigned>(std::nearbyint(value))*(last-first);});
     require(std::fesetround(previous_rounding)==0&&rounded.inputs==32);
+    std::uint64_t batched{};const auto serial_image=batch_hazards(1,batched);require(batched==0);require(batch_hazards(4,batched)==serial_image&&batched>0);
     // Claimed chunks cover each row once, also when lanes wake after the caller already finished a job.
     std::array<std::atomic<unsigned>,64> visits{};
     for(int job=0;job<2000;++job){

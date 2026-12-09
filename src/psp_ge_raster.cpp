@@ -35,6 +35,7 @@ void GeServices::prepare_raster_memory() {
     if(format<4)return;
     const auto palette_format=registers_[0xc5]&3;
     if(palette_dirty_bytes_||decoded_palette_format_!=palette_format){
+        flush_raster();  // batched draws sample the palette decoded for them
         // Entries beyond the reloaded prefix keep their bytes, so with an unchanged format their decoded colors stand.
         const unsigned bytes=palette_format==3?4:2,dirty=decoded_palette_format_!=palette_format?unsigned(palette_.size()):palette_dirty_bytes_;
         for(unsigned i=0;i<(dirty+bytes-1)/bytes;++i){unsigned color=0;for(unsigned j=0;j<bytes;++j)color|=unsigned(palette_[i*bytes+j])<<(8*j);decoded_palette_[i]=rgba_from_pixel(color,palette_format);}
@@ -55,6 +56,41 @@ bool GeServices::independent_rows(int first,int last,int left,int right)const{
     if(registers_[0x1e]&1){const auto base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);const Range texture{base,base+texture_memory_.size};if(overlaps(texture,color)||((registers_[0x23]&1)&&overlaps(texture,depth)))return false;}
     return true;
 }
+void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,std::function<void(int,int,RasterCounters&)> body){
+    const unsigned width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff,bytes=(registers_[0xd2]&3)==3?4:2;
+    const bool depth=registers_[0x23]&1;
+    auto rows=[&](const WriteView& view,unsigned stride,unsigned size){const auto base=reinterpret_cast<std::uintptr_t>(view.bytes);return Span{base+(std::size_t(first)*stride+left)*size,base+(std::size_t(last-1)*stride+right)*size};};
+    const Span color=rows(color_memory_,width,bytes),depth_rows=depth?rows(depth_memory_,depth_width,2):Span{};
+    const auto texture_base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);
+    const Span texture=(registers_[0x1e]&1)?Span{texture_base,texture_base+texture_memory_.size}:Span{};
+    // Equal layouts map a row to the same bytes in every job, so the lane owning a row makes all its writes in order.
+    const std::array<std::uintptr_t,5> layout{reinterpret_cast<std::uintptr_t>(color_memory_.bytes),width,bytes,depth?reinterpret_cast<std::uintptr_t>(depth_memory_.bytes):0,depth?depth_width:0};
+    // Rows of different jobs may also meet through color/depth aliasing or a texture another job writes or reads.
+    if(!batch_.empty()&&(!std::equal(layout.begin(),layout.begin()+3,batch_layout_.begin())||(depth&&batch_layout_[3]&&(batch_layout_[3]!=layout[3]||batch_layout_[4]!=layout[4]))
+        ||overlaps(texture,batch_color_)||overlaps(texture,batch_depth_)||overlaps(color,batch_textures_)||overlaps(depth_rows,batch_textures_)
+        ||overlaps(color,batch_depth_)||overlaps(depth_rows,batch_color_)))flush_raster();
+    auto hull=[](Span a,Span b){return a.first==a.last?b:b.first==b.last?a:Span{std::min(a.first,b.first),std::max(a.last,b.last)};};
+    if(batch_.empty()){batch_layout_=layout;batch_color_=batch_depth_=batch_textures_={};batch_first_=first;batch_last_=last;batch_work_=0;}
+    else if(depth&&!batch_layout_[3]){batch_layout_[3]=layout[3];batch_layout_[4]=layout[4];}
+    batch_color_=hull(batch_color_,color);batch_depth_=hull(batch_depth_,depth_rows);batch_textures_=hull(batch_textures_,texture);
+    batch_first_=std::min(batch_first_,first);batch_last_=std::max(batch_last_,last);batch_work_+=work;
+    batch_.push_back({first,last,std::move(body)});
+}
+void GeServices::flush_raster(){
+    if(batch_.empty())return;
+    auto jobs=std::move(batch_);batch_.clear();  // a throwing job leaves no stale batch
+    // Lanes claim row chunks of the whole batch; within each row, jobs keep primitive order.
+    auto rows=[&jobs](int begin,int end,RasterCounters& counts){for(auto& job:jobs){const int first=std::max(begin,job.first),last=std::min(end,job.last);if(first<last)job.body(first,last,counts);}};
+    using Rows=decltype(rows);
+    RasterCounters counts{};
+    if(batch_last_-batch_first_>=8&&batch_work_>=4096){
+        if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
+        ++parallel_jobs;
+        counts=workers_->run(batch_first_,batch_last_,&rows,[](void* context,int begin,int end,RasterCounters& counters){(*static_cast<Rows*>(context))(begin,end,counters);});
+    }else rows(batch_first_,batch_last_,counts);
+    fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;
+    jobs.clear();batch_=std::move(jobs);  // keeps capacity for the next batch
+}
 GeServices::TextureState GeServices::texture_state() const {
     TextureState s;
     const auto size=registers_[0xb8],stride=registers_[0xa8]&0x7ff;
@@ -68,6 +104,7 @@ GeServices::TextureState GeServices::texture_state() const {
     s.function=registers_[0xc9]&7;s.rgba=registers_[0xc9]&0x100;s.scale=(registers_[0xc9]&0x10000)?2:1;s.environment=registers_[0xca];
     // prepare_raster_memory sizes the view to the last texel of this exact layout.
     if(!s.invalid&&texture_memory_.bytes&&psprecomp::GuestMemory::canonical(s.base)==texture_memory_.address)s.direct=texture_memory_.bytes;
+    s.palette_size=decoded_palette_size_;
     return s;
 }
 static_assert(std::endian::native==std::endian::little,"Direct texel loads assume little-endian host memory");
@@ -87,7 +124,7 @@ PSP_NATIVE_FORCEINLINE unsigned GeServices::texel(const TextureState& s,unsigned
     const unsigned index=((value>>((mode>>2)&31))&((mode>>8)&255))|(((mode>>16)&31)<<4);
     const unsigned palette_offset=index*s.palette_bytes,bytes=s.palette_bytes;
     if(palette_offset+bytes>palette_.size())unsupported("GE CLUT index exceeds loaded palette storage");
-    if(index<decoded_palette_size_)return decoded_palette_[index];
+    if(index<s.palette_size)return decoded_palette_[index];
     unsigned color=0;for(unsigned i=0;i<bytes;++i)color|=unsigned(palette_[palette_offset+i])<<(8*i);
     return rgba_from_pixel(color,s.palette_format);
 }
@@ -138,6 +175,7 @@ void GeServices::rectangles(unsigned count) {
     const auto fragments=fragment_state();const auto textures=texture_state();
     for(unsigned i=0;i<count;i+=2) {
         unsigned stride{};const auto a=vertex(vertex_address_,stride),b=vertex(vertex_address_+stride,stride);vertex_address_+=2*stride;
+        if(!pixels)flush_raster();
         if(!pixels)std::cout<<"GE first rectangle: color="<<psprecomp::hex32(b.color)<<" uv="<<a.u<<','<<a.v<<" -> "<<b.u<<','<<b.v<<" xy="<<a.x<<','<<a.y<<" -> "<<b.x<<','<<b.y<<'\n';
         if(a.x==b.x||a.y==b.y)continue;
         if(std::abs(a.x)>65536||std::abs(a.y)>65536||std::abs(b.x)>65536||std::abs(b.y)>65536)throw psprecomp::Error("GE rectangle position exceeds supported fixed-point range");
@@ -150,15 +188,16 @@ void GeServices::rectangles(unsigned count) {
         const auto filter=(registers_[0xc6]>>(minifying?0:8))&7;
         if(textured&&filter>1)throw psprecomp::Error("GE mipmapped rectangle filtering requires implementation");
         // u depends only on the column and v only on the row: evaluate each expression once, unchanged.
-        // Reused across draws; workers reach it through the local reference (their own thread_local copy is empty).
-        static thread_local std::vector<float> column_scratch;auto& us=column_scratch;us.assign(textured&&x1>x0?x1-x0:0,0.0f);
-        for(int x=x0;x<x0+int(us.size());++x)us[x-x0]=a.u+(x+0.5f-a.x)*(b.u-a.u)/(b.x-a.x);
-        raster_rows(y0,y1,x0,x1,[&](int first,int last,RasterCounters& counts){
+        // Batched sprites keep their columns here until the batch rasterizes; jobs index it through a captured pointer.
+        static thread_local std::vector<float> column_arena;if(batch_.empty())column_arena.clear();
+        const auto first_column=column_arena.size();if(textured&&x1>x0)column_arena.resize(first_column+(x1-x0));
+        for(int x=x0;textured&&x<x1;++x)column_arena[first_column+(x-x0)]=a.u+(x+0.5f-a.x)*(b.u-a.u)/(b.x-a.x);
+        raster_rows(y0,y1,x0,x1,[=,this,columns=&column_arena](int first,int last,RasterCounters& counts){
         for(int y=first;y<last;++y) {
             const float v=textured?a.v+(y+0.5f-a.y)*(b.v-a.v)/(b.y-a.y):0;
             for(int x=x0;x<x1;++x) {
                 unsigned color=b.color;
-                if(textured)color=shade(textures,color,us[x-x0],v,filter==1);
+                if(textured)color=shade(textures,color,(*columns)[first_column+(x-x0)],v,filter==1);
                 fragment(fragments,counts,x,y,b.z,color);
             }
         }

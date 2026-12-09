@@ -4,6 +4,7 @@
 #include "psp_device_reads.hpp"
 #include <array>
 #include <deque>
+#include <functional>
 #include <map>
 #include <cstring>
 #include "psp_pixels.hpp"
@@ -52,6 +53,7 @@ private:
         bool invalid{},swizzle{},clamp_u{},clamp_v{},rgba{};
         unsigned base{},width{},height{},format{},bits{},row_bytes{},mode{},palette_format{},palette_bytes{},function{},scale{},environment{};
         const std::uint8_t* direct{};  // live view covering every texel, or null
+        unsigned palette_size{};  // decoded CLUT entries when the primitive was set up
     };
     ReadView texture_memory_;
     WriteView color_memory_,depth_memory_;
@@ -78,14 +80,29 @@ private:
     unsigned relative(unsigned value) const;
     void prepare_raster_memory();
     bool independent_rows(int first,int last,int left,int right)const;
+    // Row-independent draws rasterize together when the GE next touches overlapping memory or pump() returns.
+    struct Span {std::uintptr_t first{},last{};};
+    struct RasterJob {int first{},last{};std::function<void(int,int,RasterCounters&)> body;};
+    std::vector<RasterJob> batch_;
+    Span batch_color_,batch_depth_,batch_textures_;
+    std::array<std::uintptr_t,5> batch_layout_{};
+    int batch_first_{},batch_last_{};std::uint64_t batch_work_{};
+    static bool overlaps(Span a,Span b){return a.first<b.last&&b.first<a.last;}
+    void batch(int first,int last,int left,int right,std::uint64_t work,std::function<void(int,int,RasterCounters&)> body);
+    void flush_raster();
+    // The GE's own reads see batched writes first; mirrors resolve to the same host bytes, unresolved ranges flush.
+    void hazard(unsigned address,unsigned size){
+        if(batch_.empty())return;
+        const auto* p=std::as_const(kernel_.memory).raw_pointer(psprecomp::GuestMemory::canonical(address)|0x40000000u,size);
+        const Span read{reinterpret_cast<std::uintptr_t>(p),reinterpret_cast<std::uintptr_t>(p)+size};
+        if(!p||overlaps(read,batch_color_)||overlaps(read,batch_depth_))flush_raster();
+    }
+    // Bodies own their state (captured by value); the batch may run them after this draw's locals are gone.
     template<class Body>void raster_rows(int first,int last,int left,int right,Body&& body,std::uint64_t work=0){
-        RasterCounters counts{};
         if(!work&&right>left&&last>first)work=std::uint64_t(right-left)*(last-first);
-        if(parallel_enabled_&&parallel_raster_&&raster_threads_!=1&&right>left&&last-first>=8&&work>=16384&&independent_rows(first,last,left,right)){
-            if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
-            ++parallel_jobs;
-            counts=workers_->run(first,last,&body,[](void* context,int begin,int end,RasterCounters& counters){(*static_cast<std::remove_reference_t<Body>*>(context))(begin,end,counters);});
-        }else body(first,last,counts);
+        if(parallel_enabled_&&parallel_raster_&&raster_threads_!=1&&right>left&&last>first&&independent_rows(first,last,left,right)){batch(first,last,left,right,work,std::forward<Body>(body));return;}
+        flush_raster();
+        RasterCounters counts{};body(first,last,counts);
         fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;
     }
     const std::uint8_t* read_pointer(unsigned address,unsigned size) const {
