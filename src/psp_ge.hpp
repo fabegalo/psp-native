@@ -98,15 +98,22 @@ private:
     Span batch_color_,batch_depth_,batch_textures_;
     std::array<std::uintptr_t,5> batch_layout_{};
     int batch_first_{},batch_last_{};std::uint64_t batch_work_{};
+    // A batch the lanes rasterize while this thread decodes the next draws. It lands before the GE reads memory it
+    // writes and with every flush; its triangles and columns stay in the other of two arenas.
+    std::vector<RasterJob> running_;Span running_color_,running_depth_;unsigned arena_{};
+    static void run_jobs(void* jobs,int begin,int end,RasterCounters& counts);
+    void start_raster();
+    void land_running();
     static bool overlaps(Span a,Span b){return a.first<b.last&&b.first<a.last;}
     void batch(int first,int last,int left,int right,std::uint64_t work,std::function<void(int,int,RasterCounters&)> body);
     void flush_raster();
     // The GE's own reads see batched writes first; mirrors resolve to the same host bytes, unresolved ranges flush.
     void hazard(unsigned address,unsigned size){
-        if(batch_.empty())return;
+        if(batch_.empty()&&running_.empty())return;
         const auto* p=std::as_const(kernel_.memory).raw_pointer(psprecomp::GuestMemory::canonical(address)|0x40000000u,size);
         const Span read{reinterpret_cast<std::uintptr_t>(p),reinterpret_cast<std::uintptr_t>(p)+size};
         if(!p||overlaps(read,batch_color_)||overlaps(read,batch_depth_))flush_raster();
+        else if(overlaps(read,running_color_)||overlaps(read,running_depth_))land_running();
     }
     // Bodies own their state (captured by value); the batch may run them after this draw's locals are gone.
     template<class Body>void raster_rows(int first,int last,int left,int right,Body&& body,std::uint64_t work=0){

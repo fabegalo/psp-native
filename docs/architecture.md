@@ -257,12 +257,16 @@ rows, preserving primitive order within every row; the caller waits only for chu
 already claimed, never for a worker still waking. Chunks shrink with the rows left, and
 the caller polls the last ones for up to 100 µs before sleeping. Texture feedback and
 overlapping color/depth writes remain serial. Row-independent draws sharing one
-color/depth layout queue and rasterize as one job. Queued indexed draws keep the CLUT
-colors decoded for them; a reload or format change decodes into a new version. The
-queue lands first when a draw would sample memory it writes or write a texture it
-samples, when color and depth ranges of different draws meet, before clears and
-transfers, before the GE fetches commands, vertices, indices or CLUT entries
-overlapping queued writes, and before pump() returns.
+color/depth layout queue and rasterize as one job. Once a job spans enough rows, the
+workers start it while the caller decodes the next draws into a second job, which
+starts only after the first lands; draws whose pixels could reach an unsupported
+operation stay serial, so no worker reports an error beside the decoder. Queued
+indexed draws keep the CLUT colors decoded for them; a reload or format change
+decodes into a new version. Jobs land first when a draw would sample memory a queued
+draw writes or write a texture it samples, when color and depth ranges of different
+draws meet, before clears and transfers, before the GE fetches commands, vertices,
+indices or CLUT entries overlapping their writes, and before pump() returns, also
+after a failed command.
 Workers share canonical memory, inherit the caller's floating environment and join
 before the guest CPU, callbacks or display resume. F8 toggles worker dispatch for
 same-session measurements; it does not change guest code or effects. Default raster

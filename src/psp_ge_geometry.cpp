@@ -73,7 +73,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
     const int min_x=std::max(int(clip1&1023),int(region1&1023)),min_y=std::max(int((clip1>>10)&1023),int((region1>>10)&1023));
     const int max_x=std::min({int(registers_[0x9d]&0x7ff),int((clip2&1023)+1),int((region2&1023)+1)}),max_y=std::min(int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1));
     // Batched draws keep their triangles here until the batch rasterizes; jobs index it through a captured pointer.
-    static thread_local std::vector<RasterTriangle> triangle_arena;if(batch_.empty())triangle_arena.clear();
+    static thread_local std::array<std::vector<RasterTriangle>,2> triangle_arenas;auto& triangle_arena=triangle_arenas[arena_];if(batch_.empty())triangle_arena.clear();
     const auto first_triangle=triangle_arena.size();std::uint64_t raster_work=0;
     triangle_arena.reserve(first_triangle+(count>=3?(type==3?count/3:count-2):0));
     int batch_x0=max_x,batch_y0=max_y,batch_x1=min_x,batch_y1=min_y;

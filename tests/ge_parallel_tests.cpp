@@ -222,8 +222,13 @@ std::vector<std::uint8_t> batch_hazards(unsigned lanes,std::uint64_t& parallel){
     command(0xb0,clut_b&0xffffff);command(0xc4,1);sprite(300,0,364,64,0xffffffff,16);
     command(0xc5,0xff00);sprite(400,0,464,64,0xffffffff,16);
     command(15,0);command(12,0);
-    auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
-    runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);require(!runtime.stopped());ge.pump();
+    auto submit=[&]{auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
+        runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);require(!runtime.stopped());ge.pump();};
+    submit();
+    // H opens a pump, so the lanes start it at once; I fetches its vertices from H's pixels: (32,64)-(64,32).
+    cursor=list;command(0x10,0x080000);command(0x12,0x80011e);command(0x1e,0);sprite(300,100,364,164,0x00400020,0);
+    command(0x10,0x040000);command(0x12,0x800100);command(1,100*row+300*4);command(4,(6<<16)|2);command(15,0);command(12,0);submit();
+    require(memory.device_load32(vram+40*row+40*4)==0xff0000ff&&memory.device_load32(vram+100*row+300*4)==0x00400020);
     parallel=ge.parallel_jobs;std::vector<std::uint8_t> image_bytes(0x200000);memory.device_copy_out(vram,image_bytes);
     require(memory.device_load32(vram+200*row+100*4)==0x000055aa&&memory.device_load32(vram+20*row+20*4)==0xff33cc11&&memory.device_load32(vram)==0xff0000ff&&memory.device_load32(vram+16*row+16*4)==0xff33cc11&&memory.device_load32(vram+100*row)==0xff300010);
     // Without a stencil test the 8888 alpha (stencil) bits keep the cleared destination's zero.

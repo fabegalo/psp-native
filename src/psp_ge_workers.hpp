@@ -9,7 +9,12 @@ public:
     using Function=void(*)(void*,int,int,RasterCounters&);
     explicit RasterWorkers(unsigned lanes);
     ~RasterWorkers();
-    RasterCounters run(int first,int last,void* context,Function function);
+    // start() hands rows to the worker lanes only; finish() lets the caller claim the rest, waits for the lanes and
+    // returns the job's counters (rethrowing a lane's failure). Every start() needs a finish() before the next one.
+    void start(int first,int last,void* context,Function function);
+    RasterCounters finish();
+    RasterCounters run(int first,int last,void* context,Function function){start(first,last,context,function);return finish();}
+    bool idle() const;  // the started job has no rows left and no lane holds a chunk
     unsigned lanes() const;
 private:
     struct State;

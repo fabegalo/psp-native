@@ -65,6 +65,8 @@ void GeServices::enqueue(bool head) {
 void GeServices::pump() {
     if(queue_.empty()&&callbacks_pending_.empty())return;
     CostScope scope(Cost::Ge);
+    // A failing command still lands the batch the lanes are rasterizing; a second error yields to the first.
+    struct Landing{GeServices& ge;~Landing(){try{ge.land_running();}catch(...){}}}const landing{*this};
     const auto started=std::chrono::steady_clock::now();const auto before=commands;
     // lists_ never erases entries, so the front list's node stays valid until the queue advances.
     List* front=nullptr;unsigned front_id=0;

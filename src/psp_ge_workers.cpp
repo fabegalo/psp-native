@@ -65,15 +65,19 @@ struct RasterWorkers::State {
 RasterWorkers::RasterWorkers(unsigned lanes):state_(std::make_unique<State>(lanes)){}
 RasterWorkers::~RasterWorkers()=default;
 unsigned RasterWorkers::lanes()const{return state_->lanes;}
-RasterCounters RasterWorkers::run(int first,int last,void* context,Function function){
-    // Lanes claim row chunks; the caller waits only for chunks already claimed, never for lanes still waking.
-    auto& s=*state_;std::unique_lock lock(s.mutex);s.counts={};s.error=nullptr;s.next=first;s.last=last;
+void RasterWorkers::start(int first,int last,void* context,Function function){
+    // Lanes claim row chunks; finish() waits only for chunks already claimed, never for lanes still waking.
+    auto& s=*state_;std::lock_guard lock(s.mutex);s.counts={};s.error=nullptr;s.next=first;s.last=last;
     s.context=context;s.function=function;std::fegetenv(&s.environment);
 #if defined(_M_X64) || defined(__x86_64__)
     s.mxcsr=_mm_getcsr();
 #endif
     ++s.generation;
-    s.ready.notify_all();int begin,end;
+    s.ready.notify_all();
+}
+bool RasterWorkers::idle()const{auto& s=*state_;std::lock_guard lock(s.mutex);return s.next>=s.last&&!s.active;}
+RasterCounters RasterWorkers::finish(){
+    auto& s=*state_;std::unique_lock lock(s.mutex);const auto function=s.function;auto* const context=s.context;int begin,end;
     while(s.claim(begin,end)){
         lock.unlock();std::exception_ptr failure;try{function(context,begin,end,s.counts[0]);}catch(...){failure=std::current_exception();}
         lock.lock();if(failure){if(!s.error)s.error=failure;s.next=s.last;}
