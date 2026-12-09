@@ -300,6 +300,9 @@ Workers share canonical memory and inherit the executing thread's floating
 environment. Under A6 that thread is the GE thread: the machine thread keeps
 running guest code meanwhile and delivers FINISH callbacks and GE failures at its
 pumps (after every HLE call); an idle machine thread wakes when a list ends.
+`sceGeListSync` and `sceGeDrawSync` waits end only after the FINISH callbacks of
+completed lists were delivered, as the PSP's GE interrupt handler runs them before
+waking sync waiters; status queries (mode 1) report completion at END.
 `PSP_NATIVE_GE_EXECUTION=sync` executes lists in the machine thread's pump()
 instead, before guest code, callbacks or display resume, as before A6; tests
 compare both modes byte for byte. F8 toggles worker dispatch for

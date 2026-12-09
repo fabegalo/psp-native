@@ -62,9 +62,9 @@ public:
     unsigned raster_lanes() const {return workers_?workers_->lanes():1;}
 private:
     // The guest thread writes stall, status and paused (under mutex_); the executing thread owns the rest once queued.
-    struct List {unsigned pc{},callback{},finish{};std::atomic<unsigned> stall{},status{1};bool finished{},started{};std::atomic<bool> paused{};std::vector<std::pair<unsigned,unsigned>> stack;};
+    struct List {unsigned pc{},callback{},finish{};std::atomic<unsigned> stall{},status{1};bool finished{},started{},callback_pending{};std::atomic<bool> paused{};std::vector<std::pair<unsigned,unsigned>> stack;};
     struct Callback {unsigned signal{},signal_arg{},finish{},finish_arg{},gp{};};
-    struct Pending {unsigned entry{},value{},argument{},gp{};};
+    struct Pending {unsigned entry{},value{},argument{},gp{},list{};};
     struct Vertex {float x{},y{},z{},u{},v{},nx{},ny{},nz{};unsigned color{};};
     // Attribute offsets of the vertex type in register 0x12, recomputed only when that register changes.
     struct VertexLayout {unsigned type{~0u},stride{},weight{},uv{},color{},normal{},position{};};

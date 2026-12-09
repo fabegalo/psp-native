@@ -69,12 +69,13 @@ GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads
         const auto id=kernel_.arg(0),mode=kernel_.arg(1);auto it=lists_.find(id);
         if(it==lists_.end()){kernel_.result(0x80000100);return;}if(mode>1){kernel_.result(0x80000107);return;}
         if(mode){kernel_.result(it->second.status);return;}
-        kernel_.wait_device([this,id]()->std::optional<unsigned>{return lists_.at(id).status==0?std::optional<unsigned>{0}:std::optional<unsigned>{};});
+        // As on the PSP, whose GE interrupt handler runs the FINISH callback before waking sync waiters.
+        kernel_.wait_device([this,id]()->std::optional<unsigned>{std::lock_guard lock(mutex_);const auto& list=lists_.at(id);return list.status==0&&!list.callback_pending?std::optional<unsigned>{0}:std::optional<unsigned>{};});
     });
     bind(0xB287BD61,"sceGeDrawSync",[this]{
         const auto mode=kernel_.arg(0);if(mode>1){kernel_.result(0x80000107);return;}
         if(mode){std::lock_guard lock(mutex_);kernel_.result(queue_.empty()?0:lists_.at(queue_.front()).status.load());return;}
-        kernel_.wait_device([this]()->std::optional<unsigned>{std::lock_guard lock(mutex_);return queue_.empty()?std::optional<unsigned>{0}:std::optional<unsigned>{};});
+        kernel_.wait_device([this]()->std::optional<unsigned>{std::lock_guard lock(mutex_);return queue_.empty()&&callbacks_pending_.empty()?std::optional<unsigned>{0}:std::optional<unsigned>{};});
     });
     bind(0xA4FC06A4,"sceGeSetCallback",[this]{
         const auto pointer=kernel_.arg(0);Callback callback{kernel_.memory.load32(pointer),kernel_.memory.load32(pointer+4),kernel_.memory.load32(pointer+8),kernel_.memory.load32(pointer+12),kernel_.machine.cpu().gpr[28]};
@@ -122,7 +123,9 @@ void GeServices::service() {
     if(error_)std::rethrow_exception(error_);
     if(callbacks_pending_.empty()){attention_=false;return;}
     const auto callback=callbacks_pending_.front();lock.unlock();
-    if(kernel_.interrupt(callback.entry,callback.value,callback.argument,callback.gp)){lock.lock();callbacks_pending_.pop_front();if(callbacks_pending_.empty())attention_=false;}
+    if(kernel_.interrupt(callback.entry,callback.value,callback.argument,callback.gp)){
+        lock.lock();callbacks_pending_.pop_front();lists_.at(callback.list).callback_pending=false;if(callbacks_pending_.empty())attention_=false;
+    }
 }
 void GeServices::enqueue(bool head) {
     const auto address=kernel_.arg(0),stall=kernel_.arg(1),callback=kernel_.arg(2),args=kernel_.arg(3);
@@ -183,7 +186,7 @@ bool GeServices::execute(unsigned budget) {
             flush_raster();  // a list reports done only after every pixel it wrote has landed
             {
                 std::lock_guard lock(mutex_);++completed_lists;list.status=0;
-                if(list.finished&&callbacks_.contains(list.callback)){const auto& cb=callbacks_.at(list.callback);if(cb.finish){callbacks_pending_.push_back({cb.finish,list.finish,cb.finish_arg,cb.gp});attention_=true;}}
+                if(list.finished&&callbacks_.contains(list.callback)){const auto& cb=callbacks_.at(list.callback);if(cb.finish){callbacks_pending_.push_back({cb.finish,list.finish,cb.finish_arg,cb.gp,queue_.front()});list.callback_pending=true;attention_=true;}}
                 queue_.pop_front();front=nullptr;
             }
             if(threaded_)Kernel::wake_idle();
