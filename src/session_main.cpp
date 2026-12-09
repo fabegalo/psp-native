@@ -110,7 +110,7 @@ int wmain(int argc, wchar_t** argv) {
         };
         const auto session_start=std::chrono::steady_clock::now();auto last_perf=perf_sample(session_start);
         // PSP_NATIVE_HLE_COUNTS prints the most frequent HLE imports of each Perf second.
-        const bool hle_counts=std::getenv("PSP_NATIVE_HLE_COUNTS")!=nullptr;std::vector<std::uint64_t> last_hle_calls;std::array<std::uint64_t,8> last_channel_pcm{};
+        const bool hle_counts=std::getenv("PSP_NATIVE_HLE_COUNTS")!=nullptr;std::vector<std::uint64_t> last_hle_calls,last_idle_waits;std::array<std::uint64_t,8> last_channel_pcm{};
         kernel.pump=[&]{
             pspnative::CostScope host_cost(pspnative::Cost::Host);
             window.pump();
@@ -129,6 +129,13 @@ int wmain(int argc, wchar_t** argv) {
                     <<" pcm_in="<<sample.pcm_submitted-last_perf.pcm_submitted<<" pcm_out="<<sample.pcm_played-last_perf.pcm_played;
                 {const auto channels=audio.statistics();for(unsigned i=0;i<8;++i)if(const auto submitted=channels.channel_submitted[i]-last_channel_pcm[i])line<<" pcm_ch"<<i<<'x'<<channels.channel_samples[i]<<'='<<submitted;last_channel_pcm=channels.channel_submitted;}
                 for(unsigned i=0;i<sample.costs.size();++i)line<<' '<<pspnative::cost_names[i]<<"_ms="<<(sample.costs[i]-last_perf.costs[i])/1e6;
+                {   // The imports most often holding threads while every guest thread waited and the host slept.
+                    last_idle_waits.resize(kernel.idle_waits.size());std::vector<std::pair<std::uint64_t,std::size_t>> idle;
+                    for(std::size_t i=0;i<kernel.idle_waits.size();++i)if(const auto delta=kernel.idle_waits[i]-last_idle_waits[i])idle.emplace_back(delta,i);
+                    std::sort(idle.rbegin(),idle.rend());line<<" idle_waits=";
+                    for(std::size_t i=0;i<idle.size()&&i<4;++i)line<<(i?",":"")<<kernel.hle_names[idle[i].second].substr(kernel.hle_names[idle[i].second].find("::")+2)<<':'<<idle[i].first;
+                    last_idle_waits=kernel.idle_waits;
+                }
                 line<<" proc_cpu="<<(sample.cpu-last_perf.cpu)/1e4/wall<<" ws_mb="<<(memory.WorkingSetSize>>20)<<" private_mb="<<(memory.PagefileUsage>>20)<<" last_open="<<storage->last_open<<" opened="<<storage->opened<<'\n';storage->opened.clear();
                 std::cout<<line.str();last_perf=sample;
                 if(hle_counts){

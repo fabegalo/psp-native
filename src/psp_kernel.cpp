@@ -7,6 +7,11 @@
 #include <limits>
 #include <sstream>
 #include <thread>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace pspnative {
 namespace {
@@ -44,17 +49,28 @@ Kernel::~Kernel() {psprecomp::set_runtime_starvation_hook(nullptr,0);active=null
 unsigned Kernel::arg(unsigned i) const {return i<8 ? machine.cpu().gpr[4+i] : memory.load32(machine.cpu().gpr[29]+16+4*(i-8));}
 void Kernel::result(std::uint64_t value) {machine.cpu().gpr[2]=static_cast<unsigned>(value);machine.cpu().gpr[3]=static_cast<unsigned>(value>>32);}
 // shortcut: host-derived time supports bring-up; calibrate hardware cycles before timing qualification.
+void Kernel::idle_sleep(std::uint64_t microseconds) {
+    if(!microseconds)return;
+#ifdef _WIN32
+    // Sleep() rounds a 1 ms request up to about 2 ms even at 1 ms timer resolution; this timer is exact to ~0.3 ms.
+    struct Timer {HANDLE handle=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);~Timer(){if(handle)CloseHandle(handle);}};
+    static thread_local Timer timer;
+    LARGE_INTEGER due;due.QuadPart=-std::int64_t(microseconds)*10;
+    if(timer.handle&&SetWaitableTimer(timer.handle,&due,0,nullptr,nullptr,FALSE)&&WaitForSingleObject(timer.handle,INFINITE)==WAIT_OBJECT_0)return;
+#endif
+    std::this_thread::sleep_for(std::chrono::microseconds(microseconds));
+}
 std::uint64_t Kernel::now() const {return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-epoch_).count();}
 void Kernel::bind(std::string library,unsigned nid,std::string name,std::function<void()> function) {
     const auto label=library+"::"+name;
     const auto cost=library=="sceAtrac3plus"||library=="sceSasCore"||library=="sceAudio"?Cost::Audio:library=="sceMpeg"?Cost::Video
         :library=="IoFileMgrForUser"||library=="sceUmdUser"?Cost::Io:library=="ThreadManForUser"||library=="SysMemUserForUser"||library=="UtilsForUser"||library=="Kernel_Library"||library=="InterruptManager"?Cost::Kernel:Cost::Other;
-    const auto slot=hle_names.size();hle_names.push_back(label);hle_calls.push_back(0);
+    const auto slot=hle_names.size();hle_names.push_back(label);hle_calls.push_back(0);idle_waits.push_back(0);
     machine.register_hle(std::move(library),nid,[this,label,cost,slot,function=std::move(function)](auto&,auto& cpu) {
         ++hle_calls[slot];
         if(traced_.size()<256 && traced_.insert(label).second) std::cout << "HLE " << label << '\n';
         const auto token=psprecomp::capture_runtime_execution_context();const auto pc=cpu.pc;
-        {CostScope scope(cost);function();}
+        {CostScope scope(cost);const auto caller=calling_hle_;calling_hle_=unsigned(slot);function();calling_hle_=caller;}
         if(!machine.stopped() && psprecomp::runtime_execution_context_matches(token) && cpu.pc==pc) cpu.pc=cpu.gpr[31];
         if(!machine.stopped()) tick();
     });
@@ -174,7 +190,15 @@ void Kernel::schedule(bool rotate) {
         if(machine.stopped()) return;
         // No guest thread can execute while all are blocked; devices and timers remain live.
         // Queued host device work (GE commands) continues without yielding a host timer slice.
-        if(!host_busy){CostScope idle(Cost::Idle);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        if(!host_busy){
+            // Sleep to the earliest thread deadline, polling devices at least every millisecond.
+            std::uint64_t wait=1000;const auto clock=now();
+            for(const auto& [id,t]:threads_)if(t.state==State::Waiting){
+                if(t.wait_hle<idle_waits.size())++idle_waits[t.wait_hle];
+                if(t.due)wait=std::min(wait,t.due>clock?t.due-clock:0);
+            }
+            CostScope idle(Cost::Idle);idle_sleep(wait);
+        }
         if(pump) pump();
         update_waiters();
     }
@@ -182,18 +206,18 @@ void Kernel::schedule(bool rotate) {
 void Kernel::wait(Wait type,unsigned id,unsigned count,unsigned mode,unsigned out,unsigned timeout,bool cb) {
     if(!interrupts_enabled) {result(0x800201a7);return;}
     auto& t=threads_.at(current_);result(0);machine.cpu().pc=machine.cpu().gpr[31];t.cpu=machine.cpu();
-    t.state=State::Waiting;t.wait=type;t.wait_id=id;t.count=count;t.mode=mode;t.out=out;t.timeout=timeout;t.callbacks=cb;
+    t.state=State::Waiting;t.wait_hle=calling_hle_;t.wait=type;t.wait_id=id;t.count=count;t.mode=mode;t.out=out;t.timeout=timeout;t.callbacks=cb;
     t.due=timeout ? now()+memory.load32(timeout) : 0;schedule();
 }
 void Kernel::delay(std::uint64_t usec,bool cb) {
     if(!interrupts_enabled) {result(0x800201a7);return;}
-    auto& t=threads_.at(current_);result(0);machine.cpu().pc=machine.cpu().gpr[31];t.cpu=machine.cpu();t.state=State::Waiting;t.wait=Wait::Delay;t.due=now()+std::max<std::uint64_t>(1,usec);t.callbacks=cb;t.timeout=0;schedule();
+    auto& t=threads_.at(current_);result(0);machine.cpu().pc=machine.cpu().gpr[31];t.cpu=machine.cpu();t.state=State::Waiting;t.wait_hle=calling_hle_;t.wait=Wait::Delay;t.due=now()+std::max<std::uint64_t>(1,usec);t.callbacks=cb;t.timeout=0;schedule();
 }
 void Kernel::wait_device(std::function<std::optional<unsigned>()> poll,bool callbacks) {
     if(!interrupts_enabled){result(0x800201a7);return;}
     if(const auto value=poll()){result(*value);return;}
     auto& t=threads_.at(current_);result(0);machine.cpu().pc=machine.cpu().gpr[31];t.cpu=machine.cpu();
-    t.state=State::Waiting;t.wait=Wait::Device;t.poll=std::move(poll);t.due=0;t.timeout=0;t.callbacks=callbacks;schedule();
+    t.state=State::Waiting;t.wait_hle=calling_hle_;t.wait=Wait::Device;t.poll=std::move(poll);t.due=0;t.timeout=0;t.callbacks=callbacks;schedule();
 }
 void Kernel::exit_thread(int status) {auto& t=threads_.at(current_);t.exit_status=status;t.state=State::Dead;t.wait=Wait::None;tick();}
 void Kernel::trampoline(psprecomp::Runtime&,psprecomp::AllegrexContext& cpu) {

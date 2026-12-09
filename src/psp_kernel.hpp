@@ -35,6 +35,8 @@ public:
     bool interrupts_enabled{true};
     std::uint64_t ticks{};
     std::vector<std::string> hle_names;std::vector<std::uint64_t> hle_calls;  // per bound import, in bind order
+    // Per import: threads found waiting in it at each 1 ms idle sleep (every guest thread blocked, GE idle).
+    std::vector<std::uint64_t> idle_waits;
     bool host_busy{};
     unsigned compiled_sdk{}, compiler_version{}, exit_callback{};
     unsigned pll_mhz{222},cpu_mhz{222},bus_mhz{111};
@@ -63,6 +65,7 @@ private:
         std::vector<CallbackFrame> returns;
         std::function<std::optional<unsigned>()> poll;
         bool replace_context{};
+        unsigned wait_hle{UINT32_MAX};  // import whose call made this thread wait
     };
     struct Semaphore { int count{}, maximum{}; unsigned attributes{}; };
     struct Event { unsigned bits{}, attributes{}; };
@@ -79,9 +82,10 @@ private:
     std::map<unsigned, Mailbox> mailboxes_;
     std::set<std::string> traced_;
     unsigned current_{}, next_id_{0x100}, gp_{}, return_pc_{}, callback_return_pc_{};
-    unsigned interrupt_thread_{};
+    unsigned interrupt_thread_{},calling_hle_{UINT32_MAX};
     std::uint64_t order_{};
     std::chrono::steady_clock::time_point epoch_{std::chrono::steady_clock::now()},next_observation_{};
+    static void idle_sleep(std::uint64_t microseconds);  // host sleep while every guest thread waits
     unsigned new_thread(std::string name, unsigned entry, unsigned priority, unsigned stack_size, unsigned attributes);
     void start(unsigned id, unsigned size, unsigned pointer);
     void reserve(unsigned first, unsigned size);
