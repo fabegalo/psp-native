@@ -47,10 +47,14 @@ comandos temporizados do analógico e X movem Batman e produzem um salto visíve
 Leituras de 16/32 bits da CPU com validação, seleção de filtros iguais e consultas limitadas
 à fila do Windows reduziram custos medidos; o runtime atualizado voltou ao gameplay
 interativo pela automação. Relatórios de custo por componente e snapshots de estado por
-desenho no GE reduziram o custo medido do GE por quadro, mas o gameplay em Gotham ainda
-mediu cerca de 10 fps. O áudio do host agora segue a posição de reprodução do dispositivo,
-e o filme de introdução original decodifica vídeo e áudio ATRAC em ritmo de tempo real,
-em vez de cerca de 0,55x. Desempenho e estabilidade continuam pendentes.
+desenho no GE reduziram o custo medido do GE por quadro. O áudio do host agora segue a
+posição de reprodução do dispositivo e os timestamps PES ficam com a unidade de acesso a
+que pertencem, então o filme de introdução original apresenta cerca de 30 quadros
+decodificados por segundo com áudio ATRAC em tempo real. Lotes de desenhos pequenos
+rasterizados em paralelo por linhas reduziram pela metade o custo do GE por lista na rua
+calma de Gotham, que subiu de cerca de 9 para 14 fps (andando: de cerca de 8 para 11 fps).
+A velocidade original do gameplay ainda não foi atingida. Desempenho e estabilidade
+continuam pendentes.
 
 ## Experiência obrigatória
 

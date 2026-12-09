@@ -46,9 +46,11 @@ analog holds and cross visibly move Batman and produce a jump. Checked wide CPU
 reads, sampling with matching texture filters and bounded Windows message polling reduce measured
 host costs; the updated runtime again reaches interactive gameplay by automation.
 Per-component cost reports and per-draw GE state snapshots lowered measured GE cost per
-frame, but Gotham gameplay still measured about 10 fps. Host audio now follows the device
-playback position, so the original intro movie decodes video and ATRAC audio at real-time
-rates instead of about 0.55x.
+frame. Host audio now follows the device playback position and PES timestamps stay with
+the access unit they belong to, so the original intro movie presents about 30 decoded
+pictures per second with real-time ATRAC audio. Row-parallel batches of small draws halved
+GE time per list in the quiet Gotham street, which rose from about 9 to 14 fps (walking:
+about 8 to 11 fps). Original gameplay speed has not been reached.
 Performance and sustained correctness remain unresolved.
 
 ## Required experience
