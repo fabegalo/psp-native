@@ -138,8 +138,8 @@ unsigned GeServices::texture(const TextureState& s,float u,float v,bool linear) 
     auto row=[&s](unsigned y){return s.swizzle?(y/8)*(s.row_bytes/16)*128+(y&7)*16:y*s.row_bytes;};
     if(!linear)return texel(s,row(wrap(floor_int(v),s.height,s.clamp_v)),wrap(floor_int(u),s.width,s.clamp_u));
     // GE bilinear interpolation uses four fractional bits, with texel centers at half coordinates.
-    const int x=floor_int(u-0.5f),y=floor_int(v-0.5f);
-    const unsigned fx=unsigned(std::min(std::max(floor_int((u-0.5f-x)*16),0),15)),fy=unsigned(std::min(std::max(floor_int((v-0.5f-y)*16),0),15));
+    const auto split_u=bilinear_split(u),split_v=bilinear_split(v);
+    const int x=split_u.first,y=split_v.first;const unsigned fx=split_u.second,fy=split_v.second;
     const unsigned x0=wrap(x,s.width,s.clamp_u),x1=wrap(x+1,s.width,s.clamp_u),r0=row(wrap(y,s.height,s.clamp_v)),r1=row(wrap(y+1,s.height,s.clamp_v));
     const unsigned t0=texel(s,r0,x0),t1=texel(s,r0,x1),t2=texel(s,r1,x0),t3=texel(s,r1,x1);
     // Two channels per word in 16-bit lanes: a lane peaks at 255*16 < 4096, so per-channel results are unchanged.

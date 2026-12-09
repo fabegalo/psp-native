@@ -2,6 +2,7 @@
 #include "psp_kernel.hpp"
 #include "psp_ge_workers.hpp"
 #include "psp_device_reads.hpp"
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <functional>
@@ -10,12 +11,19 @@
 #include "psp_pixels.hpp"
 #include <type_traits>
 #include <bit>
+#include <utility>
 
 namespace pspnative {
 // Exact inline forms of std::isfinite/std::floor for per-pixel paths (MSVC calls the CRT for both).
 inline bool finite(float value){return (std::bit_cast<std::uint32_t>(value)&0x7f800000u)!=0x7f800000u;}
 // Exact for finite |value| < 2^31; callers bound coordinates first.
 inline int floor_int(float value){const int truncated=int(value);return truncated-int(float(truncated)>value);}
+// Bilinear texel below coordinate-0.5 and its four fraction bits. Scaling by 16 is exact, so one floor gives both
+// where s>=0 (s-texel is exact there too); below zero s-texel rounds like 1-|fraction| and keeps that subtraction.
+PSP_NATIVE_FORCEINLINE std::pair<int,unsigned> bilinear_split(float coordinate){
+    const float s=coordinate-0.5f;const int scaled=floor_int(s*16),texel=scaled>>4;
+    return {texel,unsigned(s>=0?scaled&15:std::min(std::max(floor_int((s-texel)*16),0),15))};
+}
 class GeServices {
 public:
     explicit GeServices(Kernel& kernel,bool direct_memory=false,unsigned raster_threads=1);
