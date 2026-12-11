@@ -294,6 +294,9 @@ draw, with scalar device-read fallback for mirror/region boundaries. It reads li
 canonical storage, not a texture snapshot, and changes no writes, cache policy, AOT code
 or geometry math. `PSP_NATIVE_GE_READS=direct` selects the candidate; the default
 remains `checked` until original gameplay is qualified.
+On 2026-12-10 the maintainer kept `checked` as the 0.1.0-preview.1 default after the
+packaged LEGO Batman route measured 15–19 fps with it and 23–27 fps with `direct`
+(docs/testing.md); `direct` stays an opt-in environment setting.
 Tests compare unaligned aliases, physical cache visibility and loaded GE sequences.
 
 An additional software-only candidate (`PSP_NATIVE_RASTER_MEMORY=direct`) resolves
