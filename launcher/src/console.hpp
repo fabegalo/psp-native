@@ -1,0 +1,47 @@
+#pragma once
+// What differs between consoles: content, firmware roles, hardware profiles and how
+// the project's CLI is invoked. Everything else in the launcher is console-neutral.
+#include "entry.hpp"
+
+#include <QJsonObject>
+#include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
+#include <QVector>
+
+namespace nl::console {
+QVariantMap brand();
+// Keyboard bindings (settings "controls.keys", Windows virtual-key codes), in the order of
+// src/host_keyboard.hpp: [{button, vk, name}] with the session's defaults where unset.
+QVariantList key_bindings(const QJsonObject& settings);
+int qt_key_to_vk(int qt_key); // 0 when the key cannot be bound
+QString key_name(int vk);
+QStringList scan_suffixes();   // lower case, without the dot
+QStringList default_folders(); // relative to the content root, scanned when present
+// Executables preparation needs on PATH.
+QStringList build_tools(bool configured);
+QStringList file_filters();    // file dialog filters (English; the UI translates them)
+// Hardware profiles of docs/architecture.md: [{id, name, ram, media, functional, ...}].
+QVariantList models();
+bool model_functional(const QString& id);
+// Session and preparation settings ("session" object): defaults and accepted values.
+QVariantMap session_settings(const QJsonObject& settings);
+bool session_setting_valid(const QString& key, const QVariant& value);
+
+// Firmware the user selected for a role, or the first identified one.
+const Entry* active_firmware(const QVector<Entry>& entries, const QVariantMap& active, const QString& role);
+QVariantList firmware_slots(const QVector<Entry>& entries, const QVariantMap& active, const QString& root);
+
+struct Command {
+    QStringList arguments; // after the Python interpreter
+    QString error;         // why the entry cannot be prepared or started (English)
+};
+// mode: "prepare" or "play".
+Command command(const Entry& entry, const QString& mode, const QVector<Entry>& entries, const QVariantMap& active,
+                const QJsonObject& settings, const QString& root);
+// Progress label for one line of CLI output, or empty to keep the current one.
+QString stage(const QString& line, const QString& mode);
+QString initial_stage(const QString& mode);
+// Native sessions need the Windows x64 host adapters (window, waveOut, XInput, Media Foundation).
+bool host_supported();
+} // namespace nl::console

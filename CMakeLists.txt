@@ -293,3 +293,8 @@ if(PSP_NATIVE_AOT_DIR)
     target_compile_definitions(psp-session PRIVATE PSP_NATIVE_VERSION="${PSP_NATIVE_VERSION}")
 endif()
 
+# Desktop launcher (Qt 6): built when Qt is found, required with -DPSP_NATIVE_LAUNCHER=ON, skipped with OFF.
+set(PSP_NATIVE_LAUNCHER AUTO CACHE STRING "Build the Qt launcher: AUTO, ON or OFF")
+if(NOT PSP_NATIVE_LAUNCHER STREQUAL "OFF")
+    add_subdirectory(launcher)
+endif()
