@@ -16,66 +16,117 @@ Projeto de pesquisa para um runtime PSP integrado, AOT Allegrex/VFPU genérico o
 e execução do firmware/XMB original. Código e documentação próprios: BSD-3-Clause.
 Windows x64 é o primeiro alvo; Linux x64 e macOS Apple Silicon vêm depois.
 
-**Estado atual: integração do runtime nativo; jogabilidade não validada.** O importador
-C++20 e o núcleo MIT PSPRecomp aprovado preparam módulos ELF/PRX offline. Uma sessão
-nativa limitada executa a inicialização original do LEGO Batman através dos serviços
-de threads, memória, HLE e inicialização gráfica. Uma única máquina possui os serviços
-iniciais de kernel, mídia, GE, display, áudio e controles; contratos incompletos param
-explicitamente. A DLL ATRAC separada e o backend H.264 do Windows decodificam mídia
-original autorizada em verificações dos codecs. A tela legal, a introdução DC em 3D
-e a tela animada de título do LEGO Batman foram inspecionadas visualmente. New Game
-chega ao vídeo original, à introdução do capítulo e à primeira rua jogável de Gotham,
-com HUD e personagens originais. O jogo produz PCM ATRAC não
-silencioso consumido pelo dispositivo Windows, com áudio audível confirmado pelo
-mantenedor. Botões chegam ao código original, e o mantenedor confirmou os controles funcionando.
-O mantenedor confirmou a chegada ao gameplay e relatou execução muito lenta.
-Estabilidade, fidelidade e desempenho continuam requisitos de integração. Firmware/XMB e suporte
-aos cinco modelos não estão validados.
-A1–A4 foram aprovadas em 07/12/2026.
-O experimento posterior de otimização/Direct3D apresentou corrupção visual relatada
-sem ganho demonstrado de desempenho no gameplay. O Direct3D foi retirado, e o runtime
-em software anterior e a biblioteca AOT diagnóstica `/Od /Ob0` foram restaurados.
-O caminho restaurado voltou ao gameplay original de Gotham com HUD, cenário e
-personagens reconhecíveis. O mantenedor confirmou o gameplay e a lentidão persistente.
-Depois foi reproduzido e corrigido um erro de tipo no GE: coordenadas negativas de
-vértices de 16 bits eram promovidas a números positivos enormes. Views de memória,
-rasterização por núcleos da CPU e cópia de scanout em blocos são candidatas opcionais.
-Uma comparação no cenário original reduziu o custo do GE por lista em cerca de 12%;
-isso não comprova gameplay em velocidade plena. A candidata AOT `/O2` com o GE
-corrigido já chega ao gameplay/HUD original de Gotham pela navegação automatizada;
-comandos temporizados do analógico e X movem Batman e produzem um salto visível.
-Leituras de 16/32 bits da CPU com validação, seleção de filtros iguais e consultas limitadas
-à fila do Windows reduziram custos medidos; o runtime atualizado voltou ao gameplay
-interativo pela automação. Relatórios de custo por componente e snapshots de estado por
-desenho no GE reduziram o custo medido do GE por quadro. O áudio do host agora segue a
-posição de reprodução do dispositivo e os timestamps PES ficam com a unidade de acesso a
-que pertencem, então o filme de introdução original apresenta cerca de 30 quadros
-decodificados por segundo com áudio ATRAC em tempo real. Lotes de desenhos pequenos
-rasterizados em paralelo por linhas reduziram pela metade o custo do GE por lista na cena
-de introdução da rua de Gotham, renderizada pelo motor do jogo, que subiu de cerca de 9 para
-14 fps. As unidades geradas agora cobrem 4 KiB, porque o MSVC deixava de otimizar unidades
-de 16 KiB; o tempo de CPU do guest por lista ali caiu mais da metade, chegando a cerca de
-17 fps. Mais quatro patches do SDK, versões da CLUT que mantêm a fila de raster entre
-recargas de paleta e blocos finais de raster menores levaram essa introdução a cerca de
-19 fps com quatro lanes de raster; oito lanes, que rasterizam um lote enquanto o GE
-decodifica o próximo, chegam a cerca de 24 fps. O gameplay real andando pela rua, depois
-dessa introdução, rodava a cerca de 15–16 fps com oito lanes, após o skinning vetorizado e
-o preparo de triângulos com dados por vértice em cache. Com a geometria dos desenhos em
-lote também transformada nas lanes, um lock de áudio que não bloqueia mais a thread da
-máquina e esperas ociosas que terminam no próximo prazo do guest, o gameplay parado e
-andando chega a cerca de 21 fps e a introdução a cerca de 26–27 fps. Executar as listas de
-exibição numa thread do GE ao lado da CPU do guest (A6) elevou o gameplay automatizado,
-parado e andando, a cerca de 29–30 fps. Primitivos de linha, que o gancho desenha, agora são
-rasterizados pela regra de saída do losango; o mantenedor confirmou o gancho funcionando em jogo.
-A velocidade original do gameplay ainda não foi atingida. Desempenho e estabilidade
-continuam pendentes.
+**Estado atual: prévia técnica 0.1.0-preview.1 (Windows x64).** Um título foi jogado a
+partir do executável original: LEGO Batman (ULUS10380), em boot direto no perfil PSP-1000,
+chega à introdução, aos vídeos, aos menus e ao gameplay de Gotham originais, com áudio,
+controles e gancho. Com os padrões deste pacote o gameplay de Gotham rodou a cerca de
+15–19 fps na rota automatizada, e a 23–27 fps com as leituras diretas do GE (opcionais),
+com outros programas ocupando 6–10 núcleos; execuções com menos carga e leituras diretas
+chegaram a 29–30 fps ([evidências](docs/testing.md#observed-integration-evidence)). Isso não é compatibilidade
+com o jogo inteiro: progressão completa, salvar/recarregar, suspensão/retomada, os outros
+modelos e o firmware/XMB original não estão validados. **A XMB original ainda não
+funciona**; o launcher gerencia conteúdo e nunca a imita.
+
+## Download e instalação
+
+Baixe `psp-native-0.1.0-preview.1-windows-x64.zip` em
+[GitHub Releases](https://github.com/fabegalo/psp-native/releases) e confira-o com o
+`SHA256SUMS.txt` da release. Extraia em qualquer pasta e execute `psp-native.exe`; nada é
+instalado e a pasta nunca é alterada. Biblioteca, configurações, preparações, Memory Stick
+e saves ficam em `%LOCALAPPDATA%\psp-native`, então um pacote novo pode substituir a pasta
+antiga. Windows x64 é a única plataforma publicada: os adaptadores de janela, áudio,
+controles e vídeo da sessão existem só nele. A CI compila e testa os outros cinco alvos
+como candidatos não publicados, ainda não validados nesses sistemas (veja as
+[notas da versão](docs/releases/v0.1.0-preview.1.pt-BR.md)).
+
+## Requisitos
+
+- Windows 10 ou 11, x64; CPU com quatro núcleos ou mais (a thread do GE e as faixas de
+  rasterização rodam ao lado da CPU do guest). Gamepad XInput é opcional.
+- Microsoft C++ Build Tools (Visual Studio 2022 ou posterior, "Desenvolvimento para desktop
+  com C++" com um Windows SDK). Cada jogo é compilado no seu computador, e a Microsoft não
+  permite redistribuir o compilador. **Diagnóstico** mostra o que falta e pode abrir o
+  instalador da Microsoft pelo winget, somente depois da sua confirmação. Python, CMake e
+  Ninja já vêm no pacote.
+- Cerca de 1,5 GB livres para o cache de compilação compartilhado e cada jogo preparado
+  (LEGO Batman: 1,1 GB no total).
+
+## Preparar e jogar
+
+<p align="center">
+<img src="docs/assets/screenshots/launcher-home.pt-BR.png" alt="psp-native launcher home" width="49%" />
+<img src="docs/assets/screenshots/launcher-library.pt-BR.png" alt="psp-native launcher library" width="49%" />
+</p>
+
+<sub>Capturas do launcher (pacote de release, conteúdo de teste sintético próprio).</sub>
+
+
+1. **Biblioteca → Importar…** uma ISO de UMD, PBP, ELF ou PRX extraída por você.
+   O launcher identifica o arquivo sem alterar o original.
+2. **Preparar** executa tudo automaticamente: identificação, extração do módulo, análise,
+   tradução Allegrex/VFPU offline, compilação nativa e ligação. O progresso mostra cada
+   etapa; a primeira preparação de um jogo é demorada (LEGO Batman: cerca de duas horas com
+   seis tarefas de compilação em uma CPU de 16 threads com carga de fundo) e as seguintes
+   reutilizam o resultado verificado. Uma etapa com falha para com o motivo e pode ser repetida.
+3. **Jogar** inicia uma sessão nativa; fechar a janela a encerra. Nada é compilado durante
+   a sessão e uma variante executável desconhecida para explicitamente.
+
+Ajustes da próxima sessão: **Modelos de PSP** (só o PSP-1000 funciona), **Áudio e vídeo**
+(escala da janela, volume, GE em thread própria ou síncrono para diagnóstico, faixas de
+rasterização, capturas opcionais) e **Configurações** (otimização e tarefas da preparação).
+
+## Controles
+
+| PSP | Teclado (padrão) | Gamepad XInput |
+| --- | --- | --- |
+| Direcional | Setas | Direcional |
+| Analógico | I / K / J / L | Analógico esquerdo |
+| Xis / Círculo / Quadrado / Triângulo | Z / X / A / S | A / B / X / Y |
+| L / R | Q / W | LB / RB |
+| START / SELECT | Enter / Shift | Start / Back |
+| HOME (pedido de saída do próprio jogo) | Esc | — |
+
+As teclas podem ser remapeadas em **Controles**; F8 é reservado (liga/desliga as faixas de rasterização).
+
+## Saves e atualizações
+
+Os saves ficam no Memory Stick virtual do modelo (`%LOCALAPPDATA%\psp-native\state\psp-1000\ms0`).
+**Saves** lista os saves por jogo, exporta uma cópia para uma pasta e importa um save; a
+importação nunca sobrescreve em silêncio e guarda o save anterior em `save-backups`.
+**Sobre** consulta o GitHub em busca de uma release mais nova do canal escolhido e abre a
+página dela; nunca baixa nem instala nada.
+
+## Compatibilidade
+
+| Software | Executável | Resultado nesta prévia |
+| --- | --- | --- |
+| LEGO Batman (ULUS10380, EUA) | ELF simples | Boot direto no PSP-1000: introdução, vídeos, menus, gameplay de Gotham com áudio, controles e gancho; cerca de 15–19 fps na rota automatizada com as leituras verificadas do GE (padrão) e 23–27 fps com as leituras diretas opcionais (ambos com muita carga de fundo). Não certificado até o fim do jogo. |
+| God of War: Chains of Olympus / Ghost of Sparta | EBOOT criptografado | Identificado, não preparável (executáveis criptografados ainda não são suportados). |
+| Firmware / XMB original | PBP de atualização 6.61 | Guardado e identificado; não inicializa. |
+
+Outros títulos não foram testados: importar ou preparar com sucesso não comprova compatibilidade.
+
+## Solução de problemas
+
+- *Ferramentas de preparação ausentes*: abra **Diagnóstico**, instale o C++ Build Tools e clique em **Verificar de novo**.
+- *Executável criptografado*: EBOOTs criptografados (por exemplo os dois God of War) ainda não são suportados.
+- *Firmware não inicializa*: pacotes de firmware são guardados e identificados, mas o
+  firmware/XMB original não roda nesta prévia.
+- *Sessão lenta*: feche outros programas pesados, mantenha o GE em thread própria e as faixas
+  de rasterização em automático; o GE síncrono serve para diagnóstico e é mais lento. As
+  leituras diretas do GE, mais rápidas, ainda são um candidato não validado: defina a variável
+  de ambiente `PSP_NATIVE_GE_READS=direct` antes de abrir o launcher para testá-las e relate
+  diferenças na imagem.
+- *A sessão para com um motivo*: o log no painel de tarefas indica o contrato não
+  implementado; [relate](https://github.com/fabegalo/psp-native/issues) sem anexar jogos,
+  firmware ou capturas de conteúdo comercial.
 
 ## Experiência obrigatória
 
 `POWER ON → firmware original → XMB/VSH original → selecionar jogo → jogo nativo → HOME/encerramento → XMB original`
 
-O launcher de gerenciamento do PC importará, identificará, preparará e iniciará
-conteúdo local. Boot direto usará os mesmos contratos de máquina, serviços e
+O launcher de gerenciamento do PC importa, identifica, prepara e inicia conteúdo
+local. Boot direto usará os mesmos contratos de máquina, serviços e
 armazenamento do boot pela XMB. A XMB executará código e recursos originais do
 firmware do usuário; não haverá interface recriada. Suspensão e retomada são metas
 de integração explícitas, ainda não implementadas.
@@ -124,32 +175,29 @@ A4 aprova explicitamente os arquivos ATRAC licenciados separadamente sob LGPL em
 uma DLL substituível e a API H.264 do Windows Media Foundation; veja os
 [avisos de terceiros](THIRD_PARTY_NOTICES.md).
 
-## Compilar e preparar
+## Compilar a partir do código-fonte
 
-Requisitos: Git, PowerShell 7, CMake 3.24+ e Visual Studio 2022 C++ Build Tools com
-Windows SDK. Nenhum toolchain é instalado automaticamente. Em um terminal de desenvolvimento:
+Requisitos: Git, PowerShell 7, Python 3.10+, CMake 3.24+, Ninja e Visual Studio 2022 ou
+posterior C++ Build Tools com Windows SDK; Qt 6.8 para o launcher. Nenhum toolchain é
+instalado automaticamente. Em um terminal de desenvolvimento x64:
 
 ```powershell
 ./scripts/bootstrap.ps1
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=<Qt 6.8 msvc2022_64>
 cmake --build build --config Release --parallel 3
 ctest --test-dir build -C Release --output-on-failure
-./scripts/import.ps1 -Source 'content/games/seu-jogo.iso'
-./scripts/prepare.ps1 -Module '<caminho ELF informado pelo importador>'
-cmake --build build --config Release --target psp-session
-./build/Release/psp-session.exe '<pasta-preparada>/module.elf' 'content/games/seu-jogo.iso'
+python scripts/psp.py play content/games/seu-jogo.iso
 ```
 
-Coloque jogos em `content/games`, homebrews opcionais em `content/homebrew` e firmware
-em `content/firmware`; o bootstrap cria essas pastas ignoradas pelo Git. A inspeção
-e extração também estão disponíveis em `build/Release/psp-native.exe`. O importador
-aceita arquivos, ainda não árvores de diretórios. Preparação de entradas criptografadas/
-comprimidas e extração PSAR de firmware continuam explicitamente não suportadas.
-As sessões de diagnóstico têm limite padrão de 60 segundos; `PSP_NATIVE_SESSION_SECONDS`
-aceita inteiros de 1 a 3600 para execuções mais longas. Exigem exatamente o módulo
-compilado no executável. A ISO fornecida deve conter esse mesmo módulo original.
-Inicializar a sessão ou abrir o dispositivo de áudio não comprova jogabilidade. Consulte a
-[arquitetura aprovada](docs/architecture.md#approved-decisions) e os [critérios de aceitação](docs/testing.md).
+`scripts/psp.py` (`identify`, `import`, `prepare`, `play`) é a mesma automação usada pelo
+launcher; as preparações usam uma build Ninja própria em `.local/build`. Coloque jogos em
+`content/games`, homebrews em `content/homebrew` e firmware em `content/firmware`; essas
+pastas são ignoradas pelo Git. O importador aceita arquivos, ainda não árvores de
+diretórios; entradas criptografadas/comprimidas e extração PSAR de firmware param
+explicitamente. `python scripts/psp.py --help` lista as opções da sessão (`--seconds`
+limita uma execução medida; `--ge sync`, `--lanes`, `--captures`). `scripts/package.py`
+monta um pacote de release fora da árvore de código e `scripts/verify_package.py` o
+verifica; veja o [processo de release](docs/testing.md#release-packages).
 
 Para automatizar a navegação nos menus originais, defina `PSP_NATIVE_INPUT_FILE`
 antes de iniciar a sessão. O adaptador opcional mantém botões/analógico do PSP pelo
@@ -157,7 +205,8 @@ tempo solicitado, sem depender do foco da janela; teclado/gamepad voltam ao ence
 o comando. Consulte [automação de controles](docs/testing.md#controller-automation)
 para o formato local e `scripts/send-input.ps1`. A lógica original do jogo é preservada.
 
-A preparação offline usa `-Optimization release` por padrão para `/O2`, com
-`-Optimization diagnostic` disponível para `/Od /Ob0`. O modo escolhido fica
-registrado no novo recibo. Alterar o lock de dependências exige nova preparação;
-bibliotecas e recibos anteriores são preservados, sem trocar sua identificação.
+A preparação offline usa `--optimization release` (`/O2`) por padrão, com `diagnostic`
+disponível para `/Od /Ob0`. O modo escolhido fica registrado no novo recibo. Alterar o
+lock de dependências exige nova preparação; bibliotecas e recibos anteriores são
+preservados, sem trocar sua identificação. Consulte a
+[arquitetura aprovada](docs/architecture.md#approved-decisions) e os [critérios de aceitação](docs/testing.md).

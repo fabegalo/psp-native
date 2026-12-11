@@ -61,6 +61,7 @@ The acceptance matrices below remain requirements, not passes.
 | GE thread (A6) | The same binary on 2026-12-09, eight lanes: with the GE executing lists on its own thread the automated route measured 28.9 fps stationary and 28.9 fps walking (34.6 ms frametime, 28.3–28.4 lists per second; 2.6–2.9 external cores), against 20.8/21.1 for the synchronous pump before it (19.5 lists per second). Guest CPU rises to about 27 ms per list (it no longer waits behind the GE) while the GE thread is busy about 23 ms per list and idle about 290 ms/s. The intro measured 26.2 fps under 7 external cores; the movie kept 30 fps with 30 decoded pictures and about 88k PCM samples per second until its end. Two manually played runs per mode measured 29.3/29.2 fps (thread) and 19.6/20.4 fps (sync) over their few gameplay seconds and stopped at line primitives. Executing lists without the synchronous 4096-command budget let batched work grow to about 750 MB private memory; with the budget it stays at about 350 MB. The checked/direct/four-lane GE tests and 64 indexed scenes match byte for byte on the GE thread, and a FINISH callback queued there enters on the machine thread with its value. |
 | GE line primitives | Manual play on 2026-12-09 stopped at an unsupported line primitive when the grappling hook or pause menu drew one. `ge_line_diamond_exit` now draws a hand-checked horizontal line and 160 random through-mode segments with subpixel ends (diagonal, vertical, one-pixel and short cases) as lists and, on the GE thread, as strips; each lit pixel set equals an exhaustive exact-fraction search of the diamond-exit rule (10584 pixels) and flat lines carry the second vertex's color. In manual play with that build the maintainer confirmed the grappling hook no longer stops the session. |
 | GE sync order and full route | On 2026-12-09 two threaded route runs under 11–14 external cores stopped drawing during the movie (pictures and PCM continued, no GE commands for up to 17 s) until the movie was skipped; delaying GE thread wake-ups by 3 or 15 ms did not reproduce it. Sync waits could wake before a FINISH callback whose delivery waited for interrupts, unlike the PSP, so they now wait for those callbacks; whether that ordering caused the stop is unproven. With it and line primitives the complete automated route (3–4 external cores) measured 29.8 fps stationary (28–32, 33.6 ms frametime), 29.2 fps walking (27–34), 28.4 fps intro and 29.4 fps movie, at about 353 MB private memory. |
+| Release package 0.1.0-preview.1 | On 2026-12-10 the Windows x64 package was extracted outside the checkout and used with a fresh data folder. `tests/package_smoke.py` passed: verification before and after use, the owned module's import, preparation (1.5 min), session start and normal end, library and session reuse, invalid-content refusals, the offline update check and the launcher offscreen. The packaged CLI then imported and prepared LEGO Batman from scratch with the packaged Python/CMake/Ninja and MSVC 19.52: 831 build steps in 1 h 53 min with six jobs on a 16-thread CPU under background load, 1.1 GB of data. The resulting session ran the automated Gotham route (title, New Game, movie, chapter intro, gameplay, analog movement and jump) to its end. With the launcher's defaults (GE thread, eight lanes, direct raster memory, checked GE reads) and 7–10 external cores busy: movie 29.2 fps, intro 19.2, stationary 15.1, walking 18.5. The same session with `PSP_NATIVE_GE_READS=direct` and 6–12 external cores busy: 29.1, 24.7, 23.0 and 27.2 fps, at 353 MB private memory against 280 MB. The earlier 29–30 fps rows used direct reads under 3–4 external cores. Audio, physical controls, the grappling hook, pause, saves and restart were not rechecked with this package. |
 | Memory and scheduling | Executable writes are rejected through aliases, AOT views, bulk writes and device paths. Focused checks cover thread-local ABI, native-loop preemption, CB/device waits and interrupts restoring the original context. |
 | Data-cache visibility | Focused checks require cached writes to remain hidden from physical devices until writeback, stale CPU reads after device writes until invalidation, and dirty lines overwriting uncached writes. Replacement/locking/cycle behavior and all-model geometry remain unqualified. |
 | Shared blocker | Before the patch, generation repeated one direct-import call indefinitely. Same-unit/cross-unit ELF fixtures now require correct import handoff and termination within five seconds. |
@@ -71,6 +72,23 @@ The acceptance matrices below remain requirements, not passes.
 
 Local source identities, module analysis, catalogs, translations and build receipts
 remain ignored. Metadata/version inspection does not establish firmware authenticity.
+
+## Release packages
+
+`scripts/package.py` stages a package from a Release build outside the source tree and
+`scripts/verify_package.py` checks it: the exact file set and SHA-256 of every file,
+binary architectures, the exported PSPRecomp cone, and the absence of disc images, PSP
+executables, update packages, saves, captures, caches and AOT translations.
+`tests/release_contracts.py` (registered as `release_contracts`) covers the single
+version source, channel ordering and the verifier's refusals. `tests/package_smoke.py`
+uses an extracted package as a clean installation with a private data folder: it
+prepares and runs the owned module of `tests/owned_module.py` with the packaged tools
+(analysis, AOT, MSVC compilation, a session whose only thread returns), checks reuse of
+the library and session, refusals of invalid content and the offline update check, and
+drives the packaged launcher offscreen. CI (`.github/workflows/ci.yml`) runs this for
+six targets; `release.yml` publishes only from a tag equal to VERSION on main, and
+`scripts/release_manifest.py` publishes only Windows x64, the one target with session
+adapters and original-software evidence. Neither uses games, firmware or keys.
 
 ## Controller automation
 

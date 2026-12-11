@@ -122,6 +122,37 @@ remains for tests and same-binary comparisons. Alternatives were overlapping onl
 lane rasterization with the guest (smaller gain; needs write tracking of textures
 and CLUT) and keeping the synchronous contract (about 23–25 fps estimated).
 
+### Launcher, automated preparation and release packages (0.1.0-preview.1)
+
+Requested by the maintainer on 2026-12-10 for the first public preview; it adds no new
+execution, HLE or rendering choice. Boundary 1 is a Qt 6.8 Quick desktop launcher
+(`launcher/`, the sibling projects' structure and visual identity) that manages the
+library, firmware slots, saves, model and session settings, controls, diagnostics and
+updates. It drives one CLI, `scripts/psp.py` (`identify`, `import`, `prepare`, `play`),
+and never parses, translates or executes PSP code itself; the original XMB is not
+recreated. `prepare` runs identification, module extraction, analysis, AOT and native
+compilation with Ninja and the user's x64 MSVC into a private build tree, reuses a
+receipt-verified library and session binary whose inputs are unchanged, and never
+compiles inside a session. Session options reach the one machine as
+`PSP_NATIVE_*` variables (GE thread or synchronous, raster lanes and reads, scale,
+volume, key map, captures). Alternatives were a launcher-side reimplementation of the
+PowerShell scripts (duplicated logic) and shipping prebuilt sessions (impossible:
+sessions embed each user's own translated module).
+
+A Windows x64 package holds the launcher, a static-runtime `psp-content` importer, the
+project sources a preparation compiles, the pinned PSPRecomp sparse cone with the locked
+patches applied (`external/psprecomp-source.json` records each file's SHA-256; CMake
+verifies it in place of the git revision check), pinned Python/CMake/Ninja and the
+Microsoft C++ runtime. Its pins live in `release-tools.lock.json`, apart from
+`deps.lock.json`, whose hash AOT receipts bind: updating a packaging tool must not
+invalidate a user's prepared libraries. A package never writes its own folder; user
+data lives in `%LOCALAPPDATA%\psp-native` (`PSP_NATIVE_DATA_DIR` overrides), so a newer
+package keeps the library, settings, firmware, Memory Stick, saves and compatible
+preparations. A newer VERSION relinks session binaries; it does not retranslate a
+library whose lock and recompiler are unchanged. CI builds and tests all six
+targets; only platforms with session adapters and recorded original-software
+execution (Windows x64) are published, from a tag equal to VERSION.
+
 ## Current implementation and remaining boundary
 
 A4 approved on 2026-12-07: codec HLE may use a separately built, replaceable
@@ -131,7 +162,8 @@ CPU execution, HLE or renderer code. Own code remains BSD-3-Clause. Codec buffer
 guest memory, timing, audio and display remain owned by the one console runtime.
 
 `src/content.cpp` and the C++20 CLI perform bounded read-only ISO9660/PBP inspection
-and extraction. `scripts/import.ps1` holds originals read-only while hashing and
+and extraction. `scripts/psp.py` is the automation the launcher and packages use; the
+PowerShell scripts below remain for development. `scripts/import.ps1` holds originals read-only while hashing and
 building a local catalog; it extracts only a recognized plain entry, not whole
 game trees. `scripts/prepare.ps1` uses the locked root analyzer and automatic AOT
 generator, then compiles a generic module library with CMake. Its receipt is

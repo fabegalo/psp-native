@@ -3,7 +3,7 @@
 Own code and documentation use [BSD-3-Clause](LICENSE). The approved MIT PSPRecomp
 root core is fetched locally by bootstrap and linked by the offline tools and
 prepared modules. Its notice is retained in [licenses/PSPRecomp-MIT.txt](licenses/PSPRecomp-MIT.txt).
-No game profile, firmware, proprietary generated corpus or executable is distributed.
+No game profile, firmware, game, key, save or proprietary generated corpus is distributed.
 
 A4 was approved on 2026-12-07. The separate, replaceable `psp_atrac` DLL contains
 the explicitly LGPL-2.1-or-later ATRAC3/ATRAC3+ decoder files listed and hashed in
@@ -12,6 +12,26 @@ deps.lock.json. Their original copyright/license headers remain intact. Full lic
 [ATRAC source](third_party/atrac/README.md). The BSD host adapters do not statically
 embed the decoder into the console executor. Users may replace the compatible DLL
 and rebuild its complete source. No firmware or codec keys are included.
+
+## Release packages
+
+A Windows x64 package redistributes only the following, with their texts under `licenses/`.
+Every archive is pinned by URL and SHA-256 in [release-tools.lock.json](release-tools.lock.json)
+and verified before use; [scripts/verify_package.py](scripts/verify_package.py) refuses
+games, firmware, saves, captures, caches and AOT translations.
+
+| Component | License and how its obligations are met |
+| --- | --- |
+| psp-native launcher, CLI, importer and runtime sources | BSD-3-Clause ([LICENSE](LICENSE)). |
+| PSPRecomp core (sparse source cone at the pinned revision, with the locked patches) | MIT; its `LICENSE` stays in `external/psprecomp`, and `external/psprecomp-source.json` records each file's SHA-256. Title profiles are excluded. |
+| ATRAC3/ATRAC3+ decoder | LGPL-2.1-or-later. Shipped as complete source (`third_party/atrac`) and built on the user's computer into the separate, replaceable `psp_atrac.dll`; no binary of it is in the package. |
+| Qt 6.8.3 (Core, Gui, Qml, Quick, Svg, image formats, platform plugins) | LGPL-3.0, dynamically linked DLLs the user can replace. `licenses/Qt` holds the license texts and third-party attributions of each module and `SOURCES.txt` the exact source archives and their SHA-256. |
+| Python 3.15.2 (embeddable) | PSF-2.0; `licenses/Python/LICENSE.txt`. |
+| CMake 3.31.6 | BSD-3-Clause; `licenses/CMake`. |
+| Ninja 1.12.1 | Apache-2.0; `licenses/Ninja/LICENSE.txt`. |
+| Microsoft C/C++ runtime DLLs | Distributable code under the Visual Studio license terms; `licenses/Microsoft/Redist.txt`. The Microsoft C++ compiler itself is not redistributable and is installed by the user. |
+
+## Sources and references
 
 | Dependency or reference | Observed license / redistribution boundary |
 | --- | --- |
