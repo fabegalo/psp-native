@@ -18,10 +18,22 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
-# A release package keeps user data outside its own folder (the launcher sets PSP_NATIVE_DATA_DIR),
-# so replacing the package keeps the catalog, preparations, Memory Stick and build cache.
+
+
+def user_data():
+    """Where a release package keeps user data: the launcher's folder (Qt GenericDataLocation)."""
+    if os.name == 'nt':
+        return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'psp-native'
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library/Application Support/psp-native'
+    return Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'psp-native'
+
+
+# A release package keeps user data outside its own folder, so replacing the package keeps the
+# catalog, preparations, Memory Stick and build cache; PSP_NATIVE_DATA_DIR overrides.
 DATA = os.environ.get('PSP_NATIVE_DATA_DIR')
-LOCAL = Path(DATA).resolve() if DATA else ROOT / '.local'
+LOCAL = (Path(DATA).resolve() if DATA else user_data() if (ROOT / 'package-manifest.json').is_file()
+         else ROOT / '.local')
 BUILD = LOCAL / 'build'
 EXE = '.exe' if os.name == 'nt' else ''
 MODULE_LIMIT = 64 * 1024 * 1024

@@ -15,6 +15,7 @@
 #include "psprecomp/program_analysis.hpp"
 #include "psprecomp/sha256.hpp"
 #include <limits>
+#include <string_view>
 #include <algorithm>
 #include <chrono>
 #include <charconv>
@@ -41,6 +42,7 @@ void heartbeat(std::uint64_t, std::uint32_t) {
 int wmain(int argc, wchar_t** argv) {
     std::cout.setf(std::ios::unitbuf);
     try {
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--version") { std::cout<<"psp-native "<<PSP_NATIVE_VERSION<<"\n";return 0; }
         if (argc < 2 || argc > 3) { std::cerr << "Usage: psp-session <prepared module.elf> [original UMD ISO]\n";return 2; }
         std::cout<<"psp-native "<<PSP_NATIVE_VERSION<<" native session\n";
         // 0 (the launcher's choice) runs until the window closes or the software exits; bring-up runs stay bounded.

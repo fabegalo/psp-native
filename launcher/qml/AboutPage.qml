@@ -76,7 +76,7 @@ Flickable {
                 SettingRow {
                     Layout.fillWidth: true
                     title: qsTr("Channel")
-                    description: qsTr("Stable releases only, or also beta or alpha pre-releases. Automatic follows this version (%1).").arg(Launcher.version)
+                    description: qsTr("Stable releases only, or also beta, alpha or technical preview pre-releases. Automatic follows this version (%1).").arg(Launcher.version)
                     iconName: "layers"
                     AppComboBox {
                         textRole: "label"
@@ -85,9 +85,10 @@ Flickable {
                             { key: "auto", label: qsTr("Automatic") },
                             { key: "stable", label: qsTr("Stable") },
                             { key: "beta", label: qsTr("Beta") },
-                            { key: "alpha", label: qsTr("Alpha") }
+                            { key: "alpha", label: qsTr("Alpha") },
+                            { key: "preview", label: qsTr("Technical preview") }
                         ]
-                        currentIndex: Math.max(0, ["auto", "stable", "beta", "alpha"].indexOf(Launcher.updateChannel))
+                        currentIndex: Math.max(0, ["auto", "stable", "beta", "alpha", "preview"].indexOf(Launcher.updateChannel))
                         onActivated: Launcher.updateChannel = currentValue
                     }
                 }

@@ -1,0 +1,222 @@
+name: Build, test and package (six targets)
+
+# Each target builds natively in Release, runs every registered test (contracts, runtime,
+# software GE and the launcher driven offscreen), stages its package, verifies the
+# package's file set and content, then installs it into a clean folder and uses it with an
+# owned test module (tests/owned_module.py). No game, firmware, key or AOT translation of a
+# game is used or published. Candidates are Actions artifacts; only release.yml publishes.
+#
+# Windows x64 is the only target with native session adapters (window, waveOut, XInput,
+# Media Foundation) and recorded gameplay (docs/testing.md). The other five are built and
+# tested as candidates; their failures are reported but do not fail the workflow, and
+# release_manifest.py never publishes them.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Windows x64, os: windows-2025, arch: x64, platform: windows-x64, extension: zip, candidate: false}
+          - {name: Windows ARM64, os: windows-11-arm, arch: arm64, platform: windows-arm64, extension: zip, candidate: true}
+          - {name: Linux x64, os: ubuntu-24.04, arch: x64, platform: linux-x64, extension: tar.gz, candidate: true}
+          - {name: Linux ARM64, os: ubuntu-24.04-arm, arch: arm64, platform: linux-arm64, extension: tar.gz, candidate: true}
+          - {name: macOS Intel, os: macos-15-intel, arch: x64, platform: macos-x64, extension: zip, candidate: true}
+          - {name: macOS Apple Silicon, os: macos-15, arch: arm64, platform: macos-arm64, extension: zip, candidate: true}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.candidate }}
+    timeout-minutes: 150
+    env:
+      QT_QPA_PLATFORM: offscreen
+      QT_QUICK_BACKEND: software
+    steps:
+      # actions/checkout v4.2.2 pinned by commit SHA.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Read the release version
+        shell: bash
+        run: |
+          version="$(tr -d '\r\n' < VERSION)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(preview|alpha|beta|rc)\.[0-9]+)?$ ]]
+          echo "PSP_VERSION=$version" >> "$GITHUB_ENV"
+          echo "PSP_PACKAGE=psp-native-$version-${{ matrix.platform }}" >> "$GITHUB_ENV"
+
+      # The pinned PSPRecomp core (A1), its sparse cone and the hash-locked patches of deps.lock.json.
+      - name: Fetch and verify the pinned PSPRecomp core
+        shell: pwsh
+        run: ./scripts/bootstrap.ps1
+
+      - name: Install Clang and Ninja (Ubuntu packages)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang ninja-build libarchive-tools \
+            libgl-dev libegl1 libxkbcommon0 libfontconfig1 libfreetype6 libdbus-1-3
+
+      - name: Install Ninja (Homebrew)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      # The same pinned Qt 6.8.3 as Windows, so licenses/Qt/SOURCES.txt matches every package.
+      - name: Install Qt 6.8.3 (official archives, SHA-1 verified, Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.platform }}" in
+            linux-x64) host=linux_x64 kit=linux_gcc_64 version=6.8.3-0-202503201345
+              suffix=Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64 icu=icu-linux-Rhel8.6-x86_64.7z ;;
+            linux-arm64) host=linux_arm64 kit=linux_gcc_arm64 version=6.8.3-0-202503201345
+              suffix=Linux-Ubuntu_24_04-GCC-Linux-Ubuntu_24_04-AARCH64 icu=icu-linux-Debian11.6-arm64.7z ;;
+            macos-*) host=mac_x64 kit=clang_64 version=6.8.3-0-202503201723
+              suffix=MacOS-MacOS_14-Clang-MacOS-MacOS_14-X86_64-ARM64 icu= ;;
+          esac
+          repo="https://download.qt.io/online/qtsdkrepository/$host/desktop/qt6_683/qt6_683"
+          prefix="$RUNNER_TEMP/qt/$kit"
+          mkdir -p "$prefix"
+          fetch() { # package, archive file name, destination
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/qt.7z" "$repo/$1/$version$2"
+            expected="$(curl -fsSL --retry 3 "$repo/$1/$version$2.sha1" | cut -d' ' -f1)"
+            [[ "$expected" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "invalid SHA-1 file for $2"; exit 1; }
+            echo "$expected  $RUNNER_TEMP/qt.7z" | shasum -a 1 -c -
+            mkdir -p "$3"
+            bsdtar -xf "$RUNNER_TEMP/qt.7z" -C "$3"
+          }
+          for module in qtbase qtdeclarative qtsvg; do fetch "qt.qt6.683.$kit" "$module-$suffix.7z" "$prefix"; done
+          fetch "qt.qt6.683.addons.qtimageformats.$kit" "qtimageformats-$suffix.7z" "$prefix"
+          # The ICU archive holds bare libraries for Qt's lib/ folder.
+          [ -z "$icu" ] || fetch "qt.qt6.683.$kit" "$icu" "$prefix/lib"
+          echo "QT_PREFIX=$prefix" >> "$GITHUB_ENV"
+
+      - name: Install Qt 6.8.3 (official archives, SHA-1 verified, Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $repo = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683"
+          $version = "6.8.3-0-202503201308"
+          $root = Join-Path $env:RUNNER_TEMP "qt"
+          function Get-QtPackage([string]$package, [string]$suffix, [string[]]$modules, [string]$destination) {
+            foreach ($module in $modules) {
+              $name = "$version$module-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-$suffix.7z"
+              $url = "$repo/$package/$name"
+              $file = Join-Path $env:RUNNER_TEMP "$module-$suffix.7z"
+              Invoke-WebRequest -Uri $url -OutFile $file
+              Invoke-WebRequest -Uri "$url.sha1" -OutFile "$file.sha1"
+              $expected = (Get-Content -LiteralPath "$file.sha1" -Raw).Trim().Split(" ")[0]
+              if ($expected -notmatch '^[0-9a-fA-F]{40}$') { throw "Invalid SHA-1 file for $name" }
+              if ((Get-FileHash -Algorithm SHA1 $file).Hash -ne $expected.ToUpperInvariant()) { throw "SHA-1 mismatch for $name" }
+              New-Item -ItemType Directory -Force $destination | Out-Null
+              if (Get-Command 7z -ErrorAction SilentlyContinue) { & 7z x -y -bd "-o$destination" $file | Out-Null } else { tar -xf $file -C $destination }
+              if ($LASTEXITCODE -ne 0) { throw "Cannot extract $name" }
+            }
+          }
+          $modules = @("qtbase", "qtdeclarative", "qtsvg")
+          $x64 = Join-Path $root "msvc2022_64"
+          # x64 Qt: the target on x64, the host tools (moc, qmlcachegen, windeployqt) on ARM64.
+          Get-QtPackage "qt.qt6.683.win64_msvc2022_64" "X86_64" $modules $x64
+          Get-QtPackage "qt.qt6.683.addons.qtimageformats.win64_msvc2022_64" "X86_64" @("qtimageformats") $x64
+          if ("${{ matrix.arch }}" -eq "arm64") {
+            $arm64 = Join-Path $root "msvc2022_arm64"
+            Get-QtPackage "qt.qt6.683.win64_msvc2022_arm64_cross_compiled" "ARM64" $modules $arm64
+            Get-QtPackage "qt.qt6.683.addons.qtimageformats.win64_msvc2022_arm64_cross_compiled" "ARM64" @("qtimageformats") $arm64
+            "QT_PREFIX=$arm64" >> $env:GITHUB_ENV
+            "QT_HOST=$x64" >> $env:GITHUB_ENV
+          } else {
+            "QT_PREFIX=$x64" >> $env:GITHUB_ENV
+          }
+
+      # MSVC: the compiler a user's preparation uses (scripts/psp.py), with its CMake and Ninja.
+      - name: Enter the native C++ environment (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio C++ tools not found" }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          $arch = "${{ matrix.arch }}"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=$arch -host_arch=$arch" | Out-Null
+          # Persist the developer environment (INCLUDE, LIB, PATH...) for the following steps.
+          foreach ($name in @("INCLUDE", "LIB", "LIBPATH", "PATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir", "VSINSTALLDIR", "VCINSTALLDIR")) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value) { "$name=$value" >> $env:GITHUB_ENV }
+          }
+          & cl 2>&1 | Select-Object -First 1
+
+      - name: Configure (Release)
+        shell: bash
+        run: |
+          extra=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            extra+=(-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl)
+            [ -n "${QT_HOST:-}" ] && extra+=("-DQT_HOST_PATH=$QT_HOST")
+          elif [ "$RUNNER_OS" = Linux ]; then
+            extra+=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSP_NATIVE_LAUNCHER=ON "-DCMAKE_PREFIX_PATH=$QT_PREFIX" "${extra[@]}"
+
+      - name: Build the runtime, tools and launcher
+        run: cmake --build build --parallel 3
+
+      - name: Run every registered test
+        run: ctest --test-dir build --output-on-failure --timeout 600
+
+      - name: Stage, archive and verify the package
+        shell: bash
+        run: |
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          mkdir -p "$RUNNER_TEMP/stage" "$RUNNER_TEMP/out"
+          "$py" scripts/package.py --build build --output "$RUNNER_TEMP/stage/$PSP_PACKAGE" \
+            --archive "$RUNNER_TEMP/out/$PSP_PACKAGE.${{ matrix.extension }}" --cache "$RUNNER_TEMP/release-cache"
+          "$py" scripts/verify_package.py "$RUNNER_TEMP/stage/$PSP_PACKAGE"
+
+      - name: Install the archive into a clean folder and use it
+        shell: bash
+        run: |
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          mkdir -p "$RUNNER_TEMP/clean" "$RUNNER_TEMP/smoke"
+          "$py" -c "import sys; sys.path.insert(0, 'scripts'); from release_manifest import extract; from pathlib import Path; extract(Path(sys.argv[1]), Path(sys.argv[2]))" \
+            "$RUNNER_TEMP/out/$PSP_PACKAGE.${{ matrix.extension }}" "$RUNNER_TEMP/clean"
+          "$py" tests/package_smoke.py "$RUNNER_TEMP/clean/$PSP_PACKAGE" --work "$RUNNER_TEMP/smoke" --launcher
+
+      # actions/upload-artifact v7.0.2 pinned by commit SHA.
+      - name: Upload the verified candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.PSP_PACKAGE }}
+          path: |
+            ${{ runner.temp }}/out/${{ env.PSP_PACKAGE }}.${{ matrix.extension }}
+            ${{ runner.temp }}/out/${{ env.PSP_PACKAGE }}.${{ matrix.extension }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Keep the smoke logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: logs-${{ matrix.platform }}
+          path: ${{ runner.temp }}/smoke/**/log.txt
+          if-no-files-found: ignore
+          retention-days: 7
