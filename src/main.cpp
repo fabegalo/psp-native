@@ -5,9 +5,13 @@
 
 namespace {
 int run(const std::vector<std::filesystem::path>& args) {
+    if (args.size() == 2 && args[1] == "--version") {
+        std::cout << "psp-content " << PSP_NATIVE_VERSION << '\n';
+        return 0;
+    }
     if (args.size() < 3) {
-        std::cerr << "Usage: psp-native inspect <ISO/PBP/ELF/PRX>\n"
-                     "       psp-native extract <source> <entry> <new-output>\n";
+        std::cerr << "Usage: psp-content inspect <ISO/PBP/ELF/PRX>\n"
+                     "       psp-content extract <source> <entry> <new-output>\n";
         return 2;
     }
     pspnative::Content source(args[2]);
@@ -47,7 +51,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < argc; ++i) args.emplace_back(argv[i]);
         return run(args);
     } catch (const std::exception& e) {
-        std::cerr << "psp-native: " << e.what() << '\n';
+        std::cerr << "psp-content: " << e.what() << '\n';
         return 1;
     }
 }

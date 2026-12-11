@@ -9,10 +9,12 @@
 #include <array>
 #include <vector>
 #include <cstdlib>
+#include <charconv>
+#include <string_view>
 
 namespace pspnative {
 struct HostWindow::State {
-    HWND window{};HostKeyboard keyboard;bool home{},close{},raster_toggle{};
+    HWND window{};HostKeyboard keyboard;KeyMap keymap;unsigned scale{2};bool home{},close{},raster_toggle{};
     std::optional<HostAutomation> automation;
     std::optional<ControllerState> automated_input;
     HostAutomation::Clock::time_point next_message_poll{};
@@ -23,7 +25,7 @@ struct HostWindow::State {
         if(message==WM_NCCREATE){self=static_cast<State*>(reinterpret_cast<CREATESTRUCTW*>(data)->lpCreateParams);self->window=window;SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}
         if(!self)return DefWindowProcW(window,message,key,data);
         switch(message) {
-        case WM_KEYDOWN:case WM_SYSKEYDOWN:self->keyboard.key(unsigned(key),true);if(key==VK_ESCAPE&&!(data&(1LL<<30)))self->home=true;if(key==VK_F8&&!(data&(1LL<<30)))self->raster_toggle=true;return 0;
+        case WM_KEYDOWN:case WM_SYSKEYDOWN:self->keyboard.key(unsigned(key),true);if(key==self->keymap.keys[KeyMap::Home]&&!(data&(1LL<<30)))self->home=true;if(key==VK_F8&&!(data&(1LL<<30)))self->raster_toggle=true;return 0;
         case WM_KEYUP:case WM_SYSKEYUP:self->keyboard.key(unsigned(key),false);return 0;
         case WM_KILLFOCUS:self->keyboard.release_all();return 0;
         case WM_CLOSE:self->close=true;self->home=true;return 0;
@@ -45,6 +47,12 @@ struct HostWindow::State {
 };
 HostWindow::HostWindow():state_(std::make_unique<State>()) {
     if(const auto* file=std::getenv("PSP_NATIVE_INPUT_FILE");file&&*file)state_->automation.emplace(std::filesystem::path(file));
+    try{if(const auto* text=std::getenv("PSP_NATIVE_KEYMAP"))state_->keymap=KeyMap::parse(text);}
+    catch(const std::invalid_argument& error){throw psprecomp::Error(error.what());}
+    if(const auto* text=std::getenv("PSP_NATIVE_WINDOW_SCALE")){
+        const std::string_view value{text};const auto parsed=std::from_chars(value.data(),value.data()+value.size(),state_->scale);
+        if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||state_->scale<1||state_->scale>4)throw psprecomp::Error("PSP_NATIVE_WINDOW_SCALE must be from 1 to 4");
+    }
     state_->xinput=LoadLibraryExW(L"xinput1_4.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(state_->xinput)state_->get_state=reinterpret_cast<State::GetState>(GetProcAddress(state_->xinput,"XInputGetState"));
 }
@@ -53,7 +61,7 @@ void HostWindow::show() {
     if(state_->window)return;
     const auto instance=GetModuleHandleW(nullptr);WNDCLASSW type{};type.lpfnWndProc=&State::procedure;type.hInstance=instance;type.hCursor=LoadCursor(nullptr,IDC_ARROW);type.lpszClassName=L"PspNativeFramebuffer";
     if(!RegisterClassW(&type)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)throw psprecomp::Error("Cannot register framebuffer window");
-    RECT size{0,0,960,544};AdjustWindowRect(&size,WS_OVERLAPPEDWINDOW,FALSE);
+    RECT size{0,0,LONG(480*state_->scale),LONG(272*state_->scale)};AdjustWindowRect(&size,WS_OVERLAPPEDWINDOW,FALSE);
     const auto window=CreateWindowExW(0,type.lpszClassName,L"psp-native | PSP-1000 native session",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,size.right-size.left,size.bottom-size.top,nullptr,nullptr,instance,state_.get());
     if(!window)throw psprecomp::Error("Cannot create framebuffer window");ShowWindow(window,SW_SHOW);UpdateWindow(window);
 }
@@ -92,14 +100,15 @@ ControllerState HostWindow::controls() const {
     if(!state_->window||GetForegroundWindow()!=state_->window)return result;
     // A down/up pair may queue during a slow GE draw; preserve the tap for one input sample.
     const auto keys=state_->keyboard.sample();
-    constexpr std::pair<unsigned,unsigned> mapping[]={{VK_SHIFT,1},{VK_RETURN,8},{VK_UP,16},{VK_RIGHT,32},{VK_DOWN,64},{VK_LEFT,128},{'Q',256},{'W',512},{'S',0x1000},{'X',0x2000},{'Z',0x4000},{'A',0x8000}};
-    for(auto [key,button]:mapping)if(keys[key])result.buttons|=button;
+    const auto& map=state_->keymap.keys;
+    for(unsigned i=0;i<KeyMap::buttons.size();++i)if(keys[map[i]])result.buttons|=KeyMap::buttons[i];
     if(state_->get_state){XINPUT_STATE pad{};if(state_->get_state(0,&pad)==ERROR_SUCCESS){
         constexpr std::pair<unsigned,unsigned> buttons[]={{XINPUT_GAMEPAD_BACK,1},{XINPUT_GAMEPAD_START,8},{XINPUT_GAMEPAD_DPAD_UP,16},{XINPUT_GAMEPAD_DPAD_RIGHT,32},{XINPUT_GAMEPAD_DPAD_DOWN,64},{XINPUT_GAMEPAD_DPAD_LEFT,128},{XINPUT_GAMEPAD_LEFT_SHOULDER,256},{XINPUT_GAMEPAD_RIGHT_SHOULDER,512},{XINPUT_GAMEPAD_Y,0x1000},{XINPUT_GAMEPAD_B,0x2000},{XINPUT_GAMEPAD_A,0x4000},{XINPUT_GAMEPAD_X,0x8000}};
         for(auto [key,button]:buttons)if(pad.Gamepad.wButtons&key)result.buttons|=button;
         result.x=static_cast<std::uint8_t>((int(pad.Gamepad.sThumbLX)+32768)>>8);result.y=static_cast<std::uint8_t>(std::clamp(32768-int(pad.Gamepad.sThumbLY),0,65535)>>8);
     }}
-    if(keys['J']||keys['L'])result.x=keys['J']?0:255;if(keys['I']||keys['K'])result.y=keys['I']?0:255;
+    if(keys[map[KeyMap::AnalogLeft]]||keys[map[KeyMap::AnalogRight]])result.x=keys[map[KeyMap::AnalogLeft]]?0:255;
+    if(keys[map[KeyMap::AnalogUp]]||keys[map[KeyMap::AnalogDown]])result.y=keys[map[KeyMap::AnalogUp]]?0:255;
     return result;
 }
 }

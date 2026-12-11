@@ -1,0 +1,451 @@
+"""psp-native CLI: read-only import, offline Allegrex/VFPU AOT preparation with verified
+reuse, and supervised native sessions. One step per output line (the launcher shows them).
+
+Originals are only read. Preparation runs the pinned PSPRecomp tools and the native
+compiler offline; a session never compiles or interprets code. Content-supplied files
+are never executed or used as build scripts.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+# A release package keeps user data outside its own folder (the launcher sets PSP_NATIVE_DATA_DIR),
+# so replacing the package keeps the catalog, preparations, Memory Stick and build cache.
+DATA = os.environ.get('PSP_NATIVE_DATA_DIR')
+LOCAL = Path(DATA).resolve() if DATA else ROOT / '.local'
+BUILD = LOCAL / 'build'
+EXE = '.exe' if os.name == 'nt' else ''
+MODULE_LIMIT = 64 * 1024 * 1024
+SFO_LIMIT = 64 * 1024
+ICON_LIMIT = 1024 * 1024
+DEFAULT_LOAD_BASE = 0x08804000
+# Hardware profiles of docs/architecture.md. Only qualified profiles start sessions; the
+# others are listed so their absence is explicit, never substituted by another model.
+MODELS = {'psp-1000': True, 'psp-2000': False, 'psp-3000': False, 'psp-go': False, 'psp-street': False}
+BOOT_ENTRIES = ('PSP_GAME/SYSDIR/EBOOT.BIN', 'PSP_GAME/SYSDIR/BOOT.BIN', 'DATA.PSP', 'module')
+CLOSED_NORMALLY = ('Host requested session close', 'Original software requested ExitGame', 'All PSP threads exited')
+
+
+def sha_file(path):
+    with open(path, 'rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def sha_text(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def step(text):
+    print('Stage:', text, flush=True)
+
+
+def run(args, **kw):
+    print('+', subprocess.list2cmdline([str(a) for a in args]), flush=True)
+    return subprocess.run([str(a) for a in args], check=True, **kw)
+
+
+def write_json(path, value):
+    pending = path.with_name(path.name + '.pending')
+    pending.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8', newline='\n')
+    os.replace(pending, path)
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding='utf-8-sig'))  # receipts of scripts/prepare.ps1 carry a BOM
+
+
+# ------------------------------------------------------------------ identification
+
+def inspector():
+    """psp-content: the C++ importer (src/content.cpp). Packages ship it; checkouts build it."""
+    chosen = os.environ.get('PSP_NATIVE_CONTENT_TOOL')  # tests: the build tree's own binary
+    for candidate in ([Path(chosen)] if chosen else []) + [ROOT / 'bin' / ('psp-content' + EXE), ROOT / 'build/Release/psp-content.exe',
+                      ROOT / 'build' / ('psp-content' + EXE), BUILD / ('psp-content' + EXE)]:
+        if candidate.is_file():
+            return candidate
+    raise ValueError('psp-content was not found; build the project first (see the README)')
+
+
+def inspect(path):
+    result = subprocess.run([str(inspector()), 'inspect', str(path)], capture_output=True, timeout=300)
+    if result.returncode or len(result.stdout) > 64 * 1024 * 1024:
+        raise ValueError(result.stderr.decode('utf-8', 'replace').strip().removeprefix('psp-content: ') or 'Content inspection failed')
+    return json.loads(result.stdout)
+
+
+def read_range(path, entry, limit):
+    if entry['size'] > limit:
+        raise ValueError(entry['path'] + ' is larger than expected')
+    with open(path, 'rb') as stream:
+        stream.seek(entry['offset'])
+        data = stream.read(entry['size'])
+    if len(data) != entry['size']:
+        raise ValueError('Truncated entry: ' + entry['path'])
+    return data
+
+
+def parse_sfo(data):
+    """PARAM.SFO key/value table (UTF-8 strings and 32-bit integers); bounds-checked."""
+    if len(data) < 20 or data[:4] != b'\0PSF':
+        raise ValueError('Invalid PARAM.SFO')
+    keys, values, count = int.from_bytes(data[8:12], 'little'), int.from_bytes(data[12:16], 'little'), int.from_bytes(data[16:20], 'little')
+    if count > 256 or 20 + count * 16 > len(data) or keys > len(data) or values > len(data):
+        raise ValueError('Invalid PARAM.SFO table')
+    result = {}
+    for i in range(count):
+        at = 20 + i * 16
+        key_offset, fmt = int.from_bytes(data[at:at + 2], 'little'), int.from_bytes(data[at + 2:at + 4], 'little')
+        length, data_offset = int.from_bytes(data[at + 4:at + 8], 'little'), int.from_bytes(data[at + 12:at + 16], 'little')
+        start, end = values + data_offset, values + data_offset + length
+        name_end = data.find(b'\0', keys + key_offset)
+        if end > len(data) or name_end < 0:
+            raise ValueError('Invalid PARAM.SFO entry')
+        name = data[keys + key_offset:name_end].decode('ascii', 'replace')
+        if fmt == 0x0404 and length == 4:
+            result[name] = int.from_bytes(data[start:end], 'little')
+        elif fmt in (0x0004, 0x0204):
+            result[name] = data[start:end].split(b'\0', 1)[0].decode('utf-8', 'replace')
+    return result
+
+
+def identify(path):
+    """Read-only identity of one ISO/PBP/ELF/PRX: hashes, PARAM.SFO and the boot module."""
+    path = Path(path).resolve(strict=True)
+    if not path.is_file():
+        raise ValueError('Import expects one ISO, PBP, ELF or PRX file')
+    inventory = inspect(path)
+    entries = inventory['entries']
+    by_path = {e['path']: e for e in entries}
+    sfo_entry = by_path.get('PSP_GAME/PARAM.SFO') or by_path.get('PARAM.SFO')
+    sfo = parse_sfo(read_range(path, sfo_entry, SFO_LIMIT)) if sfo_entry else {}
+    icon = by_path.get('PSP_GAME/ICON0.PNG') or by_path.get('ICON0.PNG')
+    record = dict(path=str(path), size=path.stat().st_size, sha256=sha_file(path), container=inventory['container'],
+                  entry_count=len(entries), sfo=sfo, module=None, kind='game', status='ready', reason=None,
+                  icon=dict(offset=icon['offset'], size=icon['size']) if icon and icon['size'] <= ICON_LIMIT else None)
+    if 'DATA.PSAR' in by_path:
+        # A system update package: identified, but the original firmware/XMB does not boot yet.
+        record.update(kind='firmware', status='unsupported', reason='firmware-not-bootable')
+        return record
+    elf = [by_path[name] for name in BOOT_ENTRIES if name in by_path and by_path[name]['format'] == 'elf']
+    if elf:
+        if elf[0]['size'] > MODULE_LIMIT:
+            raise ValueError('Executable exceeds the current 64 MiB preparation limit')
+        record['module'] = elf[0]
+    elif any(name in by_path and by_path[name]['format'] == 'encrypted_or_compressed_psp' for name in BOOT_ENTRIES):
+        record.update(status='unsupported', reason='encrypted-executable')
+    else:
+        record.update(status='unsupported', reason='no-boot-module')
+    return record
+
+
+def import_content(path):
+    """Catalog entry plus the boot module extracted (and verified) once per source hash."""
+    step('Identifying the game')
+    record = identify(path)
+    if record['status'] != 'ready':
+        raise ValueError({'encrypted-executable': 'The boot executable is encrypted; decryption is not implemented',
+                          'firmware-not-bootable': 'Firmware update packages cannot boot yet: the original XMB is not functional',
+                          'no-boot-module': 'No plain ELF boot module was found'}[record['reason']])
+    catalog = LOCAL / 'catalog'
+    directory = catalog / record['sha256']
+    directory.mkdir(parents=True, exist_ok=True)
+    module = directory / 'entry.elf'
+    pending = directory / (uuid.uuid4().hex + '.tmp')
+    try:
+        result = subprocess.run([str(inspector()), 'extract', record['path'], record['module']['path'], str(pending)],
+                                capture_output=True, timeout=300)
+        if result.returncode:
+            raise ValueError('Module extraction failed')
+        digest = sha_file(pending)
+        if module.exists():
+            # Re-import verifies the exact source range instead of trusting an old extraction.
+            if sha_file(module) != digest:
+                raise ValueError('Existing module differs; preserved it for investigation: ' + str(module))
+        else:
+            os.replace(pending, module)
+    finally:
+        pending.unlink(missing_ok=True)
+    record['module'].update(local_path=str(module), sha256=digest)
+    write_json(catalog / (record['sha256'] + '.json'), dict(schema_version=2, **record))
+    print('Catalog:', catalog / (record['sha256'] + '.json'), flush=True)
+    return record
+
+
+# ------------------------------------------------------------------ native toolchain
+
+def require_tools():
+    missing = [name for name in ('cmake', 'ninja', 'cl') if not shutil.which(name)]
+    if missing:
+        raise ValueError('Missing preparation tools: ' + ', '.join(missing) +
+                         ' (install the Microsoft C++ Build Tools; see Requirements in the README)')
+    return shutil.which('cmake')
+
+
+def compiler_identity():
+    cl = shutil.which('cl')
+    banner = subprocess.run([cl], capture_output=True, text=True, errors='replace').stderr
+    # The banner may be localized; its version number and target name are not.
+    version = re.search(r'\d+\.\d+\.\d+', banner)
+    if not version or not re.search(r'\bx64\b', banner) or re.search(r'\b(x86|ARM64)\b', banner):
+        raise ValueError('The x64 Microsoft C++ compiler is required (use the x64 developer environment)')
+    return dict(path=str(Path(cl).resolve()), version=version[0], sdk=os.environ.get('WindowsSDKVersion', '').strip('\\'))
+
+
+def configure(cmake, aot='', reuse=False, optimization='release'):
+    cache = BUILD / 'CMakeCache.txt'
+    args = [cmake, '-S', ROOT, '-B', BUILD]
+    if cache.is_file():
+        if 'CMAKE_GENERATOR:INTERNAL=Ninja' not in cache.read_text(encoding='utf-8', errors='replace'):
+            raise ValueError(f'{BUILD} was configured by another generator; choose an empty build folder')
+    else:
+        args += ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_COMPILER=cl', '-DPSP_NATIVE_LAUNCHER=OFF']
+    args += ['-DPSP_NATIVE_AOT_DIR=' + (Path(aot).as_posix() if aot else ''), '-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=' + ('ON' if reuse else 'OFF'),
+             '-DPSP_NATIVE_AOT_OPTIMIZATION=' + optimization]
+    run(args)
+
+
+def build(cmake, jobs, *targets):
+    run([cmake, '--build', BUILD, '--target', *targets, '--parallel', str(jobs)])
+
+
+def integration_inputs():
+    return [dict(path=name, sha256=sha_file(ROOT / name)) for name in ('CMakeLists.txt', 'deps.lock.json', 'scripts/psp.py')]
+
+
+def runtime_sources():
+    """Everything a session binary is built from besides the prepared library."""
+    files = [ROOT / 'CMakeLists.txt', ROOT / 'VERSION', ROOT / 'deps.lock.json']
+    for folder in ('src', 'third_party/atrac'):
+        files += sorted(p for p in (ROOT / folder).rglob('*') if p.is_file() and '__pycache__' not in p.parts)
+    return {p.relative_to(ROOT).as_posix(): sha_file(p) for p in files}
+
+
+# ------------------------------------------------------------------ preparation
+
+def library_matches(directory, module_sha, optimization, load_base, lock_sha, revision):
+    try:
+        receipt = read_json(directory / 'receipt.json')
+        lock = [i['sha256'] for i in receipt['integration_inputs'] if i['path'] == 'deps.lock.json']
+        return (receipt['schema_version'] == 1 and receipt['stage'] == 'compiled_module' and receipt['host'] == 'windows-x64'
+                and receipt['configuration'] == 'Release' and receipt['source_module_sha256'] == module_sha
+                and receipt['load_base'] == load_base and receipt.get('aot_optimization') == optimization
+                and receipt['recompiler_revision'] == revision and lock == [lock_sha]
+                and (directory / 'generated/generated_registry.cpp').is_file()
+                and sha_file(directory / 'module.elf') == module_sha and sha_file(directory / 'module.lib') == receipt['artifact_sha256'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def sync_generated(pending, generated):
+    """Replace only changed units so the build reuses objects of an interrupted preparation."""
+    generated.mkdir(exist_ok=True)
+    fresh = {p.name for p in pending.iterdir() if p.is_file()}
+    for old in generated.iterdir():
+        if old.is_file() and old.name not in fresh:
+            old.unlink()
+    for name in fresh:
+        target = generated / name
+        if target.is_file() and target.read_bytes() == (pending / name).read_bytes():
+            (pending / name).unlink()
+        else:
+            os.replace(pending / name, target)
+    shutil.rmtree(pending)
+
+
+def prepare_library(cmake, module, module_sha, optimization, load_base, jobs):
+    lock = json.loads((ROOT / 'deps.lock.json').read_text(encoding='utf-8'))
+    lock_sha, revision = sha_file(ROOT / 'deps.lock.json'), lock['dependencies'][0]['revision']
+    root = LOCAL / 'prepared'
+    root.mkdir(parents=True, exist_ok=True)
+    for receipt in sorted(root.glob('*/receipt.json'), key=lambda p: p.stat().st_mtime, reverse=True):
+        if library_matches(receipt.parent, module_sha, optimization, load_base, lock_sha, revision):
+            print('Reusing verified AOT library:', receipt.parent, flush=True)
+            return receipt.parent, False
+    # One deterministic folder per input set: a failed preparation resumes where it stopped.
+    work = root / sha_text(dict(module=module_sha, lock=lock_sha, optimization=optimization, base=load_base))[:32]
+    if (work / 'receipt.json').exists():
+        raise ValueError(f'A completed preparation no longer verifies; preserved it for investigation: {work}')
+    work.mkdir(exist_ok=True)
+    if not (work / 'module.elf').exists():
+        shutil.copyfile(module, work / 'module.elf')
+    if sha_file(work / 'module.elf') != module_sha:
+        raise ValueError('Module changed during preparation')
+    inputs = integration_inputs()
+    step('Building the preparation tools')
+    configure(cmake, optimization=optimization)
+    build(cmake, jobs, 'psp_analyze', 'psp_recomp')
+    tools = [BUILD / 'external/psprecomp' / (name + EXE) for name in ('psp_analyze', 'psp_recomp')]
+    step('Analyzing the module')
+    run([tools[0], work / 'module.elf', work / 'analysis.json', load_base])
+    step('Translating Allegrex/VFPU code')
+    pending = work / 'generated.pending'
+    shutil.rmtree(pending, ignore_errors=True)
+    # MSVC skips /O2 for functions as large as 16 KiB units (C4883); 4 KiB units stay optimized.
+    run([tools[1], work / 'module.elf', '--auto', pending, load_base, '0x1000'])
+    sync_generated(pending, work / 'generated')
+    step('Compiling native code')
+    configure(cmake, aot=work / 'generated', optimization=optimization)
+    build(cmake, jobs, 'psp_prepared_module', 'psp-session', 'psp_atrac')
+    shutil.copyfile(BUILD / 'psp_prepared_module.lib', work / 'module.lib')
+    if inputs != integration_inputs() or sha_file(work / 'module.elf') != module_sha:
+        raise ValueError('Integration inputs changed while preparing; no receipt published')
+    receipt = dict(schema_version=1, stage='compiled_module', runnable=False, source_module_sha256=module_sha,
+                   load_base=load_base, recompiler_revision=revision, host='windows-x64', configuration='Release',
+                   integration_inputs=inputs, tools=[dict(path=t.name, sha256=sha_file(t)) for t in tools],
+                   generated_outputs=[dict(path=p.name, sha256=sha_file(p)) for p in sorted((work / 'generated').iterdir()) if p.is_file()],
+                   aot_optimization=optimization, compiler=compiler_identity(), version=VERSION,
+                   artifact_sha256=sha_file(work / 'module.lib'),
+                   remaining='Offline AOT library; a session binary links it with the shared runtime')
+    write_json(work / 'receipt.json', receipt)
+    print('Compiled offline module:', work, flush=True)
+    return work, True
+
+
+def install_session(cmake, library, jobs, fresh):
+    """The native session binary for one prepared library, reused while its inputs are unchanged."""
+    receipt = read_json(library / 'receipt.json')
+    compiler = compiler_identity()
+    identity = dict(schema=1, library=receipt['artifact_sha256'], module=receipt['source_module_sha256'],
+                    base=receipt['load_base'], sources=runtime_sources(), compiler=compiler, version=VERSION)
+    key = sha_text(identity)
+    directory = LOCAL / 'sessions' / key[:32]
+    ledger = directory / 'session.json'
+    if ledger.is_file():
+        stored = read_json(ledger)
+        if stored.get('identity') == identity and all(sha_file(directory / n) == h for n, h in stored['files'].items()):
+            print('Reusing verified native session:', directory, flush=True)
+            return directory
+        raise ValueError(f'A session binary no longer verifies; preserved it for investigation: {directory}')
+    if not fresh:
+        step('Linking the native session')
+        configure(cmake, aot=library / 'generated', reuse=True)
+        build(cmake, jobs, 'psp-session', 'psp_atrac')
+    pending = directory.with_name(directory.name + '.pending')
+    shutil.rmtree(pending, ignore_errors=True)
+    pending.mkdir(parents=True)
+    for name in ('psp-session.exe', 'psp_atrac.dll', 'ATRAC-LGPL-2.1.txt'):
+        shutil.copyfile(BUILD / name, pending / name)
+    # The C++ runtime of the compiler that built the session, so it starts without a system install.
+    redist = os.environ.get('VCToolsRedistDir')
+    crts = sorted(Path(redist).glob('x64/Microsoft.VC*.CRT')) if redist else []
+    for dll in (crts[-1].glob('*.dll') if crts else []):
+        shutil.copyfile(dll, pending / dll.name)
+    files = {p.name: sha_file(p) for p in sorted(pending.iterdir())}
+    write_json(pending / 'session.json', dict(identity=identity, files=files, library=str(library)))
+    os.replace(pending, directory)
+    print('Native session:', directory, flush=True)
+    return directory
+
+
+def prepare(args):
+    record = import_content(args.content)
+    cmake = require_tools()
+    load_base = '0x{:08X}'.format(args.load_base)
+    module = Path(record['module']['local_path'])
+    library, fresh = prepare_library(cmake, module, record['module']['sha256'], args.optimization, load_base, args.jobs)
+    session = install_session(cmake, library, args.jobs, fresh)
+    print('Prepared:', session, flush=True)
+    return record, library, session
+
+
+# ------------------------------------------------------------------ sessions
+
+def lanes(value):
+    if value != 'auto':
+        return value
+    return str(max(1, min(8, (os.cpu_count() or 2) - 2)))
+
+
+def play(args):
+    if not MODELS[args.model]:
+        raise ValueError(f'The {args.model} hardware profile is not implemented yet; use psp-1000')
+    record, library, session = prepare(args)
+    if sha_file(library / 'module.elf') != record['module']['sha256']:
+        raise ValueError('Prepared module changed before launch')
+    stored = read_json(session / 'session.json')
+    if any(sha_file(session / n) != h for n, h in stored['files'].items()):
+        raise ValueError('Native session binary changed before launch')
+    memory_stick = LOCAL / 'state' / args.model / 'ms0'
+    memory_stick.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, PSP_NATIVE_SESSION_SECONDS=str(args.seconds), PSP_NATIVE_MEMORY_STICK=str(memory_stick),
+               PSP_NATIVE_CAPTURE_DIR=str(LOCAL / 'captures') if args.captures else 'none',
+               PSP_NATIVE_GE_EXECUTION=args.ge, PSP_NATIVE_RASTER_THREADS=lanes(args.lanes),
+               PSP_NATIVE_RASTER_MEMORY=args.raster_memory, PSP_NATIVE_VOLUME=str(args.volume),
+               PSP_NATIVE_WINDOW_SCALE=str(args.scale))
+    if args.keymap:
+        env['PSP_NATIVE_KEYMAP'] = args.keymap
+    if args.input_file:
+        env['PSP_NATIVE_INPUT_FILE'] = str(args.input_file.resolve())
+    command = [session / 'psp-session.exe', library / 'module.elf'] + ([record['path']] if record['container'] == 'iso9660' else [])
+    step('Running')
+    print('+', subprocess.list2cmdline([str(a) for a in command]), flush=True)
+    process = subprocess.Popen([str(a) for a in command], env=env, cwd=session, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace', bufsize=1)
+    ending = ''
+    for line in process.stdout:
+        print(line, end='', flush=True)
+        ending = line if line.strip() else ending
+    code = process.wait()
+    # Closing the window, the software's own exit and a requested duration end a session normally.
+    expected = CLOSED_NORMALLY + (('Session duration limit reached',) if args.seconds else ())
+    if code and ending.startswith(expected):
+        code = 0
+    print('Session ended:', ending.strip() or f'exit code {code}', flush=True)
+    return code
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--version', action='version', version='psp-native ' + VERSION)
+    parser.add_argument('command', choices=['identify', 'import', 'prepare', 'play'])
+    parser.add_argument('content', type=Path, help='ISO, PBP, ELF or PRX file')
+    parser.add_argument('--optimization', choices=['release', 'diagnostic'], default='release')
+    parser.add_argument('--load-base', type=lambda v: int(v, 0), default=DEFAULT_LOAD_BASE)
+    parser.add_argument('--jobs', type=int, default=max(1, min(4, (os.cpu_count() or 2) // 2)), help='parallel compiler processes')
+    parser.add_argument('--model', choices=list(MODELS), default='psp-1000')
+    parser.add_argument('--ge', choices=['thread', 'sync'], default='thread', help='GE beside the guest (A6) or synchronous (diagnosis)')
+    parser.add_argument('--lanes', default='auto', help='software raster lanes 1-8, or auto')
+    parser.add_argument('--raster-memory', choices=['direct', 'checked'], default='direct')
+    parser.add_argument('--volume', type=int, default=100)
+    parser.add_argument('--scale', type=int, default=2, help='window scale 1-4')
+    parser.add_argument('--keymap', default='', help='Name=VK[,Name=VK...] (see src/host_keyboard.hpp)')
+    parser.add_argument('--seconds', type=int, default=0, help='session limit 1-3600; 0 runs until the window closes')
+    parser.add_argument('--captures', action='store_true', help='keep periodic frame captures (diagnostics)')
+    parser.add_argument('--input-file', type=Path, help='timed controller automation file (docs/testing.md)')
+    args = parser.parse_args()
+    base = args.load_base
+    if base & 3 or not 0x08800000 <= base < 0x0A000000:
+        raise ValueError('Invalid user-module load base')
+    if not 1 <= args.jobs <= 64 or not 0 <= args.volume <= 100 or not 1 <= args.scale <= 4 or not 0 <= args.seconds <= 3600:
+        raise ValueError('Invalid --jobs, --volume, --scale or --seconds value')
+    if args.lanes != 'auto' and (not args.lanes.isdigit() or not 1 <= int(args.lanes) <= 8):
+        raise ValueError('--lanes must be from 1 to 8, or auto')
+    if args.keymap and not re.fullmatch(r'[A-Za-z]+=\d{1,3}(,[A-Za-z]+=\d{1,3})*', args.keymap):
+        raise ValueError('Invalid --keymap')
+    if args.command == 'identify':
+        print(json.dumps(identify(args.content), indent=2))
+        return 0
+    if args.command == 'import':
+        import_content(args.content)
+        return 0
+    if args.command == 'prepare':
+        prepare(args)
+        return 0
+    return play(args)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError) as error:
+        print('Blocked:', error, file=sys.stderr, flush=True)
+        sys.exit(1)

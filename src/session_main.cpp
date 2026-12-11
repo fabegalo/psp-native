@@ -42,8 +42,17 @@ int wmain(int argc, wchar_t** argv) {
     std::cout.setf(std::ios::unitbuf);
     try {
         if (argc < 2 || argc > 3) { std::cerr << "Usage: psp-session <prepared module.elf> [original UMD ISO]\n";return 2; }
+        std::cout<<"psp-native "<<PSP_NATIVE_VERSION<<" native session\n";
+        // 0 (the launcher's choice) runs until the window closes or the software exits; bring-up runs stay bounded.
         unsigned seconds=60;
-        if(const auto* text=std::getenv("PSP_NATIVE_SESSION_SECONDS")){const std::string_view value{text};const auto parsed=std::from_chars(value.data(),value.data()+value.size(),seconds);if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||seconds<1||seconds>3600)throw psprecomp::Error("PSP_NATIVE_SESSION_SECONDS must be an integer from 1 to 3600");}
+        if(const auto* text=std::getenv("PSP_NATIVE_SESSION_SECONDS")){const std::string_view value{text};const auto parsed=std::from_chars(value.data(),value.data()+value.size(),seconds);if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||seconds>3600)throw psprecomp::Error("PSP_NATIVE_SESSION_SECONDS must be an integer from 0 (no limit) to 3600");}
+        // A release package keeps the Memory Stick and diagnostics in the user's data folder; "none" disables captures.
+        // Wide reads keep non-ASCII user folders intact.
+        const auto* memory_stick=_wgetenv(L"PSP_NATIVE_MEMORY_STICK");
+        const auto* capture_text=_wgetenv(L"PSP_NATIVE_CAPTURE_DIR");
+        const std::filesystem::path memory_stick_root=memory_stick&&*memory_stick?std::filesystem::path(memory_stick):std::filesystem::path(pspnative::memory_stick_root);
+        const bool captures=!capture_text||std::wstring_view(capture_text)!=L"none";
+        const std::filesystem::path capture_root=capture_text&&*capture_text?std::filesystem::path(capture_text):std::filesystem::path(pspnative::capture_root);
         const std::filesystem::path input = argv[1];
         if (psprecomp::sha256_file(input) != pspnative::module_sha256)
             throw psprecomp::Error("Module differs from the compiled AOT source");
@@ -104,7 +113,7 @@ int wmain(int argc, wchar_t** argv) {
             }
             if(!matched)throw psprecomp::Error("Mounted disc does not contain the compiled original module");
         }
-        storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,pspnative::memory_stick_root);
+        storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,memory_stick_root);
         bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         // One compact line per second: guest-visible frame rate plus exclusive host cost per component.
         struct PerfSample {std::chrono::steady_clock::time_point at;pspnative::CostClock::Totals costs,ge_costs;std::uint64_t frames,lists,pixels,triangles,ticks,vblank_waits,cpu,draws,pumps,stalls,avc,pictures,atrac,pcm_submitted,pcm_played,parallel_pixels;};
@@ -159,17 +168,17 @@ int wmain(int argc, wchar_t** argv) {
                 std::cout<<"Progress: pc="<<psprecomp::hex32(cpu.pc)<<" thread="<<psprecomp::runtime_thread_uid()<<" disc_bytes="<<storage->read_bytes<<" last_open="<<storage->last_open<<" display="<<display.presentations<<" buttons="<<controller.button_samples
                     <<" scanout_changes="<<display.changed_images<<" framebuffer_sets="<<display.framebuffer_sets
                     <<" ge_lists="<<ge.completed_lists<<" ge_draws="<<ge.draws<<" ge_pixels="<<ge.pixels<<" ge_triangles="<<ge.triangles<<" ge_ns="<<ge.pump_nanoseconds<<" parallel="<<ge.parallel_enabled()<<" parallel_jobs="<<ge.parallel_jobs<<" lanes="<<ge.raster_lanes()<<'\n';
-                try{window.capture(pspnative::capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}
+                if(captures)try{window.capture(capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}
             }
             kernel.host_busy=ge.busy();
             if(window.take_home()&&kernel.exit_callback)kernel.notify(kernel.exit_callback,0);
             if(window.closing()&&!kernel.exit_callback)machine.stop("Host requested session close");
             if(now>=deadline)machine.stop("Session duration limit reached");
         };
-        deadline=std::chrono::steady_clock::now()+std::chrono::seconds(seconds);
+        deadline=seconds?std::chrono::steady_clock::now()+std::chrono::seconds(seconds):std::chrono::steady_clock::time_point::max();
         kernel.boot(image.runtime_entry(pspnative::module_load_base),argument);
         std::cout << "Executing original module " << info->name << " entry=" << psprecomp::hex32(image.runtime_entry(pspnative::module_load_base)) << '\n';
-        auto capture=[&]{if(display.nonzero_frames)try{window.capture(pspnative::capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}};
+        auto capture=[&]{if(captures&&display.nonzero_frames)try{window.capture(capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}};
         auto report=[&]{
         const auto audio_stats=audio.statistics();std::cout<<"Audio: submitted="<<audio_stats.submitted<<" played="<<audio_stats.played<<" nonzero="<<audio_stats.nonzero<<'\n';
         std::cout<<"GE: commands="<<ge.commands<<" draws="<<ge.draws<<" clears="<<ge.clears<<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<" triangles="<<ge.triangles<<" culled="<<ge.culled_triangles<<" inputs="<<ge.fragment_inputs<<" colored_inputs="<<ge.colored_inputs<<"; display="<<display.presentations<<" colored="<<display.nonzero_frames<<"; controls="<<controller.reads<<" active="<<controller.active_samples<<" buttons="<<controller.button_samples<<'\n';

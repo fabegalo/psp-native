@@ -13,5 +13,11 @@ int main(){try{
     keyboard.release_all();require(!keyboard.sample()[13]);
     keyboard.key('Z',true);keyboard.key('Z',false);keyboard.release_all();require(!keyboard.sample()['Z']);
     keyboard.key(256,true);keyboard.key(0xffffffffu,false);
-    std::cout<<"Queued taps, held keys, simultaneous input and focus loss passed\n";return 0;
+    const auto defaults=pspnative::KeyMap::parse("");require(defaults.keys[pspnative::KeyMap::Cross]=='Z'&&defaults.keys[pspnative::KeyMap::Home]==0x1B);
+    const auto custom=pspnative::KeyMap::parse("Cross=75,AnalogDown=90,Home=8");
+    require(custom.keys[pspnative::KeyMap::Cross]==75&&custom.keys[pspnative::KeyMap::AnalogDown]==90&&custom.keys[pspnative::KeyMap::Home]==8&&custom.keys[pspnative::KeyMap::Start]==0x0D);
+    for(const char* invalid:{"Cross","Cross=","Cross=0","Cross=255","Cross=119","Cross=9x","Turbo=65","Cross=65,Cross=66","Cross=81",",","Cross=65,"}){
+        bool rejected=false;try{pspnative::KeyMap::parse(invalid);}catch(const std::invalid_argument&){rejected=true;}require(rejected);
+    }
+    std::cout<<"Queued taps, held keys, simultaneous input, focus loss and key maps passed\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

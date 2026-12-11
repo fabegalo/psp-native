@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
 $path = (Resolve-Path -LiteralPath $Source).Path
-$inspector = Join-Path $root 'build\Release\psp-native.exe'
+$inspector = Join-Path $root 'build\Release\psp-content.exe'
 if (-not (Test-Path -LiteralPath $inspector)) { throw 'Build psp-native in Release first' }
 if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Import expects one ISO, PBP, ELF or PRX file' }
 # Hold the source read-only across hashing, inspection and module extraction.

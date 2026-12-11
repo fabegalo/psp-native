@@ -6,7 +6,10 @@
 #include <mmsystem.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cstdlib>
 #include <deque>
+#include <string_view>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -20,6 +23,7 @@ struct AudioServices::State {
     std::array<Buffer,8> buffers;  // the Windows waveOut path sustains 44.1 kHz only with ~2048 queued frames
     mutable std::mutex mutex;
     HWAVEOUT device{};
+    unsigned volume{100};  // host playback volume (PSP_NATIVE_VOLUME); guest PCM is unchanged
     std::jthread worker;
     Statistics stats;
     std::string error;
@@ -29,6 +33,7 @@ struct AudioServices::State {
         format.wBitsPerSample=16;format.nBlockAlign=4;format.nAvgBytesPerSec=176400;
         const auto status=waveOutOpen(&device,WAVE_MAPPER,&format,0,0,CALLBACK_NULL);
         if(status!=MMSYSERR_NOERROR)throw psprecomp::Error("Cannot open Windows PCM playback device: "+std::to_string(status));
+        if(volume!=100){const DWORD level=volume*0xFFFFu/100u;waveOutSetVolume(device,level|(level<<16));}
         for(auto& buffer:buffers) {
             buffer.header.lpData=reinterpret_cast<LPSTR>(buffer.pcm.data());buffer.header.dwBufferLength=sizeof(buffer.pcm);
             if(waveOutPrepareHeader(device,&buffer.header,sizeof(WAVEHDR))!=MMSYSERR_NOERROR)throw psprecomp::Error("Cannot prepare Windows PCM buffer");
@@ -62,6 +67,10 @@ struct AudioServices::State {
     }
 };
 AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_unique<State>()) {
+    if(const auto* text=std::getenv("PSP_NATIVE_VOLUME")){
+        const std::string_view value{text};const auto parsed=std::from_chars(value.data(),value.data()+value.size(),state_->volume);
+        if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||state_->volume>100)throw psprecomp::Error("PSP_NATIVE_VOLUME must be from 0 to 100");
+    }
     auto bind=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("sceAudio",nid,name,std::move(function));};
     bind(0x5EC81C55,"sceAudioChReserve",[this]{
         int index=static_cast<int>(kernel_.arg(0));const auto samples=kernel_.arg(1),format=kernel_.arg(2);
