@@ -112,7 +112,7 @@ def export_psprecomp(output):
 def project_sources(output):
     tracked = set(git('ls-files', '--cached', '--others', '--exclude-standard', '--', *SOURCES, *SOURCE_DIRS).splitlines())
     for name in sorted(tracked):
-        if (ROOT / name).is_file():
+        if (ROOT / name).is_file() and '__pycache__' not in PurePosixPath(name).parts:  # bytecode the tests wrote
             copy(ROOT / name, output / name)
 
 
