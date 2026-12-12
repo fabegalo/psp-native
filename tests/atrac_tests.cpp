@@ -1,5 +1,6 @@
 #include "atrac_decoder.h"
 #include <array>
+#include <cstdint>
 #include <iostream>
 #include <stdexcept>
 

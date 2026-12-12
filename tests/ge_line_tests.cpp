@@ -24,7 +24,7 @@ struct Random {
 struct Point {std::int64_t x,y;};
 // Point (subpixels) inside the diamond of pixel (px,py): |ox|+|oy|<8, boundary points only with a negative minor offset.
 bool in_diamond(Point p,int px,int py,bool x_major){
-    const auto ox=p.x-(std::int64_t(px)*16+8),oy=p.y-(std::int64_t(py)*16+8),d=std::llabs(ox)+std::llabs(oy);
+    const std::int64_t ox=p.x-(std::int64_t(px)*16+8),oy=p.y-(std::int64_t(py)*16+8),d=std::llabs(ox)+std::llabs(oy);
     return d<8||(d==8&&(x_major?oy<0:ox<0));
 }
 // Whether the segment meets that set: checked at the segment's crossings of the diamond's edge lines and at its
@@ -40,7 +40,7 @@ bool meets(Point s,Point e,int px,int py,bool x_major){
     const auto count=in.size();
     for(std::size_t i=0;i<count;++i)for(std::size_t j=0;j<count;++j)in.push_back({in[i].first*in[j].second+in[j].first*in[i].second,2*in[i].second*in[j].second});
     for(auto [n,d]:in){
-        const auto ox=ox0*d+n*dx,oy=oy0*d+n*dy,l1=std::llabs(ox)+std::llabs(oy);
+        const std::int64_t ox=ox0*d+n*dx,oy=oy0*d+n*dy,l1=std::llabs(ox)+std::llabs(oy);
         if(l1<8*d||(l1==8*d&&(x_major?oy<0:ox<0)))return true;
     }
     return false;

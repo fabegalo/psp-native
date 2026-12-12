@@ -23,9 +23,10 @@ int main() {
     auto value=[&]{
         const auto kind=random()%16;const std::uint32_t sign=(random()&1u)<<31;
         if(kind==0)return std::bit_cast<float>(sign);
-        if(kind==1)return std::bit_cast<float>(sign|(random()&0x7fffffu));
+        // mt19937's result_type is 64-bit on LP64 hosts; bit_cast needs exactly 32 bits.
+        if(kind==1)return std::bit_cast<float>(static_cast<std::uint32_t>(sign|(random()&0x7fffffu)));
         const std::uint32_t exponent=kind==2?200+random()%54:110+random()%36;
-        return std::bit_cast<float>(sign|(exponent<<23)|(random()&0x7fffffu));
+        return std::bit_cast<float>(static_cast<std::uint32_t>(sign|(exponent<<23)|(random()&0x7fffffu)));
     };
     auto same=[](float expected,float actual){return pspnative::finite(expected)?std::bit_cast<std::uint32_t>(expected)==std::bit_cast<std::uint32_t>(actual):!pspnative::finite(actual);};
     unsigned finite_cases=0;constexpr unsigned cases=1000000;
