@@ -169,7 +169,8 @@ v143 (Visual Studio 2022) toolset for preparations.
 
 A4 approved on 2026-12-07: codec HLE may use a separately built, replaceable
 LGPL-2.1-or-later ATRAC3/ATRAC3+ DLL, with corresponding source/notices, and the
-Windows Media Foundation H.264 decoder. This does not authorize PPSSPP's GPL core,
+Windows Media Foundation H.264 decoder; hosts without it report H.264 decoding as
+unsupported at the first access unit. This does not authorize PPSSPP's GPL core,
 CPU execution, HLE or renderer code. Own code remains BSD-3-Clause. Codec buffers,
 guest memory, timing, audio and display remain owned by the one console runtime.
 
