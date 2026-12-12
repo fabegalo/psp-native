@@ -26,6 +26,7 @@ public:
     std::string format(const Entry& entry);
     bool has_directory(std::string_view path) const;
     const std::vector<Entry>& directory_entries(std::string_view path) const;
+    const Entry* find_entry(std::string_view path) const;
     void extract(const Entry& entry, const std::filesystem::path& destination);
     std::size_t read_entry(std::size_t index, std::uint64_t offset, std::span<std::uint8_t> destination);
     std::size_t read_entry(const Entry& entry, std::uint64_t offset, std::span<std::uint8_t> destination);
@@ -37,6 +38,7 @@ private:
     std::uint64_t size_{};
     std::string container_;
     std::vector<Entry> entries_;
+    Entry root_directory_;
     std::vector<std::uint64_t> directories_;
     std::map<std::string,std::vector<Entry>> directory_entries_;
     std::uint64_t directory_bytes_{};

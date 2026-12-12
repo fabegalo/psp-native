@@ -1,0 +1,268 @@
+--- a/include/psprecomp/guest_memory.hpp
++++ b/include/psprecomp/guest_memory.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <bit>
++#include <atomic>
+ #include <array>
+ #include <cstddef>
+ #include <cstdint>
+@@ -44,6 +45,8 @@
+ 
+     [[nodiscard]] std::uint32_t size() const noexcept;
+     [[nodiscard]] std::uint32_t vram_size() const noexcept;
++    [[nodiscard]] std::uint32_t vram_translation_width() const noexcept { return vram_translation_width_.load(std::memory_order_relaxed); }
++    std::uint32_t set_vram_translation_width(std::uint32_t width);
+     // Allegrex uses cached/uncached MIPS aliases; this maps addresses such as
+     // 0x44000000 and 0x88000000 to the physical VRAM/RAM windows.
+     //
+@@ -331,6 +334,10 @@
+     [[nodiscard]] ResolvedAddress resolve(std::uint32_t address, std::size_t length) const;
+     [[nodiscard]] bool is_vram_window(std::uint32_t canonical_address) const noexcept;
+     [[nodiscard]] std::size_t vram_offset(std::uint32_t canonical_address) const noexcept;
++    [[nodiscard]] static std::size_t vram_offset(std::uint32_t canonical_address, std::uint32_t width) noexcept;
++    [[nodiscard]] static std::size_t vram_run(std::uint32_t canonical_address, std::uint32_t width) noexcept;
++    [[nodiscard]] std::uint32_t load_vram(std::uint32_t address, unsigned length) const;
++    void store_vram(std::uint32_t address, std::uint32_t value, unsigned length);
+     [[nodiscard]] const std::vector<std::uint8_t> &region_bytes(Region region) const noexcept;
+     [[nodiscard]] std::vector<std::uint8_t> &region_bytes(Region region) noexcept;
+ 
+@@ -379,6 +386,7 @@
+ 
+     std::vector<std::uint8_t> scratchpad_;
+     std::vector<std::uint8_t> vram_;
++    std::atomic<std::uint32_t> vram_translation_width_{0x400u};
+     std::vector<std::uint8_t> bytes_;
+     // Cached view of bytes_ for the inline fast paths.  Neither region is ever
+     // resized after construction, so these stay valid for the object's life.
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -90,8 +90,60 @@
+            canonical_address < kVramPhysicalBase + kVramAddressSpan;
+ }
+ 
++std::uint32_t GuestMemory::set_vram_translation_width(std::uint32_t width) {
++    if (width && (width < 0x200u || width > 0x1000u || (width & (width - 1u))))
++        throw Error("Invalid eDRAM translation width");
++    return vram_translation_width_.exchange(width, std::memory_order_seq_cst);
++}
+ std::size_t GuestMemory::vram_offset(std::uint32_t canonical_address) const noexcept {
+-    return static_cast<std::size_t>((canonical_address - kVramPhysicalBase) & (kVramSize - 1u));
++    return vram_offset(canonical_address, vram_translation_width());
++}
++std::size_t GuestMemory::vram_offset(std::uint32_t address, std::uint32_t width) noexcept {
++    const auto mirror = ((address - kVramPhysicalBase) / kVramSize) & 3u;
++    auto offset = (address - kVramPhysicalBase) & (kVramSize - 1u);
++    if (!(mirror & 1u)) return offset;
++    // Hardware bit layouts: https://www.ppsspp.org/docs/psp-hardware/gpu/image-formats/
++    // All CPU mirrors and GE depth views address this one physical eDRAM image.
++    if (mirror == 3u) {
++        if (!width) {
++            const auto different = ((offset >> 9u) ^ (offset >> 10u)) & 1u;
++            offset ^= different * 0x600u;
++        } else {
++            const auto mask = width - 32u;
++            const auto wrapped = (offset & (width >> 1u)) >> (std::countr_zero(width) - 6u);
++            offset = (offset & ~mask) | (((offset & mask) << 1u) & mask) | wrapped;
++        }
++    }
++    return offset ^ (width ? (width << 3u) | 0x40u : 0x600u);
++}
++std::size_t GuestMemory::vram_run(std::uint32_t address, std::uint32_t width) noexcept {
++    const auto offset = (address - kVramPhysicalBase) & (kVramSize - 1u);
++    const auto mirror = ((address - kVramPhysicalBase) / kVramSize) & 3u;
++    if (!(mirror & 1u)) return kVramSize - offset;
++    const auto block = !width ? 512u : mirror == 1u ? 64u : 32u;
++    return block - (offset & (block - 1u));
++}
++std::uint32_t GuestMemory::load_vram(std::uint32_t address, unsigned length) const {
++    if (!contains(address, length)) throw Error("eDRAM access outside mapped window at " + hex32(address));
++    const auto first = canonical(address), width = vram_translation_width();
++    const auto offset = vram_offset(first, width);
++    const bool contiguous = length <= vram_run(first, width);
++    std::uint32_t value = 0;
++    for (unsigned i = 0; i < length; ++i)
++        value |= std::uint32_t(vram_[contiguous ? offset + i : vram_offset(first + i, width)]) << (8u * i);
++    return value;
++}
++void GuestMemory::store_vram(std::uint32_t address, std::uint32_t value, unsigned length) {
++    if (!contains(address, length)) throw Error("eDRAM access outside mapped window at " + hex32(address));
++    const auto first = canonical(address), width = vram_translation_width();
++    const auto offset = vram_offset(first, width);
++    const bool contiguous = length <= vram_run(first, width);
++    std::uint32_t old = 0;
++    if (write_watch_enabled_) for (unsigned i = 0; i < length; ++i)
++        old |= std::uint32_t(vram_[contiguous ? offset + i : vram_offset(first + i, width)]) << (8u * i);
++    log_write_watch(address, length, length == 2u ? "store16" : "store32", old, value);
++    for (unsigned i = 0; i < length; ++i)
++        vram_[contiguous ? offset + i : vram_offset(first + i, width)] = static_cast<std::uint8_t>(value >> (8u * i));
+ }
+ 
+ bool GuestMemory::contains(std::uint32_t address, std::size_t length) const noexcept {
+@@ -138,12 +190,8 @@
+ 
+ std::uint16_t GuestMemory::aot_load16_slow(std::uint32_t address) const {
+     const std::uint32_t c = canonical(address);
+-    if (is_vram_window(c)) {
+-        const std::size_t offset = vram_offset(c);
+-        if (offset + 2u <= vram_.size())
+-            return static_cast<std::uint16_t>(vram_[offset]) |
+-                   static_cast<std::uint16_t>(static_cast<std::uint16_t>(vram_[offset + 1u]) << 8u);
+-    } else if (c >= kPhysicalBase) {
++    if (is_vram_window(c)) return static_cast<std::uint16_t>(load_vram(address, 2u));
++    else if (c >= kPhysicalBase) {
+         const std::size_t offset = static_cast<std::size_t>(c - kPhysicalBase);
+         if (offset + 2u <= bytes_.size())
+             return static_cast<std::uint16_t>(bytes_[offset]) |
+@@ -156,10 +204,8 @@
+     const std::uint32_t c = canonical(address);
+     const std::vector<std::uint8_t> *data = nullptr;
+     std::size_t offset = 0u;
+-    if (is_vram_window(c)) {
+-        data = &vram_;
+-        offset = vram_offset(c);
+-    } else if (c >= kPhysicalBase) {
++    if (is_vram_window(c)) return load_vram(address, 4u);
++    else if (c >= kPhysicalBase) {
+         data = &bytes_;
+         offset = static_cast<std::size_t>(c - kPhysicalBase);
+     }
+@@ -198,7 +244,7 @@
+     const std::uint32_t c = canonical(address);
+     std::vector<std::uint8_t> *data = nullptr;
+     std::size_t offset = 0u;
+-    if (is_vram_window(c)) { data = &vram_; offset = vram_offset(c); }
++    if (is_vram_window(c)) { store_vram(address, value, 2u); return; }
+     else if (c >= kPhysicalBase) { data = &bytes_; offset = static_cast<std::size_t>(c - kPhysicalBase); }
+     if (data != nullptr && offset + 2u <= data->size()) {
+         (*data)[offset] = static_cast<std::uint8_t>(value & 0xFFu);
+@@ -212,7 +258,7 @@
+     const std::uint32_t c = canonical(address);
+     std::vector<std::uint8_t> *data = nullptr;
+     std::size_t offset = 0u;
+-    if (is_vram_window(c)) { data = &vram_; offset = vram_offset(c); }
++    if (is_vram_window(c)) { store_vram(address, value, 4u); return; }
+     else if (c >= kPhysicalBase) { data = &bytes_; offset = static_cast<std::size_t>(c - kPhysicalBase); }
+     if (data != nullptr && offset + 4u <= data->size()) {
+         (*data)[offset] = static_cast<std::uint8_t>(value & 0xFFu);
+@@ -304,6 +350,8 @@
+         return length <= kScratchpadSize - offset ? scratchpad_.data() + offset : nullptr;
+     }
+     if (is_vram_window(c)) {
++        // Mapped views depend on a mutable controller register: do not lend persistent host pointers.
++        if (((c - kVramPhysicalBase) / kVramSize) & 1u) return nullptr;
+         const std::size_t offset = vram_offset(c);
+         // A run that would wrap past the end of the 2 MiB EDRAM image is not
+         // contiguous in host memory even though it is legal in guest space.
+@@ -322,6 +370,7 @@
+     return region_bytes(r.region)[r.offset];
+ }
+ std::uint16_t GuestMemory::load16(std::uint32_t address) const {
++    if (!cached(address) && is_vram_window(canonical(address))) return static_cast<std::uint16_t>(load_vram(address, 2u));
+     const bool use_cache=cached(address);const std::uint8_t* bytes=nullptr;
+     if(use_cache&&(address&63u)<=62u){
+         bytes=cache_line(address,2u).bytes.data()+(address&63u);
+@@ -331,6 +380,7 @@
+            static_cast<std::uint16_t>(static_cast<std::uint16_t>(load8(address + 1u)) << 8u);
+ }
+ std::uint32_t GuestMemory::load32(std::uint32_t address) const {
++    if (!cached(address) && is_vram_window(canonical(address))) return static_cast<std::uint32_t>(load_vram(address, 4u));
+     const bool use_cache=cached(address);const std::uint8_t* bytes=nullptr;
+     if(use_cache&&(address&63u)<=60u){
+         bytes=cache_line(address,4u).bytes.data()+(address&63u);
+@@ -366,6 +416,7 @@
+     check_write(address, 2u);
+     if(cached(address)&&!write_watch_enabled_&&(address&63u)<=62u){auto& line=cache_line(address,2u);const auto offset=address&63u;line.bytes[offset]=static_cast<std::uint8_t>(value);line.bytes[offset+1]=static_cast<std::uint8_t>(value>>8);line.dirty=true;return;}
+     if(cached(address)){(void)resolve(address,2);if(write_watch_enabled_)log_write_watch(address,2,"store16",load16(address),value);const std::array<std::uint8_t,2> bytes{static_cast<std::uint8_t>(value),static_cast<std::uint8_t>(value>>8)};cache_write(address,bytes);return;}
++    if (is_vram_window(canonical(address))) { store_vram(address, value, 2u); return; }
+     const std::uint16_t old = load16(address);
+     log_write_watch(address, 2u, "store16", old, value);
+     const auto write_byte = [this](std::uint32_t byte_address, std::uint8_t byte) {
+@@ -379,6 +430,7 @@
+     check_write(address, 4u);
+     if(cached(address)&&!write_watch_enabled_&&(address&63u)<=60u){auto& line=cache_line(address,4u);const auto offset=address&63u;for(unsigned i=0;i<4u;++i)line.bytes[offset+i]=static_cast<std::uint8_t>(value>>(8u*i));line.dirty=true;return;}
+     if(cached(address)){(void)resolve(address,4);if(write_watch_enabled_)log_write_watch(address,4,"store32",load32(address),value);const std::array<std::uint8_t,4> bytes{static_cast<std::uint8_t>(value),static_cast<std::uint8_t>(value>>8),static_cast<std::uint8_t>(value>>16),static_cast<std::uint8_t>(value>>24)};cache_write(address,bytes);return;}
++    if (is_vram_window(canonical(address))) { store_vram(address, value, 4u); return; }
+     const std::uint32_t old = load32(address);
+     log_write_watch(address, 4u, "store32", old, value);
+     const auto write_byte = [this](std::uint32_t byte_address, std::uint8_t byte) {
+@@ -414,9 +466,15 @@
+     std::size_t copied = 0u;
+     while (copied < source.size()) {
+         const std::uint32_t current = address + static_cast<std::uint32_t>(copied);
+-        const auto r = resolve(current, 1u);
++        auto r = resolve(current, 1u);
+         auto &data = region_bytes(r.region);
+-        const std::size_t chunk = std::min(source.size() - copied, data.size() - r.offset);
++        std::size_t run = data.size() - r.offset;
++        if (r.region == Region::Vram) {
++            const auto width = vram_translation_width();
++            r.offset = vram_offset(canonical(current), width);
++            run = vram_run(canonical(current), width);
++        }
++        const std::size_t chunk = std::min(source.size() - copied, run);
+         std::copy_n(source.begin() + static_cast<std::ptrdiff_t>(copied), chunk,
+                     data.begin() + static_cast<std::ptrdiff_t>(r.offset));
+         copied += chunk;
+@@ -429,9 +487,15 @@
+     std::size_t copied = 0u;
+     while (copied < destination.size()) {
+         const std::uint32_t current = address + static_cast<std::uint32_t>(copied);
+-        const auto r = resolve(current, 1u);
++        auto r = resolve(current, 1u);
+         const auto &data = region_bytes(r.region);
+-        const std::size_t chunk = std::min(destination.size() - copied, data.size() - r.offset);
++        std::size_t run = data.size() - r.offset;
++        if (r.region == Region::Vram) {
++            const auto width = vram_translation_width();
++            r.offset = vram_offset(canonical(current), width);
++            run = vram_run(canonical(current), width);
++        }
++        const std::size_t chunk = std::min(destination.size() - copied, run);
+         std::copy_n(data.begin() + static_cast<std::ptrdiff_t>(r.offset), chunk,
+                     destination.begin() + static_cast<std::ptrdiff_t>(copied));
+         copied += chunk;
+@@ -446,9 +510,15 @@
+     std::size_t cleared = 0u;
+     while (cleared < length) {
+         const std::uint32_t current = address + static_cast<std::uint32_t>(cleared);
+-        const auto r = resolve(current, 1u);
++        auto r = resolve(current, 1u);
+         auto &data = region_bytes(r.region);
+-        const std::size_t chunk = std::min(length - cleared, data.size() - r.offset);
++        std::size_t run = data.size() - r.offset;
++        if (r.region == Region::Vram) {
++            const auto width = vram_translation_width();
++            r.offset = vram_offset(canonical(current), width);
++            run = vram_run(canonical(current), width);
++        }
++        const std::size_t chunk = std::min(length - cleared, run);
+         std::fill_n(data.begin() + static_cast<std::ptrdiff_t>(r.offset), chunk, 0u);
+         cleared += chunk;
+     }
+@@ -499,7 +569,10 @@
+     if(!line.valid||!line.dirty)return;
+     const auto region=resolve(line.address,64);
+     auto& physical=const_cast<GuestMemory*>(this)->region_bytes(region.region);
+-    std::copy(line.bytes.begin(),line.bytes.end(),physical.begin()+region.offset);
++    if(region.region==Region::Vram){
++        const auto width=vram_translation_width();
++        for(unsigned i=0;i<64;++i)physical[vram_offset(line.address+i,width)]=line.bytes[i];
++    }else std::copy(line.bytes.begin(),line.bytes.end(),physical.begin()+region.offset);
+     line.dirty=false;++cache_statistics_.writebacks;
+ }
+ GuestMemory::CacheLine& GuestMemory::cache_line(std::uint32_t address,std::size_t length) const {
+@@ -510,7 +583,11 @@
+     auto* selected=&set[0];
+     for(auto& line:set){if(!line.valid){selected=&line;break;}if(line.age<selected->age)selected=&line;}
+     writeback_line(*selected);const auto region=resolve(tag,64);const auto& physical=region_bytes(region.region);
+-    std::copy_n(physical.begin()+region.offset,64,selected->bytes.begin());selected->address=tag;selected->valid=true;selected->dirty=false;selected->age=++cache_age_;++cache_statistics_.misses;return *selected;
++    if(region.region==Region::Vram){
++        const auto width=vram_translation_width();
++        for(unsigned i=0;i<64;++i)selected->bytes[i]=physical[vram_offset(tag+i,width)];
++    }else std::copy_n(physical.begin()+region.offset,64,selected->bytes.begin());
++    selected->address=tag;selected->valid=true;selected->dirty=false;selected->age=++cache_age_;++cache_statistics_.misses;return *selected;
+ }
+ void GuestMemory::cache_write(std::uint32_t address,std::span<const std::uint8_t> bytes) {
+     for(std::size_t copied=0;copied<bytes.size();) {

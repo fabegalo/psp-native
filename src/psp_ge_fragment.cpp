@@ -31,7 +31,7 @@ PSP_NATIVE_FORCEINLINE unsigned pack(unsigned color,unsigned format) {
 GeServices::FragmentState GeServices::fragment_state() const {
     FragmentState s;
     s.format=registers_[0xd2]&3;s.width=registers_[0x9d]&0x7ff;s.depth_width=registers_[0x9f]&0x7ff;s.bytes=s.format==3?4:2;
-    s.color_base=framebuffer(registers_[0x9c],registers_[0x9d]);s.depth_base=framebuffer(registers_[0x9e],registers_[0x9f]);
+    s.color_base=framebuffer(registers_[0x9c],registers_[0x9d]);s.depth_base=depthbuffer(registers_[0x9e],registers_[0x9f],s.format);
     // prepare_raster_memory sizes both views from the scissor/region bounds that limit every rasterized pixel.
     s.color=color_memory_.bytes;s.depth=depth_memory_.bytes;
     s.color_test=registers_[0x27]&1;s.alpha_test=registers_[0x22]&1;s.stencil_test=registers_[0x24]&1;s.depth_test=registers_[0x23]&1;

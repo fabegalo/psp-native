@@ -41,6 +41,13 @@ int main(){try{
         require(call(0xE3EB004C,{disc_directory,data})==1&&m.read_c_string(data+88,256)=="DATA.BIN"&&m.load32(data+8)==16);
         require(m.load32(data)==(0x2000|0555)&&m.load32(data+4)==0x20&&m.load32(data+64)==21&&m.load32(data+68)==0x12345678&&m.load32(data+344)==0xdeadbeef);
         require(m.load16(data+16)==2026&&m.load16(data+18)==12&&m.load16(data+26)==15);
+        std::array<std::uint8_t,88> listed{},queried{};m.copy_out(data,listed);m.store32(data+88,0x13579bdf);
+        path("data.bin");require(call(0xACE946E8,{name,data})==0);m.copy_out(data,queried);
+        require(queried==listed&&m.load32(data+88)==0x13579bdf);
+        path("missing.bin");require(call(0xACE946E8,{name,data})==0x80010002);m.copy_out(data,queried);require(queried==listed);
+        require(call(0xACE946E8,{name,0x09ffffc0})==0x8001000e&&call(0xACE946E8,{0,data})==0x8001000e);
+        path("dir");require(call(0xACE946E8,{name,data})==0&&m.load32(data+4)==0x10&&m.load32(data+8)==2048&&m.load32(data+64)==19);
+        path("disc0:/");require(call(0xACE946E8,{name,data})==0&&m.load32(data+4)==0x10&&m.load32(data+64)==20);
         require(call(0xE3EB004C,{disc_directory,data})==1&&m.read_c_string(data+88,256)=="DIR"&&m.load32(data+4)==0x10&&m.load32(data+64)==19);
         require(call(0xE3EB004C,{disc_directory,data})==0&&call(0xEB092469,{disc_directory})==0);
         path("dir");const auto empty=call(0xB29DDF9C,{name});require(empty<0x80000000&&call(0xE3EB004C,{empty,data})==0&&call(0xEB092469,{empty})==0);
@@ -86,6 +93,9 @@ int main(){try{
         path("ms0:/");const auto directory=call(0xB29DDF9C,{name});m.zero(data,352);m.store32(data+64,0x12345678);
         require(call(0xE3EB004C,{directory,data})==1&&m.load32(data+8)==7&&m.read_c_string(data+88,256)=="Save.dat"&&call(0xE3EB004C,{directory,data})==0&&call(0xEB092469,{directory})==0);
         require(m.load32(data+64)==0x12345678);
+        path("ms0:/save.DAT");require(call(0xACE946E8,{name,data})==0&&m.load32(data+8)==7&&m.load32(data+4)==0x20&&m.load32(data+64)==0x12345678);
+        path("ms0:/missing");require(call(0xACE946E8,{name,data})==0x80010002);
+        path("ms0:/");require(call(0xACE946E8,{name,data})==0&&m.load32(data+4)==0x10);
         path("ms0:/../disc.iso");require(call(0xB29DDF9C,{name})==0x80010002);
         path("ms0:");m.store32(result,data);require(call(0x54F5FB11,{name,0x02425818,result,4,0,0})==0&&m.load32(data+4)<=m.load32(data)&&m.load32(data+12)==512&&m.load32(data+16)==64);
         require(std::filesystem::file_size(root/"disc.iso")==iso.size());

@@ -103,6 +103,10 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
     kernel.bind("StdioForUser",0xF78BA90A,"sceKernelStderr",[this]{kernel_.result(2);});
     bind(0x109F50BC,"sceIoOpen",[this]{kernel_.result(open(kernel_.memory.read_c_string(kernel_.arg(0),1024),kernel_.arg(1)));});
     bind(0x55F4717D,"sceIoChdir",[this]{kernel_.result(change_directory(kernel_.memory.read_c_string(kernel_.arg(0),1024)));});
+    bind(0xACE946E8,"sceIoGetstat",[this]{
+        if(!kernel_.memory.contains(kernel_.arg(0),1)){kernel_.result(0x8001000e);return;}
+        kernel_.result(stat(kernel_.memory.read_c_string(kernel_.arg(0),1024),kernel_.arg(1)));
+    });
     bind(0xB293727F,"sceIoChangeAsyncPriority",[this]{
         const auto fd=kernel_.arg(0);const auto priority=static_cast<int>(kernel_.arg(1));
         if(priority!=-1&&(priority<8||priority>119)){kernel_.result(0x80020193);return;}
@@ -228,26 +232,44 @@ std::int64_t StorageServices::directory_read(unsigned fd,unsigned output) {
     if(listing.umd) {
         const auto& entry=listing.disc[index];const auto name=entry.path.substr(entry.path.find_last_of('/')+1);
         if(name.size()>255)throw psprecomp::Error("UMD directory name exceeds PSP directory-entry capacity");
-        kernel_.memory.zero(output,64);kernel_.memory.zero(output+88,256);
-        kernel_.memory.store32(output,(entry.directory?0x1000:0x2000)|0555);kernel_.memory.store32(output+4,entry.directory?0x10:0x20);
-        kernel_.memory.store32(output+8,static_cast<unsigned>(entry.size));kernel_.memory.store32(output+12,static_cast<unsigned>(entry.size>>32));
-        if(entry.recorded_time[1])for(const auto offset:{16u,32u,48u}) {
-            kernel_.memory.store16(output+offset,1900+entry.recorded_time[0]);
-            for(unsigned i=1;i<6;++i)kernel_.memory.store16(output+offset+2*i,entry.recorded_time[i]);
-        }
-        kernel_.memory.store32(output+64,static_cast<unsigned>(entry.offset/2048));
+        disc_stat(entry,output);kernel_.memory.zero(output+88,256);
         kernel_.memory.copy_in(output+88,std::span(reinterpret_cast<const std::uint8_t*>(name.data()),name.size()));++index;return 1;
     }
     // d_private selects a FAT name extension; the UMD driver leaves this reserved field alone.
     if(kernel_.memory.load32(output+344))throw psprecomp::Error("Extended PSP directory entry requires implementation");
     const auto& p=entries[index];
+    const auto result=host_stat(p,output);if(result<0)return result;kernel_.memory.zero(output+88,256);
+    const auto name=p.filename().string();kernel_.memory.copy_in(output+88,std::span(reinterpret_cast<const std::uint8_t*>(name.data()),name.size()));++index;return 1;
+}
+std::int64_t StorageServices::stat(const std::string& name,unsigned output) {
+    if(!kernel_.memory.contains(output,88))return std::int32_t(0x8001000e);
+    if(name.empty())return not_found;
+    const auto absolute=absolute_path(name);const auto device=fold(absolute.substr(0,absolute.find(':')));
+    if(device=="DISC0") {
+        if(!content_)return std::int32_t(0x80010013);
+        const auto* entry=content_->find_entry(path(absolute));if(!entry)return not_found;
+        disc_stat(*entry,output);return 0;
+    }
+    return host_stat(memory_stick_path(absolute),output);
+}
+void StorageServices::disc_stat(const Entry& entry,unsigned output) {
+    kernel_.memory.zero(output,64);
+    kernel_.memory.store32(output,(entry.directory?0x1000:0x2000)|0555);kernel_.memory.store32(output+4,entry.directory?0x10:0x20);
+    kernel_.memory.store32(output+8,static_cast<unsigned>(entry.size));kernel_.memory.store32(output+12,static_cast<unsigned>(entry.size>>32));
+    if(entry.recorded_time[1])for(const auto offset:{16u,32u,48u}) {
+        kernel_.memory.store16(output+offset,1900+entry.recorded_time[0]);
+        for(unsigned i=1;i<6;++i)kernel_.memory.store16(output+offset+2*i,entry.recorded_time[i]);
+    }
+    kernel_.memory.store32(output+64,static_cast<unsigned>(entry.offset/2048));
+}
+std::int64_t StorageServices::host_stat(const std::filesystem::path& p,unsigned output) {
 #ifdef _WIN32
     WIN32_FILE_ATTRIBUTE_DATA info{};
     if(!GetFileAttributesExW(p.c_str(),GetFileExInfoStandard,&info))return not_found;
     if(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)throw psprecomp::Error("Memory Stick directory contains a reparse point");
     const bool directory=info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY;
     const auto size=(std::uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
-    kernel_.memory.zero(output,64);kernel_.memory.zero(output+88,256);kernel_.memory.store32(output,(directory?0x1000:0x2000)|0777);kernel_.memory.store32(output+4,directory?0x10:0x20);
+    kernel_.memory.zero(output,64);kernel_.memory.store32(output,(directory?0x1000:0x2000)|0777);kernel_.memory.store32(output+4,directory?0x10:0x20);
     kernel_.memory.store32(output+8,static_cast<unsigned>(size));kernel_.memory.store32(output+12,static_cast<unsigned>(size>>32));
     auto time=[&](const FILETIME& file,unsigned offset){SYSTEMTIME utc{},local{};if(!FileTimeToSystemTime(&file,&utc)||!SystemTimeToTzSpecificLocalTime(nullptr,&utc,&local))throw psprecomp::Error("Cannot convert Memory Stick timestamp");const unsigned values[]={local.wYear,local.wMonth,local.wDay,local.wHour,local.wMinute,local.wSecond};for(unsigned i=0;i<6;++i)kernel_.memory.store16(output+offset+2*i,values[i]);kernel_.memory.store32(output+offset+12,local.wMilliseconds*1000);};
     time(info.ftCreationTime,16);time(info.ftLastAccessTime,32);time(info.ftLastWriteTime,48);
@@ -266,12 +288,12 @@ std::int64_t StorageServices::directory_read(unsigned fd,unsigned output) {
     if(statx(AT_FDCWD,p.c_str(),AT_SYMLINK_NOFOLLOW,STATX_BTIME,&extended)==0&&(extended.stx_mask&STATX_BTIME))
         created={static_cast<time_t>(extended.stx_btime.tv_sec),static_cast<long>(extended.stx_btime.tv_nsec)};
 #endif
-    kernel_.memory.zero(output,64);kernel_.memory.zero(output+88,256);kernel_.memory.store32(output,(directory?0x1000:0x2000)|0777);kernel_.memory.store32(output+4,directory?0x10:0x20);
+    kernel_.memory.zero(output,64);kernel_.memory.store32(output,(directory?0x1000:0x2000)|0777);kernel_.memory.store32(output+4,directory?0x10:0x20);
     kernel_.memory.store32(output+8,static_cast<unsigned>(size));kernel_.memory.store32(output+12,static_cast<unsigned>(size>>32));
     auto time=[&](const timespec& value,unsigned offset){tm local{};if(!localtime_r(&value.tv_sec,&local))throw psprecomp::Error("Cannot convert Memory Stick timestamp");const unsigned values[]={unsigned(local.tm_year+1900),unsigned(local.tm_mon+1),unsigned(local.tm_mday),unsigned(local.tm_hour),unsigned(local.tm_min),unsigned(local.tm_sec)};for(unsigned i=0;i<6;++i)kernel_.memory.store16(output+offset+2*i,values[i]);kernel_.memory.store32(output+offset+12,static_cast<unsigned>(value.tv_nsec/1000));};
     time(created,16);time(accessed,32);time(written,48);
 #endif
-    const auto name=p.filename().string();kernel_.memory.copy_in(output+88,std::span(reinterpret_cast<const std::uint8_t*>(name.data()),name.size()));++index;return 1;
+    return 0;
 }
 std::int64_t StorageServices::start_async(unsigned fd,std::function<std::int64_t()> operation,bool retire) {
     auto it=files_.find(fd);if(it==files_.end())return bad_fd;

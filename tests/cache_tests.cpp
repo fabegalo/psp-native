@@ -42,8 +42,8 @@ int main() {
         // GE/display word and row copies preserve EDRAM mirroring and cache isolation.
         const std::array<std::uint8_t,4> edge{0x12,0x34,0x56,0x78};
         memory.device_copy_in(0x041ffffe,edge);std::array<std::uint8_t,4> mirrored{};
-        memory.device_copy_out(0x445ffffe,mirrored);require(mirrored==edge);
-        require(memory.device_load16(0x04000000)==0x7856&&memory.device_load16(0x041ffffe)==0x3412);
+        memory.device_copy_out(0x441ffffe,mirrored);require(mirrored==edge);
+        require(memory.device_load16(0x04002040)==0x7856&&memory.device_load16(0x041ffffe)==0x3412);
         // Compare wide reads with bytes across cache lines, aliases and physical mirrors.
         for(unsigned base:{0x08820000u,0x041fffc0u,0x00010000u}){
             for(unsigned i=0;i<128;++i)memory.device_store8(base+i,std::uint8_t(i*37));

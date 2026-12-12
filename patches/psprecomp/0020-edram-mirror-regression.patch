@@ -1,0 +1,24 @@
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -1717,8 +1717,8 @@
+         require(segmented_memory.contains(0x04200000u, 1u) &&
+                     segmented_memory.contains(0x04600000u, psprecomp::GuestMemory::kVramSize),
+                 "PSP EDRAM mirror windows were not mapped");
+-        require(segmented_memory.load32(0x04200000u) == 0x12345678u &&
+-                    segmented_memory.load32(0x44600000u) == 0x12345678u,
++        require(segmented_memory.load32(0x04202040u) == 0x12345678u &&
++                    segmented_memory.load32(0x44602020u) == 0x12345678u,
+                 "PSP EDRAM physical/uncached mirror aliasing failed");
+         segmented_memory.store32(0x041FFFFEu, 0xA1B2C3D4u);
+         require(segmented_memory.load16(0x041FFFFEu) == 0xC3D4u &&
+@@ -1730,8 +1730,8 @@
+         const std::array<std::uint8_t, 6> mirror_payload{1u, 2u, 3u, 4u, 5u, 6u};
+         segmented_memory.copy_in(0x041FFFFDu, mirror_payload);
+         std::array<std::uint8_t, 6> mirror_copy{};
+-        segmented_memory.copy_out(0x045FFFFDu, mirror_copy);
+-        require(mirror_copy == mirror_payload, "PSP EDRAM mirrored bulk-copy wrap failed");
++        segmented_memory.copy_out(0x041FFFFDu, mirror_copy);
++        require(mirror_copy == mirror_payload, "PSP EDRAM translated bulk-copy wrap failed");
+ 
+         {
+             psprecomp::GuestMemory deflate_memory;

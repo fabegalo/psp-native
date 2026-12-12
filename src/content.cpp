@@ -79,6 +79,8 @@ Content::Content(const std::filesystem::path& path) : input_(path, std::ios::bin
             const auto volume_bytes = std::uint64_t(both32(pvd, 80))*2048;
             if (volume_bytes > size_) fail("ISO volume exceeds source size");
             if (pvd[156] < 34 || !(pvd[181] & 2)) fail("Invalid ISO root directory");
+            root_directory_={"",std::uint64_t(both32(pvd,158))*2048,both32(pvd,166),true};
+            std::copy_n(pvd.begin()+174,7,root_directory_.recorded_time.begin());
             directory(std::uint64_t(both32(pvd, 158))*2048, both32(pvd, 166), "", 0);
             return;
         }
@@ -131,6 +133,14 @@ bool Content::has_directory(std::string_view path) const {
     return directory_entries_.contains(uppercase(std::string(path)));
 }
 const std::vector<Entry>& Content::directory_entries(std::string_view path) const {return directory_entries_.at(uppercase(std::string(path)));}
+const Entry* Content::find_entry(std::string_view path) const {
+    if(container_!="iso9660")return nullptr;
+    const auto name=uppercase(std::string(path));if(name.empty())return &root_directory_;
+    const auto slash=name.find_last_of('/');
+    const auto parent=directory_entries_.find(slash==name.npos?"":name.substr(0,slash));
+    if(parent!=directory_entries_.end())for(const auto& entry:parent->second)if(uppercase(entry.path)==name)return &entry;
+    return nullptr;
+}
 
 std::size_t Content::read_entry(std::size_t index, std::uint64_t offset, std::span<std::uint8_t> destination) {
     if (index >= entries_.size()) fail("Content entry index outside catalog");

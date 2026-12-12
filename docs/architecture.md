@@ -137,6 +137,14 @@ invalidated by memory headers/ABI and qualify the affected views before direct a
 Use the documented hardware address layouts and observed mirror/width results as
 references; PPSSPP implementation code and the pspautotests corpus are not imported.
 The width API is described by the pinned PSPSDK and uOFW GE documentation.
+The shared implementation uses the hardware default width `0x400` and supports
+`0`, `0x200`, `0x400`, `0x800` and `0x1000`. CPU mirrors and GE depth accesses route
+to the same 2 MiB image; depth routing follows the color format. A mode change
+does not flush CPU cache lines or drain stalled GE lists. Translated views retain
+checked accesses rather than lending host pointers across a controller change;
+linear views keep their existing direct path. Focused synthetic regressions cover
+bit layouts, aliases, cache writeback/invalidation and checked/direct/threaded GE
+equivalence; they do not establish original-game rendering fidelity.
 
 ### Renderer decision after A5 testing
 

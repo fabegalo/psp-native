@@ -19,7 +19,7 @@ void GeServices::prepare_raster_memory() {
     const auto width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff;
     auto writable=[&](unsigned address,std::uint64_t length){WriteView view{};if(length&&length<=UINT32_MAX){address=psprecomp::GuestMemory::canonical(address);if(auto* p=memory.raw_pointer(address|0x40000000u,static_cast<unsigned>(length)))view={p,address,static_cast<unsigned>(length)};}return view;};
     color_memory_=writable(framebuffer(registers_[0x9c],registers_[0x9d]),std::uint64_t(width)*height*((registers_[0xd2]&3)==3?4:2));
-    depth_memory_=writable(framebuffer(registers_[0x9e],registers_[0x9f]),(std::uint64_t(height-1)*depth_width+width)*2);
+    depth_memory_=writable(depthbuffer(registers_[0x9e],registers_[0x9f],registers_[0xd2]&3),(std::uint64_t(height-1)*depth_width+width)*2);
     // Lanes may run beside the decoder, so draws whose pixels could stop at an unsupported operation stay serial.
     const auto stencil_ops=registers_[0xdd];
     const bool stoppable=((registers_[0x21]&1)&&((registers_[0xdf]>>8)&7)>5)||((registers_[0x24]&1)&&((stencil_ops&7)>5||((stencil_ops>>8)&7)>5||((stencil_ops>>16)&7)>5));

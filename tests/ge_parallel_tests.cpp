@@ -54,15 +54,15 @@ RenderResult render(bool direct_memory,unsigned raster_threads,bool threaded=fal
     command(1,vertices&0xffffff);command(4,(4<<16)|4);command(15,0);command(12,0);
     auto submit=[&]{memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,64,true,false);call(0xAB49E76A,{list,0,UINT32_MAX,0});ge.drain();};
     submit();require(ge.triangles==2&&ge.culled_triangles==0&&ge.colored_pixels==12);
-    require(memory.device_load32(0x04000000)==0x5a0000ff&&memory.device_load32(0x04000000+512*4+4)==0x5a0000ff&&memory.device_load16(0x04010000)==100);
+    require(memory.device_load32(0x04000000)==0x5a0000ff&&memory.device_load32(0x04000000+512*4+4)==0x5a0000ff&&memory.device_load16(0x04610000)==100);
     const auto pixels_before_cull=ge.pixels;
     cursor=list;command(1,vertices&0xffffff);command(0x1d,1);command(0x9b,1);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require(ge.pixels==pixels_before_cull+4&&ge.culled_triangles==0);
     cursor=list;command(1,vertices&0xffffff);command(0x9b,0);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require(ge.pixels==pixels_before_cull+4&&ge.culled_triangles==2);
     cursor=list;command(0x1d,0);command(15,0);command(12,0);submit();
     cursor=list;command(1,vertices&0xffffff);command(0x22,0);command(0xdc,0xff0000);command(0xdd,1);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
-    require(memory.device_load32(0x04000000)==0x000000ff&&memory.device_load16(0x04010000)==100);
+    require(memory.device_load32(0x04000000)==0x000000ff&&memory.device_load16(0x04610000)==100);
     cursor=list;command(1,vertices&0xffffff);command(0xdc,0xff3301);command(0xdd,0x000200);command(0xde,4);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
-    require(memory.device_load32(0x04000000)==0x330000ff&&memory.device_load16(0x04010000)==100);
+    require(memory.device_load32(0x04000000)==0x330000ff&&memory.device_load16(0x04610000)==100);
     for(unsigned y=0;y<2;++y)for(unsigned x=0;x<2;++x)memory.device_store32(0x04000000+(y*512+x)*4,0x44ff0000);
     for(unsigned i=0;i<4;++i)memory.store32(vertices+i*16,0x800000ff);
     cursor=list;command(1,vertices&0xffffff);command(0x23,0);command(0x24,0);command(0x21,1);command(0xdf,0x32);command(4,(4<<16)|4);command(15,0);command(12,0);submit();

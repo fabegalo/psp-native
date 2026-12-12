@@ -269,6 +269,7 @@ private:
         const std::array<std::uint8_t,4> bytes{std::uint8_t(value),std::uint8_t(value>>8),std::uint8_t(value>>16),std::uint8_t(value>>24)};if(auto* p=write_pointer(address,4)){std::memcpy(p,bytes.data(),4);return;}kernel_.memory.device_store32(address,value);
     }
     unsigned framebuffer(unsigned pointer,unsigned width) const;
+    unsigned depthbuffer(unsigned pointer,unsigned width,unsigned format) const;
     void enqueue(bool head);
     void primitive(unsigned value);
     void rectangles(unsigned count);

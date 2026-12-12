@@ -20,9 +20,9 @@ struct Random {
     unsigned below(unsigned n){return static_cast<unsigned>(next()%n);}
     float uniform(float low,float high){return low+(high-low)*static_cast<float>(next()>>40)/16777216.0f;}
 };
-struct Result {std::vector<std::uint8_t> vram;std::uint64_t pixels,inputs,triangles,culled,deferred;};
+struct Result {std::vector<std::uint8_t> vram,depth;std::uint64_t pixels,inputs,triangles,culled,deferred;};
 constexpr unsigned list=0x088f0000,pool=0x08910000,expanded=0x08920000,indices=0x08930000,carried=0x08938000,texture=0x08940000;
-Result render(bool indexed,bool direct,unsigned lanes,unsigned scene,bool threaded=false) {
+Result render(bool indexed,bool direct,unsigned lanes,unsigned scene,bool threaded=false,bool ram_depth=false) {
 #ifdef _WIN32
     _putenv_s("PSP_NATIVE_GE_READS",direct?"direct":"checked");
 #else
@@ -38,7 +38,7 @@ Result render(bool indexed,bool direct,unsigned lanes,unsigned scene,bool thread
     auto command=[&](unsigned op,unsigned value){memory.device_store32(cursor,(op<<24)|(value&0xffffff));cursor+=4;};
     auto fp=[&](unsigned op,float value){command(op,std::bit_cast<unsigned>(value)>>8);};
     command(0x10,0x080000);command(0x15,0);command(0x16,127|(127<<10));command(0xd4,0);command(0xd5,127|(127<<10));
-    command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0x9e,0x100000);command(0x9f,512);command(0xd3,0);
+    command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0x9e,ram_depth?0x980000:0x100000);command(0x9f,512|(ram_depth?0x080000:0));command(0xd3,0);
     command(0x1c,1);command(0x1d,random.below(2));command(0x9b,random.below(2));command(0x50,1);command(0x23,1);command(0xde,random.below(8));command(0xe7,1);
     command(0x21,random.below(2));command(0xdf,0x32);command(0xd6,0);command(0xd7,65535);
     const float identity[12]={1,0,0,0,1,0,0,0,1,0,0,0};
@@ -97,16 +97,18 @@ Result render(bool indexed,bool direct,unsigned lanes,unsigned scene,bool thread
     auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
     runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);ge.drain();
     if(runtime.stopped()||ge.completed_lists!=1)throw std::runtime_error("GE scene "+std::to_string(scene)+" did not complete");
-    return {memory.vram_bytes(),ge.pixels,ge.fragment_inputs,ge.triangles,ge.culled_triangles,ge.deferred_draws};
+    std::vector<std::uint8_t> depth(0x20000);memory.device_copy_out(ram_depth?0x08980000:0x04700000,depth);
+    return {memory.vram_bytes(),std::move(depth),ge.pixels,ge.fragment_inputs,ge.triangles,ge.culled_triangles,ge.deferred_draws};
 }
 }
 int main(){try{
     std::uint64_t pixels=0,triangles=0,deferred=0;
-    for(unsigned scene=0;scene<64;++scene){
-        const auto reference=render(false,false,1,scene);
+    // Translated eDRAM depth uses checked pixels; main RAM also exercises deferred lane geometry.
+    for(bool ram_depth:{false,true})for(unsigned scene=0;scene<64;++scene){
+        const auto reference=render(false,false,1,scene,false,ram_depth);
         for(const auto [indexed,direct,threaded]:{std::tuple{true,false,false},std::tuple{false,true,false},std::tuple{true,true,false},std::tuple{true,true,true}}){
-            const auto actual=render(indexed,direct,direct?4:1,scene,threaded);
-            if(actual.vram!=reference.vram||actual.pixels!=reference.pixels||actual.inputs!=reference.inputs||actual.triangles!=reference.triangles||actual.culled!=reference.culled)
+            const auto actual=render(indexed,direct,direct?4:1,scene,threaded,ram_depth);
+            if(actual.vram!=reference.vram||actual.depth!=reference.depth||actual.pixels!=reference.pixels||actual.inputs!=reference.inputs||actual.triangles!=reference.triangles||actual.culled!=reference.culled)
                 throw std::runtime_error("Scene "+std::to_string(scene)+(indexed?" indexed":" expanded")+(direct?" (direct, four lanes)":" (checked, serial)")+(threaded?" on the GE thread":"")+" differs from the checked serial expanded render");
             deferred+=actual.deferred;
         }

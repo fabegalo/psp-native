@@ -98,7 +98,7 @@ for a newer release of the chosen channel and opens its page; it never downloads
 | Software | Executable | Result in this preview |
 | --- | --- | --- |
 | LEGO Batman (ULUS10380, USA) | plain ELF | Direct boot on PSP-1000: intro, movies, menus, Gotham gameplay with audio, controls and grappling hook; about 15–19 fps on the automated route with the default checked GE reads, 23–27 fps with the opt-in direct reads (both under heavy background load). Not certified to the end of the game. |
-| God of War: Chains of Olympus (UCUS98653, USA 1.00) | encrypted EBOOT | Optional offline container preparation with an external tool (below); native initialization reaches the eDRAM translation service. No frames or gameplay yet. |
+| God of War: Chains of Olympus (UCUS98653, USA 1.00) | encrypted EBOOT | Optional offline container preparation with an external tool (below); native initialization passes eDRAM setup and reaches original audio PRX loading, which is not implemented. No game frames or gameplay yet. |
 | God of War: Ghost of Sparta | encrypted EBOOT | Identified; offline preparation and native execution untested. |
 | Original firmware / XMB | 6.61 update PBP | Stored and identified; does not boot. |
 

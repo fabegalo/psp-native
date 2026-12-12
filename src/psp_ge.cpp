@@ -45,6 +45,11 @@ void skin(const float* bones,const float* weights,unsigned count,const std::arra
 }
 unsigned GeServices::relative(unsigned value) const {return (((registers_[0x10]&0x000f0000)<<8)+(value&0x00ffffff)+offset_)&0x0fffffffu;}
 unsigned GeServices::framebuffer(unsigned pointer,unsigned width) const {const auto address=(pointer&0x00fffff0)|((width&0x00ff0000)<<8);return address<0x00200000?address|0x04000000:address;}
+unsigned GeServices::depthbuffer(unsigned pointer,unsigned width,unsigned format) const {
+    const auto address=framebuffer(pointer,width);
+    if(address>=0x04000000&&address<0x04800000)return (address&0x001fffff)|(format==3?0x04600000:0x04200000);
+    return address;
+}
 void GeServices::unsupported(const std::string& message) const {
     std::ostringstream reason;reason<<message;
     for(unsigned op:{0x12,0x17,0x18,0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f,0x20,0x21,0x22,0x23,0x24,0x53,0x54,0x55,0x56,0x57,0x58,0x5c,0x5d,0x9b,0x9c,0x9d,0xa0,0xa8,0xb8,0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xd2,0xd4,0xd5,0xd8,0xdb,0xdc,0xdd,0xde,0xdf,0xe0,0xe1,0xe7,0xe8,0xe9})reason<<" r"<<std::hex<<op<<'='<<psprecomp::hex32(registers_[op]);
@@ -60,6 +65,12 @@ GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads
     auto bind=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("sceGe_user",nid,name,std::move(function));};
     bind(0xE47E40E4,"sceGeEdramGetAddr",[this]{kernel_.result(0x04000000);});
     bind(0x1F6752AD,"sceGeEdramGetSize",[this]{kernel_.result(0x00200000);});
+    bind(0xB77905EA,"sceGeEdramSetAddrTranslation",[this]{
+        const auto width=kernel_.arg(0);
+        if(width&&width!=0x200&&width!=0x400&&width!=0x800&&width!=0x1000){kernel_.result(0x800001fe);return;}
+        kernel_.result(kernel_.memory.set_vram_translation_width(width));
+        kernel_.memory.memory_barrier();
+    });
     bind(0xAB49E76A,"sceGeListEnQueue",[this]{enqueue(false);});bind(0x1C0D95A6,"sceGeListEnQueueHead",[this]{enqueue(true);});
     bind(0xE0D68148,"sceGeListUpdateStallAddr",[this]{
         auto it=lists_.find(kernel_.arg(0));if(it==lists_.end()){kernel_.result(0x80000100);return;}if(kernel_.arg(1)&3){kernel_.result(0x80000107);return;}
@@ -288,7 +299,7 @@ void GeServices::primitive(unsigned value) {
     if(registers_[0xe8]||registers_[0xe9])throw psprecomp::Error("GE masked-clear contract requires implementation");
     const unsigned width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff,format=registers_[0xd2]&3;
     if(!width)throw psprecomp::Error("GE clear has no framebuffer stride");
-    const auto color_base=framebuffer(registers_[0x9c],registers_[0x9d]),depth_base=framebuffer(registers_[0x9e],registers_[0x9f]);
+    const auto color_base=framebuffer(registers_[0x9c],registers_[0x9d]),depth_base=depthbuffer(registers_[0x9e],registers_[0x9f],format);
     flush_raster();
     for(unsigned i=0;i<count;i+=2) {
         unsigned stride{};const auto context=live_context();const auto first=vertex(context,carry_,vertex_address_,stride),second=vertex(context,carry_,vertex_address_+stride,stride);vertex_address_+=2*stride;

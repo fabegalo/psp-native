@@ -113,7 +113,8 @@ Result render(bool direct,unsigned lanes,unsigned scenes,bool partial_clut=false
 }
 int main(){try{
     constexpr unsigned scenes=480;
-    constexpr std::uint64_t golden=0xe2da5a9ac327f30eull;
+    // Physical eDRAM includes the hardware 16/32-bit depth layouts at the default width 0x400.
+    constexpr std::uint64_t golden=0xfa6d7a1ab530977dull;
     const auto reference=render(false,1,scenes);
 #ifdef _WIN32
     _putenv_s("PSP_NATIVE_GE_READS","direct");

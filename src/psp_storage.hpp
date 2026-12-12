@@ -42,5 +42,8 @@ private:
     std::filesystem::path memory_stick_path(std::string name) const;
     std::int64_t directory_open(const std::string& name);
     std::int64_t directory_read(unsigned fd,unsigned output);
+    std::int64_t stat(const std::string& name,unsigned output);
+    void disc_stat(const Entry& entry,unsigned output);
+    std::int64_t host_stat(const std::filesystem::path& name,unsigned output);
 };
 }
