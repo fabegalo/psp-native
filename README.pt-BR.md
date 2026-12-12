@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/psp-native-banner.webp" alt="psp-native — arte conceitual do PlayStation Portable com AOT e XMB original" width="100%" />
+<img src="docs/assets/psp-native-banner.png" alt="psp-native — arte conceitual do PlayStation Portable com AOT e XMB original" width="100%" />
 
 </div>
 
