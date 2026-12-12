@@ -7,6 +7,10 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <ctime>
+#include <fcntl.h>
+#include <sys/stat.h>
 #endif
 
 namespace pspnative {
@@ -181,7 +185,24 @@ std::int64_t StorageServices::directory_read(unsigned fd,unsigned output) {
     auto time=[&](const FILETIME& file,unsigned offset){SYSTEMTIME utc{},local{};if(!FileTimeToSystemTime(&file,&utc)||!SystemTimeToTzSpecificLocalTime(nullptr,&utc,&local))throw psprecomp::Error("Cannot convert Memory Stick timestamp");const unsigned values[]={local.wYear,local.wMonth,local.wDay,local.wHour,local.wMinute,local.wSecond};for(unsigned i=0;i<6;++i)kernel_.memory.store16(output+offset+2*i,values[i]);kernel_.memory.store32(output+offset+12,local.wMilliseconds*1000);};
     time(info.ftCreationTime,16);time(info.ftLastAccessTime,32);time(info.ftLastWriteTime,48);
 #else
-    throw psprecomp::Error("Memory Stick stat host adapter requires implementation");
+    struct stat info{};
+    if(lstat(p.c_str(),&info)!=0)return not_found;
+    if(S_ISLNK(info.st_mode))throw psprecomp::Error("Memory Stick directory contains a symlink");
+    const bool directory=S_ISDIR(info.st_mode);
+    const auto size=static_cast<std::uint64_t>(info.st_size);
+#ifdef __APPLE__
+    const timespec created=info.st_birthtimespec,accessed=info.st_atimespec,written=info.st_mtimespec;
+#else
+    const timespec accessed=info.st_atim,written=info.st_mtim;timespec created=written;
+    // shortcut: a filesystem that stores no birth time reports the last write as creation; statx reads it where stored.
+    struct statx extended{};
+    if(statx(AT_FDCWD,p.c_str(),AT_SYMLINK_NOFOLLOW,STATX_BTIME,&extended)==0&&(extended.stx_mask&STATX_BTIME))
+        created={static_cast<time_t>(extended.stx_btime.tv_sec),static_cast<long>(extended.stx_btime.tv_nsec)};
+#endif
+    kernel_.memory.zero(output,344);kernel_.memory.store32(output,(directory?0x1000:0x2000)|0777);kernel_.memory.store32(output+4,directory?0x10:0x20);
+    kernel_.memory.store32(output+8,static_cast<unsigned>(size));kernel_.memory.store32(output+12,static_cast<unsigned>(size>>32));
+    auto time=[&](const timespec& value,unsigned offset){tm local{};if(!localtime_r(&value.tv_sec,&local))throw psprecomp::Error("Cannot convert Memory Stick timestamp");const unsigned values[]={unsigned(local.tm_year+1900),unsigned(local.tm_mon+1),unsigned(local.tm_mday),unsigned(local.tm_hour),unsigned(local.tm_min),unsigned(local.tm_sec)};for(unsigned i=0;i<6;++i)kernel_.memory.store16(output+offset+2*i,values[i]);kernel_.memory.store32(output+offset+12,static_cast<unsigned>(value.tv_nsec/1000));};
+    time(created,16);time(accessed,32);time(written,48);
 #endif
     const auto name=p.filename().string();kernel_.memory.copy_in(output+88,std::span(reinterpret_cast<const std::uint8_t*>(name.data()),name.size()));++index;return 1;
 }
