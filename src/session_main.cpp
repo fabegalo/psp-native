@@ -1,4 +1,5 @@
 #include "prepared_module.hpp"
+#include "disc_identity.hpp"
 #include "psp_kernel.hpp"
 #include "psp_storage.hpp"
 #include "psp_media.hpp"
@@ -106,14 +107,9 @@ int wmain(int argc, wchar_t** argv) {
         std::optional<pspnative::Content> disc;
         std::unique_ptr<pspnative::StorageServices> storage;
         if(argc==3) {
-            disc.emplace(std::filesystem::path(argv[2]));bool matched=false;
-            for(std::size_t i=0;i<disc->entries().size();++i) {
-                const auto& entry=disc->entries()[i];
-                if(entry.size!=image.bytes().size() || disc->format(entry)!="elf")continue;
-                std::vector<std::uint8_t> bytes(entry.size);
-                if(disc->read_entry(i,0,bytes)==bytes.size() && bytes==image.bytes()){matched=true;break;}
-            }
-            if(!matched)throw psprecomp::Error("Mounted disc does not contain the compiled original module");
+            disc.emplace(std::filesystem::path(argv[2]));
+            if(!pspnative::disc_contains_module(*disc,image.bytes(),pspnative::source_module_sha256))
+                throw psprecomp::Error("Mounted disc does not contain the compiled original module");
         }
         storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,memory_stick_root);
         bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);
@@ -182,6 +178,7 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << "Executing original module " << info->name << " entry=" << psprecomp::hex32(image.runtime_entry(pspnative::module_load_base)) << '\n';
         auto capture=[&]{if(captures&&display.nonzero_frames)try{window.capture(capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}};
         auto report=[&]{
+        std::cout<<"Storage: read_bytes="<<storage->read_bytes<<" last_open="<<storage->last_open<<'\n';
         const auto audio_stats=audio.statistics();std::cout<<"Audio: submitted="<<audio_stats.submitted<<" played="<<audio_stats.played<<" nonzero="<<audio_stats.nonzero<<'\n';
         std::cout<<"GE: commands="<<ge.commands<<" draws="<<ge.draws<<" clears="<<ge.clears<<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<" triangles="<<ge.triangles<<" culled="<<ge.culled_triangles<<" inputs="<<ge.fragment_inputs<<" colored_inputs="<<ge.colored_inputs<<"; display="<<display.presentations<<" colored="<<display.nonzero_frames<<"; controls="<<controller.reads<<" active="<<controller.active_samples<<" buttons="<<controller.button_samples<<'\n';
         };

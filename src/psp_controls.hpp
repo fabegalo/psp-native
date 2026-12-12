@@ -13,6 +13,7 @@ private:
     Kernel& kernel_;
     HostWindow& window_;
     unsigned mode_{},cycle_{};
+    int idle_reset_{-1},idle_back_{-1};
     std::uint64_t next_{};
     std::uint64_t vblank_{};
     std::deque<Sample> samples_;

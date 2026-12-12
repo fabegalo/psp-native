@@ -1,24 +1,26 @@
 #include "fixture_elf.hpp"
 #include "psp_kernel.hpp"
 #include "psp_storage.hpp"
+#include "psp_devices.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <source_location>
 
 namespace {
 pspnative::Kernel* kernel;
-bool irq{};unsigned calls{},notify_argument{};
+bool irq{},sleep_cb{};unsigned calls{},notify_argument{};
 void require(bool value,const std::source_location where=std::source_location::current()){if(!value)throw std::runtime_error("Kernel event context regression at line "+std::to_string(where.line()));}
-void callback(psprecomp::Runtime&,psprecomp::AllegrexContext& cpu) {
+void callback(psprecomp::Runtime& runtime,psprecomp::AllegrexContext& cpu) {
     ++calls;require(cpu.gpr[4]==1&&cpu.gpr[5]==notify_argument);
     require(kernel->interrupts_enabled!=irq);cpu.gpr[16]=0x11111111;cpu.gpr[2]=0;cpu.pc=cpu.gpr[31];
+    if(sleep_cb){cpu.gpr[4]=psprecomp::runtime_thread_uid();runtime.invoke_import("ThreadManForUser",0xD59EAD2F,cpu);}
 }
 void resume(psprecomp::Runtime& runtime,psprecomp::AllegrexContext& cpu) {
     require(calls==1&&cpu.gpr[16]==0xdeadbeef&&cpu.gpr[28]==0x08804100&&kernel->interrupts_enabled);
     require(cpu.gpr[2]==(irq?77u:0u));runtime.stop("event resumed");
 }
 void test(unsigned mode) {
-    irq=mode==1;calls=0;notify_argument=mode==2?1:123;psprecomp::Runtime runtime;
+    irq=mode==1;sleep_cb=mode==3;calls=0;notify_argument=mode==2?1:123;psprecomp::Runtime runtime;
     auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
     runtime.register_function(0x08804000,&resume,"resume");runtime.register_function(0x08804010,&callback,"callback");
     pspnative::Kernel owner(runtime,image,0x08804000);kernel=&owner;owner.boot(0x08804000,"test");
@@ -38,12 +40,32 @@ void test(unsigned mode) {
         require(std::filesystem::is_directory(directory));
     }
     cpu.gpr[16]=0xdeadbeef;unsigned pumps=0;bool delivered=false;
-    if(mode==0){owner.notify(id,123);delivered=true;}
-    owner.pump=[&]{++pumps;if(delivered||mode==2)return;delivered=true;if(irq)require(owner.interrupt(0x08804010,1,123,0x12345678));};
-    if(irq)owner.wait_device([&]()->std::optional<unsigned>{return pumps>=4?std::optional<unsigned>{77}:std::optional<unsigned>{};});
+    std::optional<pspnative::DeviceServices> devices;
+    if(mode==4)devices.emplace(owner,true);
+    unsigned fpl{},fpl_data{};
+    if(mode==5){
+        fpl_data=owner.allocate(256);runtime.memory().store32(fpl_data,0x6c7066);runtime.memory().store32(fpl_data+4,0);
+        cpu.gpr[4]=fpl_data;cpu.gpr[5]=2;cpu.gpr[6]=0;cpu.gpr[7]=16;cpu.gpr[8]=1;cpu.gpr[9]=0;
+        runtime.invoke_import("ThreadManForUser",0xC07BB470,cpu);fpl=cpu.gpr[2];require(fpl<0x80000000);
+    }
+    if(mode==0||mode==4||mode==5){owner.notify(id,123);delivered=true;}
+    owner.pump=[&]{++pumps;if(delivered||mode==2)return;delivered=true;if(sleep_cb)owner.notify(id,123);if(irq)require(owner.interrupt(0x08804010,1,123,0x12345678));};
+    if(mode==4){cpu.gpr[4]=0x20;cpu.gpr[5]=1;runtime.invoke_import("sceUmdUser",0x4A9E5E29,cpu);}
+    else if(mode==5){cpu.gpr[4]=fpl;cpu.gpr[5]=fpl_data+8;cpu.gpr[6]=fpl_data+4;runtime.invoke_import("ThreadManForUser",0xE7282CB6,cpu);}
+    else if(sleep_cb)runtime.invoke_import("ThreadManForUser",0x82826F70,cpu);
+    else if(irq)owner.wait_device([&]()->std::optional<unsigned>{return pumps>=4?std::optional<unsigned>{77}:std::optional<unsigned>{};});
     else owner.wait_device([&]()->std::optional<unsigned>{return pumps>=4?std::optional<unsigned>{0}:std::optional<unsigned>{};},true);
     runtime.run(cpu.pc,64);require(runtime.stop_reason()=="event resumed");
+    if(mode==5)require(runtime.memory().load32(fpl_data+8)!=0&&runtime.memory().load32(fpl_data+4)==0);
     storage.reset();if(mode==2)require(std::filesystem::remove(directory));
 }
+void umd_timeout() {
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
+    runtime.register_function(0x08804000,&resume,"resume");pspnative::Kernel owner(runtime,image,0x08804000);owner.boot(0x08804000,"UMD timeout");
+    pspnative::DeviceServices devices(owner,false);auto& cpu=runtime.cpu();cpu.gpr[31]=0x08804000;
+    cpu.gpr[4]=0;cpu.gpr[5]=2000;runtime.invoke_import("sceUmdUser",0x56202973,cpu);require(cpu.gpr[2]==0x80010016);
+    cpu.gpr[4]=0x20;runtime.invoke_import("sceUmdUser",0x56202973,cpu);require(cpu.gpr[2]==0x800201a8&&!runtime.stopped());
+    cpu.gpr[4]=1;runtime.invoke_import("sceUmdUser",0x8EF08FCE,cpu);require(cpu.gpr[2]==0&&!runtime.stopped());
 }
-int main(){try{test(0);test(1);test(2);std::cout<<"Callbacks, Memory Stick insertion and IRQs during device waits preserve the original thread context\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+}
+int main(){try{for(unsigned mode=0;mode<6;++mode)test(mode);umd_timeout();std::cout<<"Callbacks, sleep/wakeup, ready FPL/UMD waits, UMD timeout, Memory Stick insertion and IRQs preserve the original thread context\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

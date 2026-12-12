@@ -17,6 +17,8 @@ int main(){try{
         iso[pvd]=1;std::copy_n("CD001",5,iso.begin()+pvd+1);iso[pvd+6]=1;both(pvd+80,22);iso[pvd+129]=8;iso[pvd+130]=8;
         iso[pvd+156]=34;iso[pvd+181]=2;both(pvd+158,20);both(pvd+166,2048);
         iso[record]=42;iso[record+32]=8;std::copy_n("DATA.BIN",8,iso.begin()+record+33);both(record+2,21);both(record+10,16);
+        iso[record+42]=36;iso[record+42+25]=2;iso[record+42+32]=3;std::copy_n("DIR",3,iso.begin()+record+42+33);both(record+42+2,19);both(record+42+10,2048);
+        const unsigned date[]={126,12,12,13,14,15,0};for(unsigned i=0;i<7;++i)iso[record+18+i]=date[i];
         for(unsigned i=0;i<16;++i)iso[21*2048+i]=static_cast<std::uint8_t>(i);
         {std::ofstream output(root/"disc.iso",std::ios::binary);output.write(reinterpret_cast<const char*>(iso.data()),iso.size());require(bool(output));}
         pspnative::Content disc(root/"disc.iso");psprecomp::Runtime runtime;
@@ -26,6 +28,51 @@ int main(){try{
         auto call=[&](unsigned nid,std::initializer_list<unsigned> args){auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;unsigned i=4;for(auto value:args)cpu.gpr[i++]=value;runtime.invoke_import("IoFileMgrForUser",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];};
         constexpr unsigned name=0x08900000,result=0x08900100,data=0x08910000;
         auto path=[&](const std::string& value){m.copy_in(name,std::span(reinterpret_cast<const std::uint8_t*>(value.c_str()),value.size()+1));};
+        require(disc.has_directory("")&&disc.has_directory("dir")&&!disc.has_directory("DATA.BIN"));
+        path("disc0:/dir");require(call(0x55F4717D,{name})==0&&kernel.working_directory()=="disc0:/DIR/");
+        path("missing");require(call(0x55F4717D,{name})==0x80010002&&kernel.working_directory()=="disc0:/DIR/");
+        path("/data.bin");require(call(0x55F4717D,{name})==0x80010014);
+        const auto absolute=call(0x109F50BC,{name,1,0});require(absolute<0x80000000&&call(0x810C4BC3,{absolute})==0);
+        path("../data.bin");const auto relative=call(0x89AA9906,{name,1,0});require(relative<0x80000000);
+        path("ms0:/");require(call(0x55F4717D,{name})==0);
+        storage.pump();require(call(0xE23EEC33,{relative,result})==0&&m.load32(result)==relative&&call(0x810C4BC3,{relative})==0);
+        path("disc0:/");require(call(0x55F4717D,{name})==0);
+        const auto disc_directory=call(0xB29DDF9C,{name});require(disc_directory<0x80000000);m.zero(data,352);m.store32(data+68,0x12345678);m.store32(data+344,0xdeadbeef);
+        require(call(0xE3EB004C,{disc_directory,data})==1&&m.read_c_string(data+88,256)=="DATA.BIN"&&m.load32(data+8)==16);
+        require(m.load32(data)==(0x2000|0555)&&m.load32(data+4)==0x20&&m.load32(data+64)==21&&m.load32(data+68)==0x12345678&&m.load32(data+344)==0xdeadbeef);
+        require(m.load16(data+16)==2026&&m.load16(data+18)==12&&m.load16(data+26)==15);
+        require(call(0xE3EB004C,{disc_directory,data})==1&&m.read_c_string(data+88,256)=="DIR"&&m.load32(data+4)==0x10&&m.load32(data+64)==19);
+        require(call(0xE3EB004C,{disc_directory,data})==0&&call(0xEB092469,{disc_directory})==0);
+        path("dir");const auto empty=call(0xB29DDF9C,{name});require(empty<0x80000000&&call(0xE3EB004C,{empty,data})==0&&call(0xEB092469,{empty})==0);
+        path("disc0:/sce_lbn0x15_size0x10");const auto raw=call(0x109F50BC,{name,1,0});require(raw<0x80000000);
+        require(call(0x6A638D83,{raw,data,32})==16&&m.load32(data)==0x03020100&&m.load8(data+15)==15);
+        require(call(0x68963324,{raw,2,0})==2&&call(0x6A638D83,{raw,data,1})==1&&m.load8(data)==2&&call(0x810C4BC3,{raw})==0);
+        for(const auto bad:{"disc0:/sce_lbn0x15_size0x1000","disc0:/sce_lbn0xFFFFFFFFFFFFFFFF_size0x1","disc0:/sce_lbn0xz_size0x1"}) {
+            path(bad);require(call(0x109F50BC,{name,1,0})==0x80010016);
+        }
+        require(call(0xB293727F,{UINT32_MAX,7})==0x80020193&&call(0xB293727F,{0x80010002,56})==0x80020323);
+        auto raw_open=[&]{path("disc0:/sce_lbn0x15_size0x10");const auto value=call(0x109F50BC,{name,1,0});require(value<0x80000000);return value;};
+        const auto low=raw_open(),high=raw_open();
+        require(call(0xB293727F,{low,16})==0&&call(0xB293727F,{high,8})==0&&call(0x68963324,{high,1,0})==1);
+        require(call(0xA0B5A7C2,{low,data,1})==0&&call(0xA0B5A7C2,{high,data,1})==0);
+        storage.pump();require(m.load8(data)==1&&call(0x3251EA56,{high,result})==0&&call(0x3251EA56,{low,result})==1);
+        storage.pump();require(m.load8(data)==0&&call(0x3251EA56,{low,result})==0);
+        require(call(0xB293727F,{low,56})==0&&call(0xA0B5A7C2,{low,data,1})==0);
+        storage.pump();require(call(0x3251EA56,{low,result})==1);
+        kernel.pump=[&]{storage.pump();};require(call(0xE23EEC33,{low,result})==0&&m.load8(data)==1);kernel.pump={};
+        require(call(0x810C4BC3,{low})==0&&call(0x810C4BC3,{high})==0);
+        auto priority=[&](unsigned value){auto& cpu=runtime.cpu();cpu.gpr[4]=0;cpu.gpr[5]=value;runtime.invoke_import("ThreadManForUser",0x71BC9871,cpu);require(cpu.gpr[2]==0);};
+        for(const auto sdk:{0x03070010u,0x04020000u}) {
+            kernel.compiled_sdk=sdk;priority(32);require(call(0xB293727F,{UINT32_MAX,UINT32_MAX})==0);
+            const auto inherited=raw_open(),explicit_priority=raw_open();require(call(0xB293727F,{explicit_priority,40})==0);
+            require(call(0xA0B5A7C2,{inherited,data,1})==0);storage.pump();require(call(0x3251EA56,{inherited,result})==0);
+            priority(48);require(call(0xA0B5A7C2,{inherited,data,1})==0&&call(0xA0B5A7C2,{explicit_priority,data+1,1})==0);
+            const auto first=sdk<0x04020000?inherited:explicit_priority,second=sdk<0x04020000?explicit_priority:inherited;
+            storage.pump();require(call(0x3251EA56,{first,result})==0&&call(0x3251EA56,{second,result})==1);
+            storage.pump();require(call(0x3251EA56,{second,result})==0);
+            require(call(0x810C4BC3,{inherited})==0&&call(0x810C4BC3,{explicit_priority})==0);
+        }
+        priority(32);kernel.compiled_sdk=0;
         path("disc0:/data.bin");const auto fd=call(0x89AA9906,{name,1,0777});require(fd<0x80000000);
         require(call(0x3251EA56,{fd,result})==1);require(call(0xA0B5A7C2,{fd,data,16})==0x80020329);
         storage.pump();require(call(0xE23EEC33,{fd,result})==0&&m.load32(result)==fd);
@@ -36,8 +83,9 @@ int main(){try{
         require(call(0xFF5940B6,{fd})==0&&call(0x3251EA56,{fd,result})==1);storage.pump();require(call(0xE23EEC33,{fd,result})==0&&call(0x810C4BC3,{fd})==0x80020323);
         path("disc0:/missing.bin");const auto missing=call(0x89AA9906,{name,1,0});storage.pump();require(call(0xE23EEC33,{missing,result})==0&&m.load32(result)==0x80010002&&m.load32(result+4)==0xffffffff&&call(0xE23EEC33,{missing,result})==0x80020323);
         {std::ofstream output(root/"ms0"/"Save.dat",std::ios::binary);output<<"persist";require(bool(output));}
-        path("ms0:/");const auto directory=call(0xB29DDF9C,{name});m.zero(data,352);
+        path("ms0:/");const auto directory=call(0xB29DDF9C,{name});m.zero(data,352);m.store32(data+64,0x12345678);
         require(call(0xE3EB004C,{directory,data})==1&&m.load32(data+8)==7&&m.read_c_string(data+88,256)=="Save.dat"&&call(0xE3EB004C,{directory,data})==0&&call(0xEB092469,{directory})==0);
+        require(m.load32(data+64)==0x12345678);
         path("ms0:/../disc.iso");require(call(0xB29DDF9C,{name})==0x80010002);
         path("ms0:");m.store32(result,data);require(call(0x54F5FB11,{name,0x02425818,result,4,0,0})==0&&m.load32(data+4)<=m.load32(data)&&m.load32(data+12)==512&&m.load32(data+16)==64);
         require(std::filesystem::file_size(root/"disc.iso")==iso.size());

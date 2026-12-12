@@ -60,7 +60,8 @@ def probe(name):
                           region=region[0] if region else '', status=info['status'],
                           reason=dict(code=info['reason'], arg='') if info['reason'] else {},
                           badges=['UMD' if umd else info['container'].upper()] +
-                                 (['Plain ELF'] if module else ['Encrypted'] if info['reason'] == 'encrypted-executable' else []))
+                                 (['Plain ELF'] if module and module['format'] == 'elf' else
+                                  ['Encrypted'] if module or info['reason'] == 'encrypted-executable' else []))
             details = [dict(label='Title', value=title), dict(label='Product code', value=code or '—', mono=True),
                        dict(label='Region', value=region[1] if region else '—'),
                        dict(label='Disc version', value=str(sfo.get('DISC_VERSION', '—'))),

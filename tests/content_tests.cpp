@@ -34,6 +34,8 @@ int main() {
             std::array<std::uint8_t,8> bytes{};
             require(c.read_entry(0,1,bytes)==3 && bytes[0]=='E' && bytes[2]=='F' && bytes[3]==0);
             require(c.read_entry(0,4,bytes)==0 && c.read_entry(0,UINT64_MAX,bytes)==0);
+            require(c.byte_size()==44&&c.read_entry(pspnative::Entry{"raw",41,3},0,bytes)==3&&bytes[0]=='E'&&bytes[2]=='F');
+            bool outside=false;try{c.read_entry(pspnative::Entry{"raw",44,UINT64_MAX},0,bytes);}catch(const std::exception&){outside=true;}require(outside);
             bool invalid=false;
             try { c.read_entry(1,0,bytes); } catch (const std::exception&) { invalid=true; }
             require(invalid);

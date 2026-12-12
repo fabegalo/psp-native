@@ -23,6 +23,7 @@ std::uint32_t both32(std::span<const std::uint8_t> b, std::size_t at) {
 bool magic(std::span<const std::uint8_t> b, std::string_view m) {
     return b.size() >= m.size() && std::equal(m.begin(), m.end(), b.begin());
 }
+std::string uppercase(std::string value) {for(auto& c:value)if(c>='a'&&c<='z')c-=32;return value;}
 std::string classify(std::span<const std::uint8_t> b) {
     if (magic(b, "\x7f" "ELF")) return "elf";
     if (magic(b, std::string_view("\0PBP", 4))) return "pbp";
@@ -92,6 +93,7 @@ void Content::directory(std::uint64_t offset, std::uint32_t size, const std::str
     if (std::find(directories_.begin(), directories_.end(), offset) != directories_.end())
         fail("ISO directory cycle or duplicate extent");
     directories_.push_back(offset);
+    auto parent=prefix;if(!parent.empty())parent.pop_back();auto& children=directory_entries_[uppercase(std::move(parent))];
     directory_bytes_ += size;
     auto bytes = read(offset, size);
     for (std::size_t at = 0; at < bytes.size();) {
@@ -113,10 +115,11 @@ void Content::directory(std::uint64_t offset, std::uint32_t size, const std::str
         const auto count = both32(record, 10);
         if (first > size_ || count > size_-first) fail("ISO extent outside source");
         const auto full = prefix + name;
+        Entry child{full,first,count,(record[25]&2)!=0};std::copy_n(record.begin()+18,7,child.recorded_time.begin());children.push_back(child);
         if (record[25] & 2) directory(first, count, full + "/", depth+1);
         else {
             if (entries_.size() >= 100000) fail("ISO file budget exceeded");
-            entries_.push_back({full, first, count});
+            entries_.push_back(std::move(child));
         }
     }
 }
@@ -124,10 +127,17 @@ void Content::directory(std::uint64_t offset, std::uint32_t size, const std::str
 std::string Content::format(const Entry& entry) {
     return classify(read(entry.offset, static_cast<std::size_t>(std::min<std::uint64_t>(4, entry.size))));
 }
+bool Content::has_directory(std::string_view path) const {
+    return directory_entries_.contains(uppercase(std::string(path)));
+}
+const std::vector<Entry>& Content::directory_entries(std::string_view path) const {return directory_entries_.at(uppercase(std::string(path)));}
 
 std::size_t Content::read_entry(std::size_t index, std::uint64_t offset, std::span<std::uint8_t> destination) {
     if (index >= entries_.size()) fail("Content entry index outside catalog");
-    const auto& entry = entries_[index];
+    return read_entry(entries_[index],offset,destination);
+}
+std::size_t Content::read_entry(const Entry& entry, std::uint64_t offset, std::span<std::uint8_t> destination) {
+    if(entry.offset>size_||entry.size>size_-entry.offset)fail("Content entry range outside source");
     if (offset >= entry.size) return 0;
     const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(destination.size(), entry.size-offset));
     for (std::size_t copied=0;copied<size;) {

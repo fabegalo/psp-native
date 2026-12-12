@@ -98,7 +98,8 @@ for a newer release of the chosen channel and opens its page; it never downloads
 | Software | Executable | Result in this preview |
 | --- | --- | --- |
 | LEGO Batman (ULUS10380, USA) | plain ELF | Direct boot on PSP-1000: intro, movies, menus, Gotham gameplay with audio, controls and grappling hook; about 15–19 fps on the automated route with the default checked GE reads, 23–27 fps with the opt-in direct reads (both under heavy background load). Not certified to the end of the game. |
-| God of War: Chains of Olympus / Ghost of Sparta | encrypted EBOOT | Identified, not preparable (encrypted executables are not supported yet). |
+| God of War: Chains of Olympus (UCUS98653, USA 1.00) | encrypted EBOOT | Optional offline container preparation with an external tool (below); native initialization reaches the eDRAM translation service. No frames or gameplay yet. |
+| God of War: Ghost of Sparta | encrypted EBOOT | Identified; offline preparation and native execution untested. |
 | Original firmware / XMB | 6.61 update PBP | Stored and identified; does not boot. |
 
 Other titles are untested: a successful import or preparation is not compatibility evidence.
@@ -106,7 +107,13 @@ Other titles are untested: a successful import or preparation is not compatibili
 ## Troubleshooting
 
 - *Missing preparation tools*: open **Diagnostics**, install the C++ Build Tools, then **Check again**.
-- *Encrypted executable*: encrypted EBOOTs (for example both God of War titles) are not supported yet.
+- *Encrypted executable*: offline preparation can use the separately installed
+  [pspdecrypt 1.0 Windows tool](https://github.com/John-K/pspdecrypt/releases/tag/1.0)
+  (GPLv3; [corresponding source](https://github.com/John-K/pspdecrypt/tree/e1c1dd6adccc84e0b95c0036d5343237fb06d7d5)).
+  Set `PSP_NATIVE_DECRYPT_TOOL` to the absolute path of its `pspdecrypt.exe` before
+  opening the launcher or running the CLI, then scan/import the game again. Only the verified official 1.0 Windows
+  executable is accepted; psp-native does not download or bundle it. This prepares
+  the boot module from your own original locally and does not establish compatibility.
 - *Firmware cannot boot*: firmware packages are stored and identified, but the original
   firmware/XMB does not run in this preview.
 - *Slow session*: close other heavy programs, keep the GE on its own thread and raster lanes on
@@ -185,7 +192,8 @@ python scripts/psp.py play content/games/your-game.iso
 launcher drives; preparations use their own Ninja build under `.local/build`. Put local games
 in `content/games`, homebrew in `content/homebrew` and firmware in `content/firmware`; these
 folders are ignored. The importer accepts files, not directory trees; encrypted/compressed
-entries and PSAR firmware extraction stop explicitly. `python scripts/psp.py --help` lists
+boot entries require the optional tool above, and PSAR firmware extraction remains
+unsupported. `python scripts/psp.py --help` lists
 session options (`--seconds` limits a measured run; `--ge sync`, `--lanes`, `--captures`).
 `scripts/package.py` stages a release package outside the source tree and
 `scripts/verify_package.py` checks one; see [release process](docs/testing.md#release-packages).

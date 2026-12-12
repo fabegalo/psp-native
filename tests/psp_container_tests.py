@@ -1,0 +1,134 @@
+"""Offline preparation refuses malformed/untrusted inputs without proprietary fixtures."""
+import contextlib
+import hashlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import psp
+
+
+class Containers(unittest.TestCase):
+    def test_preparation(self):
+        with tempfile.TemporaryDirectory(prefix='psp-container-') as root:
+            work = Path(root) / 'ação-玩家'
+            work.mkdir()
+            tool = work / 'tool.exe'
+            tool.write_bytes(b'owned tool identity')
+            tool_sha = hashlib.sha256(tool.read_bytes()).hexdigest()
+            source, output = work / 'source.psp', work / 'output.elf'
+            elf = bytearray(52)
+            elf[:7] = b'\x7fELF\x01\x01\x01'
+            elf[16:20] = b'\xa0\xff\x08\x00'
+            header = bytearray(0x160)
+            header[:4] = b'~PSP'
+            header[0x28:0x2c] = len(elf).to_bytes(4, 'little')
+            header[0x2c:0x30] = len(header).to_bytes(4, 'little')
+            source.write_bytes(header)
+
+            def external(args, **kwargs):
+                self.assertEqual(args, [str(tool), '-o', 'module.elf', 'module.psp'])
+                self.assertEqual((kwargs['cwd'] / 'module.psp').read_bytes(), header)
+                (kwargs['cwd'] / 'module.elf').write_bytes(elf)
+                return subprocess.CompletedProcess(args, 0)
+
+            with patch.dict(os.environ, PSP_NATIVE_DECRYPT_TOOL=str(tool)), patch.object(psp, 'DECRYPT_TOOL_SHA256', tool_sha):
+                with patch.object(psp.subprocess, 'run', side_effect=external) as call:
+                    receipt = psp.unpack_psp(source, output)
+                    self.assertEqual(output.read_bytes(), elf)
+                    self.assertEqual(receipt['source_sha256'], psp.sha_file(source))
+                    self.assertEqual(receipt['artifact_sha256'], psp.sha_file(output))
+                    self.assertEqual(receipt['tool_sha256'], tool_sha)
+                    with self.assertRaisesRegex(ValueError, 'already exists'):
+                        psp.unpack_psp(source, output)
+                    self.assertEqual(output.read_bytes(), elf)
+                    output.unlink()
+                    for at, value in ((0, 0), (0x28, 0), (0x2c, 0)):
+                        invalid = header.copy()
+                        invalid[at] = value
+                        source.write_bytes(invalid)
+                        call.reset_mock()
+                        with self.assertRaises(ValueError):
+                            psp.unpack_psp(source, output)
+                        call.assert_not_called()
+                        self.assertFalse(output.exists())
+                    source.write_bytes(header)
+                    elf[18] = 3
+                    with self.assertRaisesRegex(ValueError, 'MIPS ELF32'):
+                        psp.unpack_psp(source, output)
+                    self.assertFalse(output.exists())
+                    elf[18] = 8
+                    elf.append(0)
+                    with self.assertRaisesRegex(ValueError, 'unexpected module size'):
+                        psp.unpack_psp(source, output)
+                    elf.pop()
+                    call.side_effect = subprocess.TimeoutExpired('owned tool', 30)
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        psp.unpack_psp(source, output)
+                    self.assertFalse(output.exists())
+                    call.side_effect = lambda args, **kwargs: subprocess.CompletedProcess(args, 1)
+                    with self.assertRaisesRegex(ValueError, 'preparation failed'):
+                        psp.unpack_psp(source, output)
+                    self.assertFalse(output.exists())
+
+                    def changed_tool(args, **kwargs):
+                        result = external(args, **kwargs)
+                        tool.write_bytes(b'changed')
+                        return result
+
+                    call.side_effect = changed_tool
+                    with self.assertRaisesRegex(ValueError, 'inputs changed'):
+                        psp.unpack_psp(source, output)
+                    self.assertFalse(output.exists())
+                with self.assertRaisesRegex(ValueError, 'verified pspdecrypt'):
+                    psp.decryption_tool()
+            self.assertEqual(source.read_bytes(), header)
+            self.assertEqual(sorted(p.name for p in work.iterdir()), ['source.psp', 'tool.exe'])
+
+    def test_identification_and_import(self):
+        with tempfile.TemporaryDirectory(prefix='psp-import-') as root:
+            source = Path(root) / 'input.psp'
+            source.write_bytes(b'~PSP' + bytes(0x150))
+            entry = dict(path='module', offset=0, size=source.stat().st_size, format='encrypted_or_compressed_psp')
+            with patch.object(psp, 'inspect', return_value=dict(container='encrypted_or_compressed_psp', entries=[entry])), \
+                    patch.object(psp, 'decryption_tool', return_value=None):
+                self.assertEqual(psp.identify(source)['reason'], 'encrypted-executable')
+            with patch.object(psp, 'inspect', return_value=dict(container='pbp', entries=[entry, dict(path='DATA.PSAR')])), \
+                    patch.object(psp, 'decryption_tool') as tool:
+                self.assertEqual(psp.identify(source)['reason'], 'firmware-not-bootable')
+                tool.assert_not_called()
+            with patch.object(psp, 'inspect', return_value=dict(container='encrypted_or_compressed_psp', entries=[entry])), \
+                    patch.object(psp, 'decryption_tool', return_value=Path('tool')), \
+                    patch.object(psp, 'LOCAL', Path(root) / 'data'), patch.object(psp, 'inspector', return_value='inspector'):
+                self.assertEqual(psp.identify(source)['module'], entry)
+                elf = b'owned prepared ELF'
+
+                def extract(args, **kwargs):
+                    Path(args[-1]).write_bytes(source.read_bytes())
+                    return subprocess.CompletedProcess(args, 0)
+
+                def unpack(src, dest):
+                    dest.write_bytes(elf)
+                    return dict(source_sha256=psp.sha_file(src), artifact_sha256=psp.sha_file(dest))
+
+                with patch.object(psp.subprocess, 'run', side_effect=extract), patch.object(psp, 'unpack_psp', side_effect=unpack), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    record = psp.import_content(source)
+                    module = Path(record['module']['local_path'])
+                    self.assertEqual(module.read_bytes(), elf)
+                    self.assertEqual(psp.import_content(source)['module']['sha256'], psp.sha_file(module))
+                    module.write_bytes(b'preserved previous output')
+                    with self.assertRaisesRegex(ValueError, 'Existing module differs'):
+                        psp.import_content(source)
+                    self.assertEqual(module.read_bytes(), b'preserved previous output')
+                    self.assertEqual(sorted(p.name for p in module.parent.iterdir()), ['entry.elf'])
+
+
+if __name__ == '__main__':
+    unittest.main()

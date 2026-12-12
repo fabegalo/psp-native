@@ -13,21 +13,25 @@ public:
     std::string opened;  // distinct paths opened since the last Perf line, '|'-separated, so markers within one second stay visible
 private:
     struct File {
-        std::size_t entry{SIZE_MAX};std::uint64_t position{};
+        std::optional<Entry> source;std::uint64_t position{},order{};
+        int priority{-1};std::optional<unsigned> inherited_priority;unsigned request_priority{};
         std::function<std::int64_t()> operation;
         std::optional<std::int64_t> result;
         bool retire{};
         bool busy() const {return bool(operation)||result.has_value();}
     };
+    struct Directory {std::vector<std::filesystem::path> files;std::vector<Entry> disc;std::size_t index{};bool umd{};};
     Kernel& kernel_;
     Content* content_;
     std::filesystem::path memory_stick_;
     std::vector<unsigned> memory_stick_callbacks_;
     unsigned next_fd_{3};
+    int default_async_priority_{-1};std::uint64_t io_order_{};
     std::map<unsigned,File> files_;
-    std::map<unsigned,std::pair<std::vector<std::filesystem::path>,std::size_t>> directories_;
+    std::map<unsigned,Directory> directories_;
     std::map<std::string,std::size_t> paths_;
-    std::string working_directory_{"disc0:/"};
+    std::string absolute_path(std::string value) const;
+    std::int64_t change_directory(std::string value);
     std::string path(std::string value) const;
     std::int64_t open(const std::string& name,unsigned flags,unsigned reserved=0);
     std::int64_t read(unsigned fd,unsigned destination,unsigned size);

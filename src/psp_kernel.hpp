@@ -22,6 +22,9 @@ public:
     std::uint64_t now() const;
     unsigned allocate(unsigned size, unsigned alignment=256, bool high=false);
     void release(unsigned address, unsigned size);
+    std::string& working_directory();
+    unsigned current_priority() const;
+    bool can_run_io(unsigned priority) const;
     void tick();
     void delay(std::uint64_t usec, bool callbacks=false);
     void wait_device(std::function<std::optional<unsigned>()> poll,bool callbacks=false);
@@ -41,9 +44,10 @@ public:
     bool host_busy{};
     unsigned compiled_sdk{}, compiler_version{}, exit_callback{};
     unsigned pll_mhz{222},cpu_mhz{222},bus_mhz{111};
+    std::uint64_t power_idle_tick{};
 private:
     enum class State { Dormant, Ready, Running, Waiting, Dead };
-    enum class Wait { None, Delay, Semaphore, Event, ThreadEnd, Mailbox, Sleep, Device };
+    enum class Wait { None, Delay, Semaphore, Event, ThreadEnd, Mailbox, Sleep, Device, FixedPool };
     struct WaitState {
         Wait type{};unsigned id{},count{},mode{},out{},timeout{};std::uint64_t due{};bool callbacks{};
         std::function<std::optional<unsigned>()> poll;
@@ -55,6 +59,7 @@ private:
     };
     struct Thread {
         std::string name;
+        std::string working_directory;
         psprecomp::AllegrexContext cpu{};
         State state{State::Dormant};
         Wait wait{Wait::None};
@@ -71,7 +76,7 @@ private:
     struct Semaphore { int count{}, maximum{}; unsigned attributes{}; };
     struct Event { unsigned bits{}, attributes{}; };
     struct Callback { unsigned owner{}, entry{}, argument{}, count{}, notify_arg{}; };
-    struct Pool { unsigned base{}, stride{}, count{}; std::set<unsigned> free; };
+    struct Pool { unsigned base{}, stride{}, count{}, attributes{}, next{}; std::set<unsigned> free; };
     struct Mailbox { unsigned attributes{}; std::deque<unsigned> messages; };
     std::map<unsigned, unsigned> free_;
     std::map<unsigned, std::pair<unsigned,unsigned>> blocks_;
@@ -92,11 +97,14 @@ private:
     void reserve(unsigned first, unsigned size);
     void schedule(bool rotate=false);
     void update_waiters();
+    unsigned take_fpl(Pool& pool);
+    void allocate_fpl(bool blocking,bool callbacks);
     void wait(Wait type, unsigned id, unsigned count, unsigned mode, unsigned out, unsigned timeout, bool cb);
     void wake(Thread& thread, unsigned result);
     bool event_match(Event& event, Thread& thread);
     void exit_thread(int status);
     void check_callbacks();
+    bool has_pending_callback() const;
     void waiting_callback(unsigned id,Thread& thread);
     void register_services();
     static void trampoline(psprecomp::Runtime&, psprecomp::AllegrexContext&);

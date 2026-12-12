@@ -98,6 +98,46 @@ evaluation/integration, not a compatibility claim. No GPL licensing change is ap
 | A2 | Hybrid authentic firmware: AOT original VSH and required original modules/resources; allow explicit faithful HLE for kernel/threads/NID linking, I/O, display/GE submission, controller and PCM services. Start original codec/ME modules through AOT where their contracts are implemented; otherwise report unsupported. | Original firmware services throughout require more privileged boot/hardware work before output. Broader HLE may bring games up faster but needs separately approved codec/ME/system contracts and must not hide missing devices. No permissive generic ATRAC/video solution is certified by this audit. | Shared service/memory/time ownership. ME mailbox, shared memory, DMA, IRQs, codec buffers and timing remain real contracts. Physical ME execution and codec HLE get distinct evidence labels. Original reset/IPL boot remains required and separate from direct VSH integration. |
 | A3 | One native machine process per session; offline preparation in a separate tool. Begin with a GE fidelity implementation and Windows host window/PCM/input adapters; add Native/Enhanced only over the same state after comparison. Select an owned software rasterizer first for deterministic GE validation, then a GPU acceleration implementation after its own concrete review. | A D3D12-first renderer better follows Windows performance goals but adds shader/coherence complexity before a reference output exists. Vulkan-first aids later hosts but adds deployment/driver work. Multiple machine processes complicate shared state and HOME lifecycle. | A software renderer is a functional graphics implementation, not real-GPU validation. The first audible/input/video milestone can use it, but GE fidelity needs features/tests and cannot inherit sp00nznet's dropped effects. No host graphics dependency is approved implicitly. |
 
+### A7: offline PSP executable containers
+
+Approved by the maintainer on 2026-12-12 for a second original game, starting with
+God of War: Chains of Olympus. Resolve supported `~PSP` containers during offline
+preparation, before the existing generic AOT pipeline; preserve originals and the
+shared runtime. Verify implementation licensing and the no-protection-bypass
+constraint before integration. This approval does not qualify gameplay, authorize
+committing keys or proprietary translations, or replace original firmware boot.
+The initial adapter invokes an explicitly configured, hash-verified standalone
+`pspdecrypt` 1.0 executable (GPLv3) offline. It is not linked or distributed with
+psp-native; no GPL implementation or key table is copied into the BSD sources.
+Catalog provenance binds encrypted-module, tool and output hashes; invalid headers,
+tool changes, failed preparation and non-MIPS output cannot replace a valid module.
+The session embeds the encrypted original's hash and checks the mounted disc against
+it, while still verifying the prepared ELF against its compiled hash. Plain ELF
+sessions retain their byte-for-byte disc check; no decryption occurs in a session.
+
+### A8: complete shared kernel HLE for the second game
+
+Approved by the maintainer on 2026-12-12 after Chains of Olympus reached an
+unimplemented blocking FPL allocation. Complete the required kernel APIs in the
+existing shared HLE, starting with FPL allocation, waits, free and delete, using the
+one memory allocator and scheduler. Preserve errors, timeouts and synchronization
+with reusable regressions; do not substitute game logic or fabricate success.
+Executing the original firmware services instead was considered and not selected
+for this bring-up. Original firmware/XMB qualification remains a separate gate.
+
+### A9: shared eDRAM translation
+
+Approved by the maintainer on 2026-12-12 after Chains of Olympus requested
+`sceGeEdramSetAddrTranslation(0x800)`. Implement the original translated VRAM views
+over one physical eDRAM image in shared memory and the software GE, including depth
+access and CPU/GE coherence regressions. Preserve checked GE reads and offline AOT;
+there is no Direct3D migration. Recording the mode and stopping at unsupported views
+was considered; the complete shared implementation was selected. Rebuild AOT outputs
+invalidated by memory headers/ABI and qualify the affected views before direct access.
+Use the documented hardware address layouts and observed mirror/width results as
+references; PPSSPP implementation code and the pspautotests corpus are not imported.
+The width API is described by the pinned PSPSDK and uOFW GE documentation.
+
 ### Renderer decision after A5 testing
 
 The maintainer initially approved evaluating Direct3D, then rejected the experiment

@@ -2,6 +2,7 @@
 #include "psprecomp/common.hpp"
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <iostream>
 #include <limits>
 #ifdef _WIN32
@@ -20,9 +21,16 @@ constexpr std::int64_t async_busy=std::int32_t(0x80020329),no_async=std::int32_t
 constexpr std::int64_t invalid=std::int32_t(0x80010016),read_only=std::int32_t(0x8001001e);
 std::string fold(std::string value) {for(auto& c:value)if(c>='a'&&c<='z')c-=32;return value;}
 }
-std::string StorageServices::path(std::string value) const {
+std::string StorageServices::absolute_path(std::string value) const {
     std::replace(value.begin(),value.end(),'\\','/');
-    if(value.find(':')==value.npos)value=working_directory_+value;
+    if(value.find(':')==value.npos) {
+        const auto& cwd=kernel_.working_directory();
+        value=value.starts_with('/')?cwd.substr(0,cwd.find(':')+1)+value:cwd+value;
+    }
+    return value;
+}
+std::string StorageServices::path(std::string value) const {
+    value=absolute_path(std::move(value));
     const auto colon=value.find(':');
     if(fold(value.substr(0,colon))!="DISC0") return {};
     std::vector<std::string> parts;
@@ -38,21 +46,30 @@ std::string StorageServices::path(std::string value) const {
     return fold(result);
 }
 std::int64_t StorageServices::open(const std::string& original,unsigned flags,unsigned reserved) {
-    const auto device=fold(original.substr(0,original.find(':')));
+    const auto absolute=absolute_path(original);const auto device=fold(absolute.substr(0,absolute.find(':')));
     if(device=="MS0"||device=="FATMS0")throw psprecomp::Error("Memory Stick file I/O contract requires implementation");
     if(!content_)return std::int32_t(0x80010013);
-    const auto normalized=path(original);
+    const auto normalized=path(absolute);
     last_open=normalized;
     if(('|'+opened+'|').find('|'+normalized+'|')==std::string::npos)opened+=(opened.empty()?"":"|")+normalized;
     if((flags&3)!=1||(flags&0x700))return read_only;
-    const auto it=paths_.find(normalized);if(it==paths_.end()){last_open+=" (not found)";return not_found;}
+    std::optional<Entry> source;
+    if(normalized.starts_with("SCE_LBN0X")) {
+        const std::string_view request(normalized);const auto separator=request.find("_SIZE0X");std::uint64_t sector{},size{};
+        auto number=[](std::string_view value,std::uint64_t& output){const auto parsed=std::from_chars(value.data(),value.data()+value.size(),output,16);return !value.empty()&&parsed.ec==std::errc{}&&parsed.ptr==value.data()+value.size();};
+        if(separator==request.npos||!number(request.substr(9,separator-9),sector)||!number(request.substr(separator+7),size)
+           ||sector>content_->byte_size()/2048||size>content_->byte_size()-sector*2048){last_open+=" (invalid raw range)";return invalid;}
+        source=Entry{normalized,sector*2048,size};
+    } else {
+        const auto it=paths_.find(normalized);if(it==paths_.end()){last_open+=" (not found)";return not_found;}source=content_->entries()[it->second];
+    }
     if(!reserved&&files_.size()+directories_.size()>=1024)return std::int32_t(0x80010018);
-    const auto fd=reserved?reserved:next_fd_++;auto& file=files_[fd];file.entry=it->second;file.position=0;return fd;
+    const auto fd=reserved?reserved:next_fd_++;auto& file=files_[fd];file.source=std::move(source);file.position=0;if(!reserved)file.priority=default_async_priority_;return fd;
 }
 std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned size) {
     auto it=files_.find(fd);if(it==files_.end())return bad_fd;
-    auto& file=it->second;if(file.busy())return async_busy;if(file.entry==SIZE_MAX)return bad_fd;
-    const auto length=content_->entries()[file.entry].size;
+    auto& file=it->second;if(file.busy())return async_busy;if(!file.source)return bad_fd;
+    const auto length=file.source->size;
     const auto count=static_cast<unsigned>(std::min<std::uint64_t>(size,file.position>=length?0:length-file.position));
     if(count&&!kernel_.memory.contains(destination,count))return std::int32_t(0x8001000e);
     kernel_.memory.dcache_range(destination,count,true,true);
@@ -60,7 +77,7 @@ std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned siz
     unsigned total=0;
     while(total<count) {
         const auto chunk=std::span(bytes).first(std::min<unsigned>(bytes.size(),count-total));
-        const auto got=content_->read_entry(file.entry,file.position,chunk);
+        const auto got=content_->read_entry(*file.source,file.position,chunk);
         if(got!=chunk.size())throw psprecomp::Error("Mounted disc changed during guest I/O");
         kernel_.memory.device_copy_in(destination+total,chunk);file.position+=got;total+=static_cast<unsigned>(got);
     }
@@ -69,8 +86,8 @@ std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned siz
 std::int64_t StorageServices::seek(unsigned fd,std::int64_t offset,unsigned whence) {
     auto it=files_.find(fd);if(it==files_.end())return bad_fd;
     if(whence>2)return invalid;
-    auto& file=it->second;if(file.busy())return async_busy;if(file.entry==SIZE_MAX)return bad_fd;
-    const auto base=static_cast<std::int64_t>(whence==0?0:whence==1?file.position:content_->entries()[file.entry].size);
+    auto& file=it->second;if(file.busy())return async_busy;if(!file.source)return bad_fd;
+    const auto base=static_cast<std::int64_t>(whence==0?0:whence==1?file.position:file.source->size);
     if((offset>0&&base>INT64_MAX-offset)||(offset<0&&offset < -base))return invalid;
     file.position=static_cast<std::uint64_t>(base+offset);return base+offset;
 }
@@ -85,13 +102,24 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
     kernel.bind("StdioForUser",0xA6BAB2E9,"sceKernelStdout",[this]{kernel_.result(1);});
     kernel.bind("StdioForUser",0xF78BA90A,"sceKernelStderr",[this]{kernel_.result(2);});
     bind(0x109F50BC,"sceIoOpen",[this]{kernel_.result(open(kernel_.memory.read_c_string(kernel_.arg(0),1024),kernel_.arg(1)));});
+    bind(0x55F4717D,"sceIoChdir",[this]{kernel_.result(change_directory(kernel_.memory.read_c_string(kernel_.arg(0),1024)));});
+    bind(0xB293727F,"sceIoChangeAsyncPriority",[this]{
+        const auto fd=kernel_.arg(0);const auto priority=static_cast<int>(kernel_.arg(1));
+        if(priority!=-1&&(priority<8||priority>119)){kernel_.result(0x80020193);return;}
+        if(fd==UINT32_MAX){default_async_priority_=priority;kernel_.result(0);return;}
+        auto it=files_.find(fd);if(it==files_.end()){kernel_.result(bad_fd);return;}auto& file=it->second;file.priority=priority;
+        if(priority!=-1)file.request_priority=static_cast<unsigned>(priority);
+        else if(file.order&&kernel_.compiled_sdk<0x04020000){file.inherited_priority=kernel_.current_priority();file.request_priority=*file.inherited_priority;}
+        kernel_.result(0);
+    });
     bind(0x6A638D83,"sceIoRead",[this]{const auto it=files_.find(kernel_.arg(0));kernel_.result(it!=files_.end()&&it->second.busy()?async_busy:read(kernel_.arg(0),kernel_.arg(1),kernel_.arg(2)));});
     bind(0x810C4BC3,"sceIoClose",[this]{auto it=files_.find(kernel_.arg(0));if(it==files_.end()){kernel_.result(bad_fd);return;}if(it->second.busy()){kernel_.result(async_busy);return;}files_.erase(it);kernel_.result(0);});
     bind(0x89AA9906,"sceIoOpenAsync",[this]{
-        const auto name=kernel_.memory.read_c_string(kernel_.arg(0),1024);const auto flags=kernel_.arg(1);
+        const auto name=absolute_path(kernel_.memory.read_c_string(kernel_.arg(0),1024));const auto flags=kernel_.arg(1);
         if(files_.size()+directories_.size()>=1024){kernel_.result(0x80010018);return;}
         const auto fd=next_fd_++;auto& file=files_[fd];
-        file.operation=[this,fd,name,flags]{const auto result=open(name,flags,fd);if(result<0)files_.at(fd).retire=true;return result;};kernel_.result(fd);
+        file.priority=default_async_priority_;
+        start_async(fd,[this,fd,name,flags]{const auto result=open(name,flags,fd);if(result<0)files_.at(fd).retire=true;return result;});kernel_.result(fd);
     });
     bind(0xA0B5A7C2,"sceIoReadAsync",[this]{const auto fd=kernel_.arg(0),address=kernel_.arg(1),size=kernel_.arg(2);kernel_.result(start_async(fd,[this,fd,address,size]{return read(fd,address,size);}));});
     bind(0xFF5940B6,"sceIoCloseAsync",[this]{const auto fd=kernel_.arg(0);kernel_.result(start_async(fd,[]{return 0;},true));});
@@ -121,8 +149,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
     });
 }
 std::filesystem::path StorageServices::memory_stick_path(std::string name) const {
-    std::replace(name.begin(),name.end(),'\\','/');
-    if(name.find(':')==name.npos)name=working_directory_+name;
+    name=absolute_path(std::move(name));
     const auto colon=name.find(':');const auto device=fold(name.substr(0,colon));
     if(device!="MS0"&&device!="FATMS0")throw psprecomp::Error("Unimplemented filesystem device in directory request");
     std::vector<std::string> parts;
@@ -155,7 +182,32 @@ std::filesystem::path StorageServices::memory_stick_path(std::string name) const
     }
     return result;
 }
+std::int64_t StorageServices::change_directory(std::string value) {
+    value=absolute_path(std::move(value));const auto device=fold(value.substr(0,value.find(':')));
+    if(device=="DISC0") {
+        if(!content_)return std::int32_t(0x80010013);
+        const auto normalized=path(value);
+        if(!content_->has_directory(normalized))return paths_.contains(normalized)?std::int32_t(0x80010014):not_found;
+        kernel_.working_directory()="disc0:/"+normalized+(normalized.empty()?"":"/");return 0;
+    }
+    if(device=="MS0"||device=="FATMS0") {
+        const auto directory=memory_stick_path(value);
+        if(!std::filesystem::exists(directory))return not_found;
+        if(!std::filesystem::is_directory(directory))return std::int32_t(0x80010014);
+        auto relative=directory.lexically_relative(memory_stick_).generic_string();if(relative==".")relative.clear();
+        kernel_.working_directory()="ms0:/"+relative+(relative.empty()?"":"/");return 0;
+    }
+    return std::int32_t(0x80010013);
+}
 std::int64_t StorageServices::directory_open(const std::string& name) {
+    const auto absolute=absolute_path(name);const auto device=fold(absolute.substr(0,absolute.find(':')));
+    if(device=="DISC0") {
+        if(!content_)return std::int32_t(0x80010013);
+        const auto normalized=path(absolute);
+        if(!content_->has_directory(normalized))return paths_.contains(normalized)?std::int32_t(0x80010014):not_found;
+        if(directories_.size()+files_.size()>=1024)return std::int32_t(0x80010018);
+        const auto fd=next_fd_++;auto& directory=directories_[fd];directory.umd=true;directory.disc=content_->directory_entries(normalized);return fd;
+    }
     const auto directory=memory_stick_path(name);
     if(!std::filesystem::exists(directory))return not_found;
     if(!std::filesystem::is_directory(directory))return std::int32_t(0x80010014);
@@ -166,12 +218,27 @@ std::int64_t StorageServices::directory_open(const std::string& name) {
         entries.push_back(entry.path());
         if(entries.size()>65536)throw psprecomp::Error("Memory Stick directory exceeds bounded snapshot capacity");
     }
-    std::sort(entries.begin(),entries.end());const auto fd=next_fd_++;directories_[fd]={std::move(entries),0};return fd;
+    std::sort(entries.begin(),entries.end());const auto fd=next_fd_++;directories_[fd].files=std::move(entries);return fd;
 }
 std::int64_t StorageServices::directory_read(unsigned fd,unsigned output) {
     auto it=directories_.find(fd);if(it==directories_.end())return bad_fd;
     if(!kernel_.memory.contains(output,352))return std::int32_t(0x8001000e);
-    auto& [entries,index]=it->second;if(index==entries.size())return 0;
+    auto& listing=it->second;auto& entries=listing.files;auto& index=listing.index;
+    if(index==(listing.umd?listing.disc.size():entries.size()))return 0;
+    if(listing.umd) {
+        const auto& entry=listing.disc[index];const auto name=entry.path.substr(entry.path.find_last_of('/')+1);
+        if(name.size()>255)throw psprecomp::Error("UMD directory name exceeds PSP directory-entry capacity");
+        kernel_.memory.zero(output,64);kernel_.memory.zero(output+88,256);
+        kernel_.memory.store32(output,(entry.directory?0x1000:0x2000)|0555);kernel_.memory.store32(output+4,entry.directory?0x10:0x20);
+        kernel_.memory.store32(output+8,static_cast<unsigned>(entry.size));kernel_.memory.store32(output+12,static_cast<unsigned>(entry.size>>32));
+        if(entry.recorded_time[1])for(const auto offset:{16u,32u,48u}) {
+            kernel_.memory.store16(output+offset,1900+entry.recorded_time[0]);
+            for(unsigned i=1;i<6;++i)kernel_.memory.store16(output+offset+2*i,entry.recorded_time[i]);
+        }
+        kernel_.memory.store32(output+64,static_cast<unsigned>(entry.offset/2048));
+        kernel_.memory.copy_in(output+88,std::span(reinterpret_cast<const std::uint8_t*>(name.data()),name.size()));++index;return 1;
+    }
+    // d_private selects a FAT name extension; the UMD driver leaves this reserved field alone.
     if(kernel_.memory.load32(output+344))throw psprecomp::Error("Extended PSP directory entry requires implementation");
     const auto& p=entries[index];
 #ifdef _WIN32
@@ -180,7 +247,7 @@ std::int64_t StorageServices::directory_read(unsigned fd,unsigned output) {
     if(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)throw psprecomp::Error("Memory Stick directory contains a reparse point");
     const bool directory=info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY;
     const auto size=(std::uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
-    kernel_.memory.zero(output,344);kernel_.memory.store32(output,(directory?0x1000:0x2000)|0777);kernel_.memory.store32(output+4,directory?0x10:0x20);
+    kernel_.memory.zero(output,64);kernel_.memory.zero(output+88,256);kernel_.memory.store32(output,(directory?0x1000:0x2000)|0777);kernel_.memory.store32(output+4,directory?0x10:0x20);
     kernel_.memory.store32(output+8,static_cast<unsigned>(size));kernel_.memory.store32(output+12,static_cast<unsigned>(size>>32));
     auto time=[&](const FILETIME& file,unsigned offset){SYSTEMTIME utc{},local{};if(!FileTimeToSystemTime(&file,&utc)||!SystemTimeToTzSpecificLocalTime(nullptr,&utc,&local))throw psprecomp::Error("Cannot convert Memory Stick timestamp");const unsigned values[]={local.wYear,local.wMonth,local.wDay,local.wHour,local.wMinute,local.wSecond};for(unsigned i=0;i<6;++i)kernel_.memory.store16(output+offset+2*i,values[i]);kernel_.memory.store32(output+offset+12,local.wMilliseconds*1000);};
     time(info.ftCreationTime,16);time(info.ftLastAccessTime,32);time(info.ftLastWriteTime,48);
@@ -199,7 +266,7 @@ std::int64_t StorageServices::directory_read(unsigned fd,unsigned output) {
     if(statx(AT_FDCWD,p.c_str(),AT_SYMLINK_NOFOLLOW,STATX_BTIME,&extended)==0&&(extended.stx_mask&STATX_BTIME))
         created={static_cast<time_t>(extended.stx_btime.tv_sec),static_cast<long>(extended.stx_btime.tv_nsec)};
 #endif
-    kernel_.memory.zero(output,344);kernel_.memory.store32(output,(directory?0x1000:0x2000)|0777);kernel_.memory.store32(output+4,directory?0x10:0x20);
+    kernel_.memory.zero(output,64);kernel_.memory.zero(output+88,256);kernel_.memory.store32(output,(directory?0x1000:0x2000)|0777);kernel_.memory.store32(output+4,directory?0x10:0x20);
     kernel_.memory.store32(output+8,static_cast<unsigned>(size));kernel_.memory.store32(output+12,static_cast<unsigned>(size>>32));
     auto time=[&](const timespec& value,unsigned offset){tm local{};if(!localtime_r(&value.tv_sec,&local))throw psprecomp::Error("Cannot convert Memory Stick timestamp");const unsigned values[]={unsigned(local.tm_year+1900),unsigned(local.tm_mon+1),unsigned(local.tm_mday),unsigned(local.tm_hour),unsigned(local.tm_min),unsigned(local.tm_sec)};for(unsigned i=0;i<6;++i)kernel_.memory.store16(output+offset+2*i,values[i]);kernel_.memory.store32(output+offset+12,static_cast<unsigned>(value.tv_nsec/1000));};
     time(created,16);time(accessed,32);time(written,48);
@@ -209,11 +276,17 @@ std::int64_t StorageServices::directory_read(unsigned fd,unsigned output) {
 std::int64_t StorageServices::start_async(unsigned fd,std::function<std::int64_t()> operation,bool retire) {
     auto it=files_.find(fd);if(it==files_.end())return bad_fd;
     if(it->second.busy())return async_busy;
-    it->second.operation=std::move(operation);it->second.retire=retire;return 0;
+    auto& file=it->second;
+    if(file.priority<0&&(kernel_.compiled_sdk>=0x04020000||!file.inherited_priority))file.inherited_priority=kernel_.current_priority();
+    file.request_priority=file.priority<0?*file.inherited_priority:static_cast<unsigned>(file.priority);
+    file.order=++io_order_;file.operation=std::move(operation);file.retire=retire;return 0;
 }
 void StorageServices::pump() {
     // shortcut: completion follows host I/O, without calibrated UMD seek/transfer latency.
-    for(auto& [fd,file]:files_)if(file.operation){auto operation=std::move(file.operation);file.operation={};file.result=operation();}
+    File* next=nullptr;
+    for(auto& [fd,file]:files_)if(file.operation&&kernel_.can_run_io(file.request_priority)
+       &&(!next||std::pair(file.request_priority,file.order)<std::pair(next->request_priority,next->order)))next=&file;
+    if(next){auto operation=std::move(next->operation);next->operation={};next->result=operation();}
 }
 void StorageServices::wait_async(unsigned fd,unsigned output,bool poll,bool callbacks) {
     if(!files_.contains(fd)){kernel_.result(bad_fd);return;}

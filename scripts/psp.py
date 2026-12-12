@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 
 from compute_version import current as current_version  # VERSION in packages and CI, else computed -dev
@@ -48,6 +49,9 @@ FP_MODEL = 'strict'
 # others are listed so their absence is explicit, never substituted by another model.
 MODELS = {'psp-1000': True, 'psp-2000': False, 'psp-3000': False, 'psp-go': False, 'psp-street': False}
 BOOT_ENTRIES = ('PSP_GAME/SYSDIR/EBOOT.BIN', 'PSP_GAME/SYSDIR/BOOT.BIN', 'DATA.PSP', 'module')
+# Optional, separately installed GPLv3 CLI; never linked, bundled or downloaded by psp-native.
+# John-K/pspdecrypt 1.0, source e1c1dd6adccc84e0b95c0036d5343237fb06d7d5, official Windows asset.
+DECRYPT_TOOL_SHA256 = '6eea3ad4003718e36fb8655f74f30101553d97fe95f01ebe09c1d4f66741e756'
 CLOSED_NORMALLY = ('Host requested session close', 'Original software requested ExitGame', 'All PSP threads exited')
 
 
@@ -133,6 +137,53 @@ def parse_sfo(data):
     return result
 
 
+def decryption_tool():
+    chosen = os.environ.get('PSP_NATIVE_DECRYPT_TOOL')
+    if not chosen:
+        return None
+    tool = Path(chosen)
+    if not tool.is_absolute() or not tool.is_file() or sha_file(tool) != DECRYPT_TOOL_SHA256:
+        raise ValueError('PSP_NATIVE_DECRYPT_TOOL must name the verified pspdecrypt 1.0 Windows executable')
+    return tool
+
+
+def unpack_psp(source, output):
+    """Only a bounded boot module reaches the external offline tool, never an ISO or updater."""
+    tool = decryption_tool()
+    if tool is None:
+        raise ValueError('Encrypted boot module: set PSP_NATIVE_DECRYPT_TOOL to pspdecrypt 1.0 (see the README)')
+    if not 0x150 <= source.stat().st_size <= MODULE_LIMIT:
+        raise ValueError('Invalid PSP container size')
+    with source.open('rb') as stream:
+        header = stream.read(0x150)
+    elf_size = int.from_bytes(header[0x28:0x2c], 'little')
+    if (header[:4] != b'~PSP' or int.from_bytes(header[0x2c:0x30], 'little') != source.stat().st_size
+            or not 52 <= elf_size <= MODULE_LIMIT):
+        raise ValueError('Invalid PSP container header')
+    source_sha = sha_file(source)
+    # Relative ASCII arguments also work when the user's data directory contains Unicode.
+    with tempfile.TemporaryDirectory(prefix='unpack-', dir=output.parent) as temporary:
+        work = Path(temporary)
+        shutil.copyfile(source, work / 'module.psp')
+        result = subprocess.run([str(tool), '-o', 'module.elf', 'module.psp'], cwd=work,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        candidate = work / 'module.elf'
+        if result.returncode or not candidate.is_file() or candidate.stat().st_size != elf_size:
+            raise ValueError('PSP container preparation failed or produced an unexpected module size')
+        with candidate.open('rb') as stream:
+            elf = stream.read(52)
+        if (elf[:7] != b'\x7fELF\x01\x01\x01' or elf[18:20] != b'\x08\x00'
+                or int.from_bytes(elf[16:18], 'little') not in (2, 0xffa0)):
+            raise ValueError('PSP container preparation did not produce a MIPS ELF32 module')
+        if sha_file(source) != source_sha or sha_file(tool) != DECRYPT_TOOL_SHA256:
+            raise ValueError('PSP preparation inputs changed; no module published')
+        if output.exists():
+            raise ValueError('PSP preparation destination already exists')
+        os.replace(candidate, output)
+    return dict(source_sha256=source_sha, tool='John-K/pspdecrypt 1.0', tool_sha256=DECRYPT_TOOL_SHA256,
+                tag=header[0xd0:0xd4][::-1].hex(), artifact_sha256=sha_file(output))
+
+
 def identify(path):
     """Read-only identity of one ISO/PBP/ELF/PRX: hashes, PARAM.SFO and the boot module."""
     path = Path(path).resolve(strict=True)
@@ -156,8 +207,14 @@ def identify(path):
         if elf[0]['size'] > MODULE_LIMIT:
             raise ValueError('Executable exceeds the current 64 MiB preparation limit')
         record['module'] = elf[0]
-    elif any(name in by_path and by_path[name]['format'] == 'encrypted_or_compressed_psp' for name in BOOT_ENTRIES):
-        record.update(status='unsupported', reason='encrypted-executable')
+    elif encrypted := [by_path[name] for name in BOOT_ENTRIES
+                       if name in by_path and by_path[name]['format'] == 'encrypted_or_compressed_psp']:
+        if decryption_tool():
+            if encrypted[0]['size'] > MODULE_LIMIT:
+                raise ValueError('Executable exceeds the current 64 MiB preparation limit')
+            record['module'] = encrypted[0]
+        else:
+            record.update(status='unsupported', reason='encrypted-executable')
     else:
         record.update(status='unsupported', reason='no-boot-module')
     return record
@@ -168,7 +225,7 @@ def import_content(path):
     step('Identifying the game')
     record = identify(path)
     if record['status'] != 'ready':
-        raise ValueError({'encrypted-executable': 'The boot executable is encrypted; decryption is not implemented',
+        raise ValueError({'encrypted-executable': 'Encrypted boot module: set PSP_NATIVE_DECRYPT_TOOL to pspdecrypt 1.0 (see the README)',
                           'firmware-not-bootable': 'Firmware update packages cannot boot yet: the original XMB is not functional',
                           'no-boot-module': 'No plain ELF boot module was found'}[record['reason']])
     catalog = LOCAL / 'catalog'
@@ -176,11 +233,16 @@ def import_content(path):
     directory.mkdir(parents=True, exist_ok=True)
     module = directory / 'entry.elf'
     pending = directory / (uuid.uuid4().hex + '.tmp')
+    unpacked = directory / (uuid.uuid4().hex + '.tmp')
     try:
         result = subprocess.run([str(inspector()), 'extract', record['path'], record['module']['path'], str(pending)],
                                 capture_output=True, timeout=300)
         if result.returncode:
             raise ValueError('Module extraction failed')
+        if record['module']['format'] == 'encrypted_or_compressed_psp':
+            step('Preparing the PSP container offline')
+            record['module']['preparation'] = unpack_psp(pending, unpacked)
+            os.replace(unpacked, pending)
         digest = sha_file(pending)
         if module.exists():
             # Re-import verifies the exact source range instead of trusting an old extraction.
@@ -190,6 +252,7 @@ def import_content(path):
             os.replace(pending, module)
     finally:
         pending.unlink(missing_ok=True)
+        unpacked.unlink(missing_ok=True)
     record['module'].update(local_path=str(module), sha256=digest)
     write_json(catalog / (record['sha256'] + '.json'), dict(schema_version=2, **record))
     print('Catalog:', catalog / (record['sha256'] + '.json'), flush=True)
@@ -216,7 +279,7 @@ def compiler_identity():
     return dict(path=str(Path(cl).resolve()), version=version[0], sdk=os.environ.get('WindowsSDKVersion', '').strip('\\'))
 
 
-def configure(cmake, aot='', reuse=False, optimization='release'):
+def configure(cmake, aot='', reuse=False, optimization='release', source_module_sha=''):
     cache = BUILD / 'CMakeCache.txt'
     args = [cmake, '-S', ROOT, '-B', BUILD]
     if cache.is_file():
@@ -225,7 +288,7 @@ def configure(cmake, aot='', reuse=False, optimization='release'):
     else:
         args += ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_COMPILER=cl', '-DPSP_NATIVE_LAUNCHER=OFF']
     args += ['-DPSP_NATIVE_AOT_DIR=' + (Path(aot).as_posix() if aot else ''), '-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=' + ('ON' if reuse else 'OFF'),
-             '-DPSP_NATIVE_AOT_OPTIMIZATION=' + optimization]
+             '-DPSP_NATIVE_AOT_OPTIMIZATION=' + optimization, '-DPSP_NATIVE_SOURCE_MODULE_SHA256=' + source_module_sha]
     run(args)
 
 
@@ -279,7 +342,7 @@ def sync_generated(pending, generated):
     shutil.rmtree(pending)
 
 
-def prepare_library(cmake, module, module_sha, optimization, load_base, jobs):
+def prepare_library(cmake, module, module_sha, optimization, load_base, jobs, source_module_sha=''):
     lock = json.loads((ROOT / 'deps.lock.json').read_text(encoding='utf-8'))
     lock_sha, revision = sha_file(ROOT / 'deps.lock.json'), lock['dependencies'][0]['revision']
     root = LOCAL / 'prepared'
@@ -311,7 +374,7 @@ def prepare_library(cmake, module, module_sha, optimization, load_base, jobs):
     run([tools[1], work / 'module.elf', '--auto', pending, load_base, '0x1000'])
     sync_generated(pending, work / 'generated')
     step('Compiling native code')
-    configure(cmake, aot=work / 'generated', optimization=optimization)
+    configure(cmake, aot=work / 'generated', optimization=optimization, source_module_sha=source_module_sha)
     build(cmake, jobs, 'psp_prepared_module', 'psp-session', 'psp_atrac')
     shutil.copyfile(BUILD / 'psp_prepared_module.lib', work / 'module.lib')
     if inputs != integration_inputs() or sha_file(work / 'module.elf') != module_sha:
@@ -328,12 +391,13 @@ def prepare_library(cmake, module, module_sha, optimization, load_base, jobs):
     return work, True
 
 
-def install_session(cmake, library, jobs, fresh):
+def install_session(cmake, library, jobs, fresh, source_module_sha=''):
     """The native session binary for one prepared library, reused while its inputs are unchanged."""
     receipt = read_json(library / 'receipt.json')
     compiler = compiler_identity()
     identity = dict(schema=1, library=receipt['artifact_sha256'], module=receipt['source_module_sha256'],
-                    base=receipt['load_base'], sources=runtime_sources(), compiler=compiler, version=VERSION)
+                    base=receipt['load_base'], sources=runtime_sources(), compiler=compiler, version=VERSION,
+                    source_module_sha256=source_module_sha)
     key = sha_text(identity)
     directory = LOCAL / 'sessions' / key[:32]
     ledger = directory / 'session.json'
@@ -345,7 +409,7 @@ def install_session(cmake, library, jobs, fresh):
         raise ValueError(f'A session binary no longer verifies; preserved it for investigation: {directory}')
     if not fresh:
         step('Linking the native session')
-        configure(cmake, aot=library / 'generated', reuse=True)
+        configure(cmake, aot=library / 'generated', reuse=True, source_module_sha=source_module_sha)
         build(cmake, jobs, 'psp-session', 'psp_atrac')
     pending = directory.with_name(directory.name + '.pending')
     shutil.rmtree(pending, ignore_errors=True)
@@ -369,8 +433,9 @@ def prepare(args):
     cmake = require_tools()
     load_base = '0x{:08X}'.format(args.load_base)
     module = Path(record['module']['local_path'])
-    library, fresh = prepare_library(cmake, module, record['module']['sha256'], args.optimization, load_base, args.jobs)
-    session = install_session(cmake, library, args.jobs, fresh)
+    source_sha = record['module'].get('preparation', {}).get('source_sha256', '')
+    library, fresh = prepare_library(cmake, module, record['module']['sha256'], args.optimization, load_base, args.jobs, source_sha)
+    session = install_session(cmake, library, args.jobs, fresh, source_sha)
     print('Prepared:', session, flush=True)
     return record, library, session
 

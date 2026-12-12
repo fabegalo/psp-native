@@ -128,7 +128,14 @@ unsigned Kernel::new_thread(std::string name,unsigned entry,unsigned priority,un
     if(!stack) return no_memory;
     const auto id=next_id_++;
     auto& t=threads_[id];t.name=std::move(name);t.entry=entry;t.gp=gp_;t.priority=priority;t.stack=stack;t.stack_size=stack_size;t.attributes=attributes;
+    t.working_directory=current_?threads_.at(current_).working_directory:"disc0:/";
     return id;
+}
+std::string& Kernel::working_directory() {return threads_.at(current_).working_directory;}
+unsigned Kernel::current_priority() const {return threads_.at(current_).priority;}
+bool Kernel::can_run_io(unsigned priority) const {
+    if(!interrupts_enabled)return false;
+    return std::none_of(threads_.begin(),threads_.end(),[priority](const auto& entry){const auto& t=entry.second;return (t.state==State::Running||t.state==State::Ready)&&t.priority<priority;});
 }
 void Kernel::start(unsigned id,unsigned size,unsigned pointer) {
     auto& t=threads_.at(id);t.cpu={};t.cpu.eat_vfpu_prefixes();
@@ -166,14 +173,40 @@ void Kernel::update_waiters() {
     const auto clock=now();
     for(auto& [id,t]:threads_) {
         if(t.state!=State::Waiting) continue;
-        if(t.due && clock>=t.due) {wake(t,t.wait==Wait::Delay?0:wait_timeout);continue;}
+        if(t.callbacks){waiting_callback(id,t);if(t.state!=State::Waiting)continue;}
+        const bool pool_ready=t.wait==Wait::FixedPool&&pools_.contains(t.wait_id)&&!pools_.at(t.wait_id).free.empty();
+        if(t.due && clock>=t.due && !pool_ready) {wake(t,t.wait==Wait::Delay?0:wait_timeout);continue;}
         if(t.wait==Wait::Semaphore) {auto it=semaphores_.find(t.wait_id);if(it!=semaphores_.end() && it->second.count>=int(t.count)) {it->second.count-=t.count;wake(t,0);}}
         else if(t.wait==Wait::Event) {auto it=events_.find(t.wait_id);if(it!=events_.end() && event_match(it->second,t)) wake(t,0);}
         else if(t.wait==Wait::ThreadEnd) {auto it=threads_.find(t.wait_id);if(it==threads_.end() || it->second.state==State::Dead) wake(t,0);}
         else if(t.wait==Wait::Mailbox) {auto it=mailboxes_.find(t.wait_id);if(it!=mailboxes_.end() && !it->second.messages.empty()) {memory.store32(t.out,it->second.messages.front());it->second.messages.pop_front();wake(t,0);}}
+        else if(t.wait==Wait::Sleep && t.wakeups) {--t.wakeups;wake(t,0);}
+        else if(t.wait==Wait::FixedPool && !pools_.contains(t.wait_id)) wake(t,deleted);
         else if(t.wait==Wait::Device && t.poll) {const auto value=t.poll();if(value)wake(t,*value);}
-        if(t.state==State::Waiting&&t.callbacks)waiting_callback(id,t);
     }
+    for(auto& [id,pool]:pools_)while(!pool.free.empty()) {
+        Thread* best=nullptr;
+        for(auto& [uid,t]:threads_)if(t.state==State::Waiting&&t.wait==Wait::FixedPool&&t.wait_id==id) {
+            const auto priority=(pool.attributes&0x100)?t.priority:0;
+            if(!best||std::pair(priority,t.order)<std::pair((pool.attributes&0x100)?best->priority:0,best->order))best=&t;
+        }
+        if(!best)break;
+        memory.store32(best->out,take_fpl(pool));wake(*best,0);
+    }
+}
+unsigned Kernel::take_fpl(Pool& pool) {
+    if(pool.free.empty())return 0;
+    auto block=pool.free.lower_bound(pool.next);if(block==pool.free.end())block=pool.free.begin();
+    const auto address=*block;pool.next=address+pool.stride;pool.free.erase(block);return address;
+}
+void Kernel::allocate_fpl(bool blocking,bool callbacks) {
+    auto it=pools_.find(arg(0));if(it==pools_.end()){result(bad_fpl);return;}
+    if(!memory.contains(arg(1),4)||(blocking&&arg(2)&&!memory.contains(arg(2),4))){result(0x800200d3);return;}
+    if(blocking&&!interrupts_enabled){result(0x800201a7);return;}
+    if(!callbacks||!has_pending_callback())if(const auto address=take_fpl(it->second)){memory.store32(arg(1),address);result(0);return;}
+    if(!blocking){result(no_memory);return;}
+    if(it->second.free.empty()&&arg(2)&&!memory.load32(arg(2))){result(wait_timeout);return;}
+    wait(Wait::FixedPool,arg(0),0,0,arg(1),arg(2),callbacks);
 }
 void Kernel::tick() {
     CostScope scope(Cost::Scheduler);++ticks;
@@ -219,6 +252,7 @@ void Kernel::wait(Wait type,unsigned id,unsigned count,unsigned mode,unsigned ou
     if(!interrupts_enabled) {result(0x800201a7);return;}
     auto& t=threads_.at(current_);result(0);machine.cpu().pc=machine.cpu().gpr[31];t.cpu=machine.cpu();
     t.state=State::Waiting;t.wait_hle=calling_hle_;t.wait=type;t.wait_id=id;t.count=count;t.mode=mode;t.out=out;t.timeout=timeout;t.callbacks=cb;
+    t.order=++order_;
     t.due=timeout ? now()+memory.load32(timeout) : 0;schedule();
 }
 void Kernel::delay(std::uint64_t usec,bool cb) {
@@ -227,7 +261,7 @@ void Kernel::delay(std::uint64_t usec,bool cb) {
 }
 void Kernel::wait_device(std::function<std::optional<unsigned>()> poll,bool callbacks) {
     if(!interrupts_enabled){result(0x800201a7);return;}
-    if(const auto value=poll()){result(*value);return;}
+    if(!callbacks||!has_pending_callback())if(const auto value=poll()){result(*value);return;}
     auto& t=threads_.at(current_);result(0);machine.cpu().pc=machine.cpu().gpr[31];t.cpu=machine.cpu();
     t.state=State::Waiting;t.wait_hle=calling_hle_;t.wait=Wait::Device;t.poll=std::move(poll);t.due=0;t.timeout=0;t.callbacks=callbacks;schedule();
 }
@@ -280,6 +314,7 @@ void Kernel::waiting_callback(unsigned id,Thread& t) {
     }
 }
 void Kernel::notify(unsigned id,unsigned argument) {auto& cb=callbacks_.at(id);++cb.count;cb.notify_arg=argument;}
+bool Kernel::has_pending_callback() const {return std::any_of(callbacks_.begin(),callbacks_.end(),[this](const auto& entry){return entry.second.owner==current_&&entry.second.count;});}
 void Kernel::check_callbacks() {
     for(auto& [id,cb]:callbacks_) if(cb.owner==current_ && cb.count) {
         result(1);machine.cpu().pc=machine.cpu().gpr[31];const auto count=cb.count;cb.count=0;invoke(cb.entry,count,cb.notify_arg,cb.argument);return;
@@ -291,6 +326,10 @@ void Kernel::register_services() {
     auto sm=[this](unsigned nid,const char* name,std::function<void()> fn){bind("SysMemUserForUser",nid,name,std::move(fn));};
     sm(0xEBD5C3E6,"sceKernelSetCompiledSdkVersion395",[this]{compiled_sdk=arg(0);result(0);});
     sm(0x7591C7DB,"sceKernelSetCompiledSdkVersion",[this]{compiled_sdk=arg(0);result(0);});
+    sm(0x342061E5,"sceKernelSetCompiledSdkVersion370",[this]{
+        if((arg(0)&0xffff0000)!=0x03070000){machine.stop("Invalid 3.70 compiled SDK version requires firmware reset behavior");return;}
+        compiled_sdk=arg(0);result(0);
+    });
     sm(0xF77D77CB,"sceKernelSetCompilerVersion",[this]{compiler_version=arg(0);result(0);});
     sm(0x3FC9AE6A,"sceKernelDevkitVersion",[this]{result(0x06060110);});
     sm(0xA291F107,"sceKernelMaxFreeMemSize",[this]{unsigned maximum=0;for(auto [base,size]:free_) maximum=std::max(maximum,size);result(maximum);});
@@ -337,13 +376,16 @@ void Kernel::register_services() {
     tm(0x278C0DF5,"sceKernelWaitThreadEnd",[this]{auto it=threads_.find(arg(0));if(it==threads_.end()){result(bad_thread);return;}if(it->second.state==State::Dead){result(0);return;}wait(Wait::ThreadEnd,arg(0),0,0,0,arg(1),false);});
     tm(0xCEADEB47,"sceKernelDelayThread",[this]{delay(arg(0));});
     tm(0x68DA9E36,"sceKernelDelayThreadCB",[this]{delay(arg(0),true);});
-    tm(0x9ACE131E,"sceKernelSleepThread",[this]{auto& t=threads_.at(current_);if(t.wakeups){--t.wakeups;result(0);}else wait(Wait::Sleep,0,0,0,0,0,false);});
+    auto sleep=[this](bool callbacks){auto& t=threads_.at(current_);if(t.wakeups){--t.wakeups;result(0);}else wait(Wait::Sleep,0,0,0,0,0,callbacks);};
+    tm(0x9ACE131E,"sceKernelSleepThread",[sleep]{sleep(false);});
+    tm(0x82826F70,"sceKernelSleepThreadCB",[sleep]{sleep(true);});
     tm(0xD59EAD2F,"sceKernelWakeupThread",[this]{auto it=threads_.find(arg(0));if(it==threads_.end()){result(bad_thread);return;}if(it->second.wait==Wait::Sleep)wake(it->second,0);else ++it->second.wakeups;result(0);});
     tm(0x369ED59D,"sceKernelGetSystemTimeLow",[this]{result(static_cast<unsigned>(now()));});
     tm(0x82BC5777,"sceKernelGetSystemTimeWide",[this]{result(now());});
     tm(0xDB738F35,"sceKernelGetSystemTime",[this]{const auto time=now();memory.store32(arg(0),static_cast<unsigned>(time));memory.store32(arg(0)+4,static_cast<unsigned>(time>>32));result(0);});
     tm(0xBA6B92E2,"sceKernelSysClock2USec",[this]{const auto time=std::uint64_t(memory.load32(arg(0)))|(std::uint64_t(memory.load32(arg(0)+4))<<32);if(arg(1))memory.store32(arg(1),static_cast<unsigned>(time/1000000));if(arg(2))memory.store32(arg(2),static_cast<unsigned>(time%1000000));result(0);});
     tm(0xE81CAF8F,"sceKernelCreateCallback",[this]{memory.read_c_string(arg(0),32);const auto id=next_id_++;callbacks_[id]={current_,arg(1),arg(2),0,0};result(id);});
+    tm(0xEDBA5844,"sceKernelDeleteCallback",[this]{const auto id=arg(0);if(!callbacks_.erase(id)){result(0x800201a1);return;}if(exit_callback==id)exit_callback=0;result(0);});
     tm(0x349D6D6C,"sceKernelCheckCallback",[this]{check_callbacks();});
     tm(0xD6DA4BA1,"sceKernelCreateSema",[this]{if(int(arg(2))<0||!arg(3)||arg(2)>arg(3)){result(illegal);return;}const auto id=next_id_++;semaphores_[id]={int(arg(2)),int(arg(3)),arg(1)};result(id);});
     tm(0x3F53E640,"sceKernelSignalSema",[this]{auto it=semaphores_.find(arg(0));if(it==semaphores_.end()){result(bad_sema);return;}if(!arg(1)||std::uint64_t(it->second.count)+arg(1)>unsigned(it->second.maximum)){result(0x800201ae);return;}it->second.count+=arg(1);result(0);});
@@ -360,8 +402,36 @@ void Kernel::register_services() {
     tm(0xE9B3061E,"sceKernelSendMbx",[this]{auto it=mailboxes_.find(arg(0));if(it==mailboxes_.end()){result(bad_mbx);return;}it->second.messages.push_back(arg(1));result(0);});
     tm(0x18260574,"sceKernelReceiveMbx",[this]{auto it=mailboxes_.find(arg(0));if(it==mailboxes_.end()){result(bad_mbx);return;}if(it->second.messages.empty())wait(Wait::Mailbox,arg(0),0,0,arg(1),arg(2),false);else{memory.store32(arg(1),it->second.messages.front());it->second.messages.pop_front();result(0);}});
     tm(0x0D81716A,"sceKernelPollMbx",[this]{auto it=mailboxes_.find(arg(0));if(it==mailboxes_.end()){result(bad_mbx);return;}if(it->second.messages.empty()){result(0x800201b2);return;}memory.store32(arg(1),it->second.messages.front());it->second.messages.pop_front();result(0);});
-    tm(0xC07BB470,"sceKernelCreateFpl",[this]{const auto stride=align_up(arg(3),4);if(arg(1)!=2||!stride||!arg(4)||std::uint64_t(stride)*arg(4)>memory.size()){result(illegal);return;}const auto base=allocate(stride*arg(4));if(!base){result(no_memory);return;}const auto id=next_id_++;auto& pool=pools_[id];pool.base=base;pool.stride=stride;pool.count=arg(4);for(unsigned i=0;i<pool.count;++i)pool.free.insert(base+i*stride);result(id);});
-    tm(0x623AE665,"sceKernelTryAllocateFpl",[this]{auto it=pools_.find(arg(0));if(it==pools_.end()){result(bad_fpl);return;}if(it->second.free.empty()){result(no_memory);return;}memory.store32(arg(1),*it->second.free.begin());it->second.free.erase(it->second.free.begin());result(0);});
+    tm(0xC07BB470,"sceKernelCreateFpl",[this]{
+        if(!arg(0)){result(no_memory);return;}
+        if(arg(1)!=2){if(arg(1)==6){machine.stop("FPL partition 6 requires its original shared-memory contract");return;}result(arg(1)==1||arg(1)==3||arg(1)==4?0x800200d1:illegal);return;}
+        if(arg(2)&~0x41ffu){result(0x80020191);return;}
+        unsigned alignment=4;
+        if(arg(5)) {
+            if(!memory.contains(arg(5),4)){result(0x800200d3);return;}
+            if(memory.load32(arg(5))>=8){if(!memory.contains(arg(5),8)){result(0x800200d3);return;}alignment=memory.load32(arg(5)+4);}
+            if(alignment&&(alignment&(alignment-1))){result(illegal);return;}alignment=std::max(4u,alignment);
+        }
+        const auto stride64=(std::uint64_t(arg(3))+alignment-1)&~std::uint64_t(alignment-1);
+        if(!arg(3)||!arg(4)||stride64*arg(4)>UINT32_MAX){result(0x800201b7);return;}
+        const auto stride=static_cast<unsigned>(stride64),size=stride*arg(4);
+        const auto base=allocate(size,std::max(256u,alignment),(arg(2)&0x4000)!=0);if(!base){result(no_memory);return;}
+        const auto id=next_id_++;auto& pool=pools_[id];pool.base=base;pool.stride=stride;pool.count=arg(4);pool.attributes=arg(2);
+        for(unsigned i=0;i<pool.count;++i)pool.free.insert(base+i*stride);result(id);
+    });
+    tm(0x623AE665,"sceKernelTryAllocateFpl",[this]{allocate_fpl(false,false);});
+    tm(0xD979E9BF,"sceKernelAllocateFpl",[this]{allocate_fpl(true,false);});
+    tm(0xE7282CB6,"sceKernelAllocateFplCB",[this]{allocate_fpl(true,true);});
+    tm(0xF6414A71,"sceKernelFreeFpl",[this]{
+        auto it=pools_.find(arg(0));if(it==pools_.end()){result(bad_fpl);return;}auto& pool=it->second;const auto address=arg(1);
+        if(address<pool.base||std::uint64_t(address)>=std::uint64_t(pool.base)+pool.stride*pool.count||(address-pool.base)%pool.stride||pool.free.contains(address)){result(0x800201b6);return;}
+        pool.free.insert(address);result(0);
+    });
+    tm(0xED1410E0,"sceKernelDeleteFpl",[this]{
+        const auto id=arg(0);auto it=pools_.find(id);if(it==pools_.end()){result(bad_fpl);return;}
+        release(it->second.base,it->second.stride*it->second.count);pools_.erase(it);
+        for(auto& [uid,t]:threads_)if(t.wait==Wait::FixedPool&&t.wait_id==id)wake(t,deleted);result(0);
+    });
     bind("Kernel_Library",0x092968F4,"sceKernelCpuSuspendIntr",[this]{result(interrupts_enabled?1:0);interrupts_enabled=false;memory.memory_barrier();});
     bind("Kernel_Library",0x5F10D406,"sceKernelCpuResumeIntr",[this]{interrupts_enabled=arg(0)!=0;memory.memory_barrier();result(0);});
     bind("LoadExecForUser",0x4AC57943,"sceKernelRegisterExitCallback",[this]{if(!callbacks_.contains(arg(0))){result(0x800201a1);return;}exit_callback=arg(0);result(0);});

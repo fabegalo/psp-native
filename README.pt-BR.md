@@ -101,7 +101,8 @@ página dela; nunca baixa nem instala nada.
 | Software | Executável | Resultado nesta prévia |
 | --- | --- | --- |
 | LEGO Batman (ULUS10380, EUA) | ELF simples | Boot direto no PSP-1000: introdução, vídeos, menus, gameplay de Gotham com áudio, controles e gancho; cerca de 15–19 fps na rota automatizada com as leituras verificadas do GE (padrão) e 23–27 fps com as leituras diretas opcionais (ambos com muita carga de fundo). Não certificado até o fim do jogo. |
-| God of War: Chains of Olympus / Ghost of Sparta | EBOOT criptografado | Identificado, não preparável (executáveis criptografados ainda não são suportados). |
+| God of War: Chains of Olympus (UCUS98653, EUA 1.00) | EBOOT criptografado | Preparação offline opcional com ferramenta externa (abaixo); a inicialização nativa chega ao serviço de tradução de eDRAM. Ainda sem frames ou gameplay. |
+| God of War: Ghost of Sparta | EBOOT criptografado | Identificado; preparação offline e execução nativa não testadas. |
 | Firmware / XMB original | PBP de atualização 6.61 | Guardado e identificado; não inicializa. |
 
 Outros títulos não foram testados: importar ou preparar com sucesso não comprova compatibilidade.
@@ -109,7 +110,13 @@ Outros títulos não foram testados: importar ou preparar com sucesso não compr
 ## Solução de problemas
 
 - *Ferramentas de preparação ausentes*: abra **Diagnóstico**, instale o C++ Build Tools e clique em **Verificar de novo**.
-- *Executável criptografado*: EBOOTs criptografados (por exemplo os dois God of War) ainda não são suportados.
+- *Executável criptografado*: a preparação offline pode usar o
+  [pspdecrypt 1.0 para Windows](https://github.com/John-K/pspdecrypt/releases/tag/1.0),
+  instalado separadamente (GPLv3; [código-fonte correspondente](https://github.com/John-K/pspdecrypt/tree/e1c1dd6adccc84e0b95c0036d5343237fb06d7d5)).
+  Defina `PSP_NATIVE_DECRYPT_TOOL` com o caminho absoluto do `pspdecrypt.exe` antes
+  de abrir o launcher ou usar a CLI e importe/busque o jogo novamente. Somente o executável oficial verificado da
+  versão 1.0 para Windows é aceito; o psp-native não baixa nem inclui a ferramenta.
+  Isso prepara localmente o módulo do seu original e não comprova compatibilidade.
 - *Firmware não inicializa*: pacotes de firmware são guardados e identificados, mas o
   firmware/XMB original não roda nesta prévia.
 - *Sessão lenta*: feche outros programas pesados, mantenha o GE em thread própria e as faixas
@@ -193,8 +200,8 @@ python scripts/psp.py play content/games/seu-jogo.iso
 launcher; as preparações usam uma build Ninja própria em `.local/build`. Coloque jogos em
 `content/games`, homebrews em `content/homebrew` e firmware em `content/firmware`; essas
 pastas são ignoradas pelo Git. O importador aceita arquivos, ainda não árvores de
-diretórios; entradas criptografadas/comprimidas e extração PSAR de firmware param
-explicitamente. `python scripts/psp.py --help` lista as opções da sessão (`--seconds`
+diretórios; entradas de boot criptografadas/comprimidas exigem a ferramenta opcional
+acima, e a extração PSAR de firmware continua sem suporte. `python scripts/psp.py --help` lista as opções da sessão (`--seconds`
 limita uma execução medida; `--ge sync`, `--lanes`, `--captures`). `scripts/package.py`
 monta um pacote de release fora da árvore de código e `scripts/verify_package.py` o
 verifica; veja o [processo de release](docs/testing.md#release-packages).

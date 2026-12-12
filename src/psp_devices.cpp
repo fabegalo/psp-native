@@ -39,7 +39,7 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     });
     kernel.bind("scePower",0xDFA8BAF8,"scePowerUnregisterCallback",[this]{const auto slot=kernel_.arg(0);if(slot>=16||!power_callbacks_[slot]){kernel_.result(0x80000102);return;}power_callbacks_[slot]=0;kernel_.result(0);});
     auto power=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("sceSuspendForUser",nid,name,std::move(function));};
-    power(0x090CCB3F,"sceKernelPowerTick",[this]{const auto type=kernel_.arg(0);if(type!=0&&type!=1&&type!=6){kernel_.result(0x80000107);return;}idle_tick_=kernel_.now();kernel_.result(0);});
+    power(0x090CCB3F,"sceKernelPowerTick",[this]{const auto type=kernel_.arg(0);if(type!=0&&type!=1&&type!=6){kernel_.result(0x80000107);return;}kernel_.power_idle_tick=kernel_.now();kernel_.result(0);});
     power(0xEADB1BD7,"sceKernelPowerLock",[this]{if(kernel_.arg(0)){kernel_.result(0x800200d2);return;}++power_locks_;kernel_.result(0);});
     power(0x3AEE7261,"sceKernelPowerUnlock",[this]{if(kernel_.arg(0)||!power_locks_){kernel_.result(0x800200d2);return;}--power_locks_;kernel_.result(0);});
     power(0x3E0271D3,"sceKernelVolatileMemLock",[this]{
@@ -58,7 +58,18 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         if(!disc_present_){kernel_.result(0x80210001);return;}
         const bool changed=!disc_active_;disc_active_=true;if(changed&&umd_callback_)kernel_.notify(umd_callback_,umd_state());kernel_.result(0);
     });
-    umd(0x8EF08FCE,"sceUmdWaitDriveStat",[this]{const auto mask=kernel_.arg(0);kernel_.wait_device([this,mask]()->std::optional<unsigned>{return (umd_state()&mask)?std::optional<unsigned>{0}:std::optional<unsigned>{};});});
+    auto wait_umd=[this](bool timed,bool callbacks){
+        const auto mask=kernel_.arg(0);if(!(mask&0x3b)){kernel_.result(0x80010016);return;}
+        const auto timeout=timed?kernel_.arg(1):0;const auto due=timeout?kernel_.now()+timeout:0;
+        kernel_.wait_device([this,mask,due]()->std::optional<unsigned>{
+            if(umd_state()&mask)return 0;
+            if(due&&kernel_.now()>=due)return 0x800201a8;
+            return {};
+        },callbacks);
+    };
+    umd(0x8EF08FCE,"sceUmdWaitDriveStat",[wait_umd]{wait_umd(false,false);});
+    umd(0x56202973,"sceUmdWaitDriveStatWithTimer",[wait_umd]{wait_umd(true,false);});
+    umd(0x4A9E5E29,"sceUmdWaitDriveStatCB",[wait_umd]{wait_umd(true,true);});
     umd(0xAEE7404D,"sceUmdRegisterUMDCallBack",[this]{const auto callback=kernel_.arg(0);if(!kernel_.has_callback(callback)){kernel_.result(0x800201a1);return;}umd_callback_=callback;kernel_.result(0);});
 }
 }
