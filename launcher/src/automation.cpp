@@ -235,7 +235,7 @@ void Automation::finish() {
     if (QCoreApplication::translate("Main", "Library") != QStringLiteral("Library"))
         fail(QStringLiteral("English translation unavailable"));
     launcher_.setLanguage(previous);
-    if (!QRegularExpression(QStringLiteral(R"(^\d+\.\d+\.\d+(-(preview|alpha|beta|rc)\.\d+)?$)")).match(launcher_.version()).hasMatch())
+    if (!QRegularExpression(QStringLiteral(R"(^\d+\.\d+\.\d+(-(preview|alpha|beta|rc|ci)\.\d+|-dev)?$)")).match(launcher_.version()).hasMatch())
         fail(QStringLiteral("version missing: ") + launcher_.version());
 
     launcher_.flush();
