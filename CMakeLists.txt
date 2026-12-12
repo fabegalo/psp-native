@@ -72,7 +72,14 @@ set(PSPRECOMP_MSVC_MP_JOBS 1 CACHE STRING "Bound compilation memory" FORCE)
 set(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH OFF CACHE BOOL "Keep checks" FORCE)
 set(PSPRECOMP_AOT_PRODUCTION_FASTPATHS OFF CACHE BOOL "Keep checks" FORCE)
 enable_testing()
+# MSVC 19.52 quiets signaling-NaN constants it folds under /fp:precise, changing VFPU register bits;
+# /fp:strict keeps them. It covers the core, its tests and every prepared module (receipt fp_model).
+get_directory_property(psp_native_options COMPILE_OPTIONS)
+if(MSVC)
+    add_compile_options(/fp:strict)
+endif()
 add_subdirectory(external/psprecomp)
+set_directory_properties(PROPERTIES COMPILE_OPTIONS "${psp_native_options}")
 
 add_library(psp_content STATIC src/content.cpp)
 target_include_directories(psp_content PUBLIC src)
@@ -248,6 +255,7 @@ if(PSP_NATIVE_AOT_DIR)
         foreach(field schema_version stage host configuration recompiler_revision source_module_sha256 load_base artifact_sha256)
             string(JSON receipt_${field} GET "${receipt}" ${field})
         endforeach()
+        string(JSON receipt_fp_model ERROR_VARIABLE receipt_fp_error GET "${receipt}" fp_model)
         file(SHA256 "${module_dir}/module.lib" library_hash)
         file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/deps.lock.json" lock_hash)
         string(JSON receipt_inputs LENGTH "${receipt}" integration_inputs)
@@ -263,7 +271,7 @@ if(PSP_NATIVE_AOT_DIR)
            OR NOT receipt_host STREQUAL "windows-x64" OR NOT receipt_configuration STREQUAL "Release"
            OR NOT receipt_recompiler_revision STREQUAL revision OR NOT receipt_lock STREQUAL lock_hash
            OR NOT receipt_source_module_sha256 STREQUAL module_hash OR NOT receipt_load_base STREQUAL module_base
-           OR NOT receipt_artifact_sha256 STREQUAL library_hash)
+           OR NOT receipt_artifact_sha256 STREQUAL library_hash OR NOT receipt_fp_model STREQUAL "strict")
             message(FATAL_ERROR "Prepared library identity, dependency lock or SHA-256 does not match its receipt")
         endif()
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
@@ -276,7 +284,7 @@ if(PSP_NATIVE_AOT_DIR)
         add_library(psp_prepared_module STATIC ${units})
         if(MSVC)
             # /w14883 reports any unit still too large for MSVC's optimizer (C4883).
-            target_compile_options(psp_prepared_module PRIVATE /MP6 /w14883)
+            target_compile_options(psp_prepared_module PRIVATE /MP6 /w14883 /fp:strict)
             if(PSP_NATIVE_AOT_OPTIMIZATION STREQUAL "diagnostic")
                 target_compile_options(psp_prepared_module PRIVATE /Od /Ob0)
             else()

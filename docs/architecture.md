@@ -153,6 +153,18 @@ library whose lock and recompiler are unchanged. CI builds and tests all six
 targets; only platforms with session adapters and recorded original-software
 execution (Windows x64) are published, from a tag equal to VERSION.
 
+### MSVC floating-point model of the AOT core
+
+Chosen by the maintainer on 2026-12-11. MSVC 19.52 (Visual Studio 18) under the default
+`/fp:precise` quiets a signaling-NaN bit pattern it folds as a float constant: the
+upstream `VUC2I packed byte expansion` check read `0xFF804020` back as `0xFFC04020`, and
+generated code that moves a constant into a VFPU register could do the same; MSVC 19.44
+did not. VFPU registers are bit containers, so the PSPRecomp core, its tools and tests
+and every prepared module build with `/fp:strict` on MSVC. Receipts record
+`fp_model: strict`; a library prepared under another model is never reused. The PSP
+runtime outside the core keeps the default model. The alternative was requiring the
+v143 (Visual Studio 2022) toolset for preparations.
+
 ## Current implementation and remaining boundary
 
 A4 approved on 2026-12-07: codec HLE may use a separately built, replaceable

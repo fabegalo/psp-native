@@ -40,6 +40,8 @@ MODULE_LIMIT = 64 * 1024 * 1024
 SFO_LIMIT = 64 * 1024
 ICON_LIMIT = 1024 * 1024
 DEFAULT_LOAD_BASE = 0x08804000
+# Floating-point model of prepared modules (CMakeLists.txt); libraries built under another are never reused.
+FP_MODEL = 'strict'
 # Hardware profiles of docs/architecture.md. Only qualified profiles start sessions; the
 # others are listed so their absence is explicit, never substituted by another model.
 MODELS = {'psp-1000': True, 'psp-2000': False, 'psp-3000': False, 'psp-go': False, 'psp-street': False}
@@ -250,6 +252,7 @@ def library_matches(directory, module_sha, optimization, load_base, lock_sha, re
         return (receipt['schema_version'] == 1 and receipt['stage'] == 'compiled_module' and receipt['host'] == 'windows-x64'
                 and receipt['configuration'] == 'Release' and receipt['source_module_sha256'] == module_sha
                 and receipt['load_base'] == load_base and receipt.get('aot_optimization') == optimization
+                and receipt.get('fp_model') == FP_MODEL
                 and receipt['recompiler_revision'] == revision and lock == [lock_sha]
                 and (directory / 'generated/generated_registry.cpp').is_file()
                 and sha_file(directory / 'module.elf') == module_sha and sha_file(directory / 'module.lib') == receipt['artifact_sha256'])
@@ -283,7 +286,7 @@ def prepare_library(cmake, module, module_sha, optimization, load_base, jobs):
             print('Reusing verified AOT library:', receipt.parent, flush=True)
             return receipt.parent, False
     # One deterministic folder per input set: a failed preparation resumes where it stopped.
-    work = root / sha_text(dict(module=module_sha, lock=lock_sha, optimization=optimization, base=load_base))[:32]
+    work = root / sha_text(dict(module=module_sha, lock=lock_sha, optimization=optimization, base=load_base, fp=FP_MODEL))[:32]
     if (work / 'receipt.json').exists():
         raise ValueError(f'A completed preparation no longer verifies; preserved it for investigation: {work}')
     work.mkdir(exist_ok=True)
@@ -314,7 +317,7 @@ def prepare_library(cmake, module, module_sha, optimization, load_base, jobs):
                    load_base=load_base, recompiler_revision=revision, host='windows-x64', configuration='Release',
                    integration_inputs=inputs, tools=[dict(path=t.name, sha256=sha_file(t)) for t in tools],
                    generated_outputs=[dict(path=p.name, sha256=sha_file(p)) for p in sorted((work / 'generated').iterdir()) if p.is_file()],
-                   aot_optimization=optimization, compiler=compiler_identity(), version=VERSION,
+                   aot_optimization=optimization, fp_model=FP_MODEL, compiler=compiler_identity(), version=VERSION,
                    artifact_sha256=sha_file(work / 'module.lib'),
                    remaining='Offline AOT library; a session binary links it with the shared runtime')
     write_json(work / 'receipt.json', receipt)
