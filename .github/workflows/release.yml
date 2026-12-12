@@ -1,10 +1,12 @@
 name: Release (version tags only)
 
 # Pushing a tag vMAJOR.MINOR.PATCH[-preview|alpha|beta|rc.N] that equals VERSION, on a commit of
-# main, rebuilds and tests every target (ci.yml), verifies each candidate again, and
-# publishes only the packages whose platform ran original software (Windows x64) as a
-# GitHub Release. Nothing is published without pushing such a tag.
-# A version with a suffix becomes a pre-release; a plain version becomes the latest release.
+# main, rebuilds and tests every target (ci.yml) and publishes only when all six pass. It
+# verifies each candidate again and uploads exactly the archives of the required platforms,
+# those whose package ran original software (Windows x64), to a draft; the draft becomes
+# public only after its stored assets match those archives byte for byte.
+# The title is the first line of docs/releases/<VERSION>.md, which is also the body; the
+# equivalent docs/releases/<VERSION>.pt-BR.md must exist. A suffixed version is a pre-release.
 
 on:
   push:
@@ -24,8 +26,6 @@ jobs:
   publish:
     name: Verify and publish
     needs: packages
-    # Platforms that failed stay unpublished; release_manifest.py still requires Windows x64.
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -36,12 +36,22 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Require the tag to be VERSION, on main
+      - name: Require the tag to be VERSION, on main, with its notes and title
         run: |
           version="$(tr -d '\r\n' < VERSION)"
           test "$GITHUB_REF_NAME" = "v$version"
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-          test -f "docs/releases/v$version.md" && test -f "docs/releases/v$version.pt-BR.md"
+          case "$version" in
+            *-preview.*) channel="Technical Preview" ;;
+            *-alpha.*) channel="Alpha Release" ;;
+            *-beta.*) channel="Beta Release" ;;
+            *-rc.*) channel="Release Candidate" ;;
+            *-*) echo "Unknown pre-release channel: $version"; exit 1 ;;
+            *) channel="Stable Release" ;;
+          esac
+          test -f "docs/releases/$version.pt-BR.md"
+          test "$(head -n 1 "docs/releases/$version.md" | tr -d '\r')" = "# psp-native v$version — $channel"
           echo "PSP_VERSION=$version" >> "$GITHUB_ENV"
 
       # actions/download-artifact v8.0.2 pinned by commit SHA.
@@ -55,18 +65,24 @@ jobs:
         run: |
           python3 scripts/release_manifest.py assets --version "$PSP_VERSION" --commit "$GITHUB_SHA" \
             --require windows-x64 > uploads.txt
+          test "$(wc -l < uploads.txt)" -eq 1
           cat uploads.txt
           cat assets/release-manifest.json
 
-      - name: Publish (draft first, then visible)
+      - name: Publish (draft first, verified, then visible)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=(--latest)
           case "$PSP_VERSION" in *-*) flags=(--prerelease --latest=false) ;; esac
-          { cat "docs/releases/v$PSP_VERSION.md"; printf '\n---\n\n'; cat "docs/releases/v$PSP_VERSION.pt-BR.md"; } > notes.md
+          notes="docs/releases/$PSP_VERSION.md"
+          title="$(head -n 1 "$notes" | tr -d '\r' | sed 's/^# //')"
           mapfile -t files < uploads.txt
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "psp-native $GITHUB_REF_NAME" \
-            --notes-file notes.md "${flags[@]}" "${files[@]}"
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --target "$GITHUB_SHA" --title "$title" \
+            --notes-file "$notes" "${flags[@]}" "${files[@]}"
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | sort > stored.txt
+          for file in "${files[@]}"; do basename "$file"; done | sort | diff - stored.txt
+          gh release download "$GITHUB_REF_NAME" --dir stored
+          for file in "${files[@]}"; do cmp "$file" "stored/$(basename "$file")"; done
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
           gh release edit "$GITHUB_REF_NAME" --draft=false

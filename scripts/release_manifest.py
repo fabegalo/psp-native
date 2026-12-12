@@ -1,10 +1,11 @@
-"""Check CI package candidates and write SHA256SUMS.txt and release-manifest.json.
+"""Check CI package candidates and write release-manifest.json (a CI record, not an asset).
 
 Every archive must match its .sha256, extract safely, pass verify_package and come from
 the tagged commit with the tagged version. A platform is published only when its package
 can run interactive sessions and that host ran original software (docs/testing.md); the
-others stay CI candidates with the reason recorded.
-Prints the files to upload, one per line. Publishes nothing itself.
+others stay CI candidates with the reason recorded. The publishable set must equal --require.
+Prints only the archives to upload, one per line; GitHub shows each asset's SHA-256.
+Publishes nothing itself.
 """
 import argparse
 import hashlib
@@ -97,13 +98,14 @@ def main():
     missing = [p for p in args.require if not any(e['platform'] == p and e['published'] for e in entries)]
     if missing:
         raise ValueError('required platform not publishable: ' + ', '.join(missing))
-    sums = args.assets / 'SHA256SUMS.txt'
-    sums.write_text(''.join(f'{sha(p)}  {p.name}\n' for p in uploads), encoding='ascii', newline='\n')
+    unexpected = [e['platform'] for e in entries if e['published'] and e['platform'] not in args.require]
+    if unexpected:
+        raise ValueError('publishable platform outside the required set: ' + ', '.join(unexpected))
     release = args.assets / 'release-manifest.json'
     release.write_text(json.dumps(dict(format=1, name='psp-native', version=args.version, commit=args.commit,
                                        prerelease='-' in args.version, platforms=entries), indent=1) + '\n',
                        encoding='utf-8', newline='\n')
-    for path in [*uploads, sums, release]:
+    for path in uploads:
         print(path)
 
 

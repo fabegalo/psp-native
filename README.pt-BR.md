@@ -31,13 +31,13 @@ funciona**; o launcher gerencia conteúdo e nunca a imita.
 
 Baixe `psp-native-0.1.0-preview.1-windows-x64.zip` em
 [GitHub Releases](https://github.com/fabegalo/psp-native/releases) e confira-o com o
-`SHA256SUMS.txt` da release. Extraia em qualquer pasta e execute `psp-native.exe`; nada é
+SHA-256 que o GitHub mostra ao lado dele. Extraia em qualquer pasta e execute `psp-native.exe`; nada é
 instalado e a pasta nunca é alterada. Biblioteca, configurações, preparações, Memory Stick
 e saves ficam em `%LOCALAPPDATA%\psp-native`, então um pacote novo pode substituir a pasta
 antiga. Windows x64 é a única plataforma publicada: os adaptadores de janela, áudio,
 controles e vídeo da sessão existem só nele. A CI compila e testa os outros cinco alvos
 como candidatos não publicados, ainda não validados nesses sistemas (veja as
-[notas da versão](docs/releases/v0.1.0-preview.1.pt-BR.md)).
+[notas da versão](docs/releases/0.1.0-preview.1.pt-BR.md)).
 
 ## Requisitos
 

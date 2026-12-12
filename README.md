@@ -30,13 +30,13 @@ manages content and never imitates it.
 ## Download and install
 
 Download `psp-native-0.1.0-preview.1-windows-x64.zip` from
-[GitHub Releases](https://github.com/fabegalo/psp-native/releases) and check it against the
-release's `SHA256SUMS.txt`. Extract it to any folder and run `psp-native.exe`; nothing is
+[GitHub Releases](https://github.com/fabegalo/psp-native/releases) and compare it with the
+SHA-256 that GitHub shows beside it. Extract it to any folder and run `psp-native.exe`; nothing is
 installed and the folder is never written. Library, settings, preparations, the Memory Stick
 and saves live in `%LOCALAPPDATA%\psp-native`, so a newer package can replace the old folder.
 Windows x64 is the only published platform: the session's window, audio, input and video
 adapters exist only there. CI builds and tests the other five targets as unpublished
-candidates, which have not been validated on their systems (see [release notes](docs/releases/v0.1.0-preview.1.md)).
+candidates, which have not been validated on their systems (see [release notes](docs/releases/0.1.0-preview.1.md)).
 
 ## Requirements
 
