@@ -72,6 +72,10 @@ set(PSPRECOMP_MSVC_MP_JOBS 1 CACHE STRING "Bound compilation memory" FORCE)
 set(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH OFF CACHE BOOL "Keep checks" FORCE)
 set(PSPRECOMP_AOT_PRODUCTION_FASTPATHS OFF CACHE BOOL "Keep checks" FORCE)
 enable_testing()
+if(NOT MSVC)
+    # Clang and GCC fuse a*b+c into one rounding on AArch64 (and x64 with FMA), changing pinned GE and VFPU results.
+    add_compile_options(-ffp-contract=off)
+endif()
 # MSVC 19.52 quiets signaling-NaN constants it folds under /fp:precise, changing VFPU register bits;
 # /fp:strict keeps them. It covers the core, its tests and every prepared module (receipt fp_model).
 get_directory_property(psp_native_options COMPILE_OPTIONS)
