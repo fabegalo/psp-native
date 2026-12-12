@@ -16,8 +16,10 @@ import subprocess
 import sys
 import uuid
 
+from compute_version import current as current_version  # VERSION in packages and CI, else computed -dev
+
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+VERSION = current_version()
 
 
 def user_data():
@@ -237,7 +239,8 @@ def integration_inputs():
 
 def runtime_sources():
     """Everything a session binary is built from besides the prepared library."""
-    files = [ROOT / 'CMakeLists.txt', ROOT / 'VERSION', ROOT / 'deps.lock.json']
+    # VERSION exists in packages and CI; a checkout's computed version follows from these sources.
+    files = [p for p in (ROOT / 'CMakeLists.txt', ROOT / 'VERSION', ROOT / 'deps.lock.json') if p.is_file()]
     for folder in ('src', 'third_party/atrac'):
         files += sorted(p for p in (ROOT / folder).rglob('*') if p.is_file() and '__pycache__' not in p.parts)
     return {p.relative_to(ROOT).as_posix(): sha_file(p) for p in files}

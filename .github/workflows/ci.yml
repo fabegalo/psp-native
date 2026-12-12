@@ -49,11 +49,19 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Read the release version
+      - name: Compute the version from Conventional Commits
         shell: bash
         run: |
-          version="$(tr -d '\r\n' < VERSION)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(preview|alpha|beta|rc)\.[0-9]+)?$ ]]
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          computed="$($py scripts/compute_version.py)"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            [[ "$version" == "$computed" || "$version" == "$computed"-* ]] || { echo "Tag $GITHUB_REF_NAME differs from the computed version $computed"; exit 1; }
+          else
+            version="$computed-ci.$GITHUB_RUN_NUMBER"
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(preview|alpha|beta|rc|ci)\.[0-9]+)?$ ]]
+          printf '%s\n' "$version" > VERSION
           echo "PSP_VERSION=$version" >> "$GITHUB_ENV"
           echo "PSP_PACKAGE=psp-native-$version-${{ matrix.platform }}" >> "$GITHUB_ENV"
 

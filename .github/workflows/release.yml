@@ -1,12 +1,12 @@
 name: Release (version tags only)
 
-# Pushing a tag vMAJOR.MINOR.PATCH[-preview|alpha|beta|rc.N] that equals VERSION, on a commit of
+# Pushing a tag vMAJOR.MINOR.PATCH[-preview|alpha|beta|rc.N] of the computed version, on a commit of
 # main, rebuilds and tests every target (ci.yml) and publishes only when all six pass. It
 # verifies each candidate again and uploads exactly the archives of the required platforms,
 # those whose package ran original software (Windows x64), to a draft; the draft becomes
 # public only after its stored assets match those archives byte for byte.
-# The title is the first line of docs/releases/<VERSION>.md, which is also the body; the
-# equivalent docs/releases/<VERSION>.pt-BR.md must exist. A suffixed version is a pre-release.
+# The title is the first line of docs/releases/<version>.md, which is also the body; the
+# equivalent docs/releases/<version>.pt-BR.md must exist. A suffixed version is a pre-release.
 
 on:
   push:
@@ -36,10 +36,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Require the tag to be VERSION, on main, with its notes and title
+      - name: Require the tag to be the computed version, on main, with its notes and title
         run: |
-          version="$(tr -d '\r\n' < VERSION)"
-          test "$GITHUB_REF_NAME" = "v$version"
+          computed="$(python3 scripts/compute_version.py)"
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$GITHUB_REF_NAME" == v* && ( "$version" == "$computed" || "$version" == "$computed"-* ) ]] || { echo "Tag $GITHUB_REF_NAME differs from the computed version $computed"; exit 1; }
           test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           case "$version" in

@@ -34,3 +34,4 @@
 *.a
 *.lib
 .vs/
+/VERSION

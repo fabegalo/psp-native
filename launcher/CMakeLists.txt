@@ -6,9 +6,10 @@
 # image-format plugin, when present, decodes the project banner.
 cmake_minimum_required(VERSION 3.24)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" PSP_NATIVE_VERSION LIMIT_COUNT 1)
-  string(REGEX MATCH "^[0-9]+[.][0-9]+[.][0-9]+" PSP_NATIVE_VERSION_CORE "${PSP_NATIVE_VERSION}")
-  project(psp-native-launcher VERSION ${PSP_NATIVE_VERSION_CORE} LANGUAGES CXX)
+  project(psp-native-launcher LANGUAGES CXX)
+  find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+  execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/compute_version.py" --current
+    OUTPUT_VARIABLE PSP_NATIVE_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
   set(PSP_NATIVE_LAUNCHER ON)
   enable_testing()
 endif()

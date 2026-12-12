@@ -2,7 +2,7 @@
 
 Channels nest: stable releases only; beta adds beta/rc pre-releases; alpha adds alpha
 pre-releases; preview adds technical previews. "auto" follows the channel of the running
-VERSION. User data lives outside the package, so a newer package can replace this folder.
+version. User data lives outside the package, so a newer package can replace this folder.
 """
 import argparse
 import json
@@ -12,18 +12,21 @@ import sys
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import compute_version  # noqa: E402
 REPOSITORY = 'fabegalo/psp-native'
-STAGES = {'preview': 0, 'alpha': 1, 'beta': 2, 'rc': 3, None: 4}
+# Development builds (a checkout's -dev, CI's -ci.N) sort below every release of their version.
+STAGES = {'dev': -1, 'ci': -1, 'preview': 0, 'alpha': 1, 'beta': 2, 'rc': 3, None: 4}
 CHANNELS = {'preview': 0, 'alpha': 1, 'beta': 2, 'stable': 4}
-PATTERN = re.compile(r'v?(\d+)\.(\d+)\.(\d+)(?:-(preview|alpha|beta|rc)\.(\d+))?')
+PATTERN = re.compile(r'v?(\d+)\.(\d+)\.(\d+)(?:-(preview|alpha|beta|rc|ci)\.(\d+)|-(dev))?')
 
 
 def parse(text):
     match = PATTERN.fullmatch(text.strip())
     if not match:
         return None
-    major, minor, patch, stage, number = match.groups()
-    return (int(major), int(minor), int(patch), STAGES[stage], int(number or 0))
+    major, minor, patch, stage, number, dev = match.groups()
+    return (int(major), int(minor), int(patch), STAGES[stage or dev], int(number or 0))
 
 
 def channel(version):
@@ -66,9 +69,9 @@ def main():
     parser.add_argument('--channel', choices=['auto', *CHANNELS], default='auto')
     parser.add_argument('--releases-json', type=Path, help='offline release list (tests)')
     args = parser.parse_args()
-    current = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+    current = compute_version.current(ROOT)
     if parse(current) is None:
-        raise ValueError('VERSION is not a release version: ' + current)
+        raise ValueError('not a release or development version: ' + current)
     wanted = channel(current) if args.channel == 'auto' else args.channel
     releases = json.loads(args.releases_json.read_text(encoding='utf-8')) if args.releases_json else fetch()
     if not isinstance(releases, list):

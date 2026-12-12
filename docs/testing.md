@@ -86,7 +86,7 @@ prepares and runs the owned module of `tests/owned_module.py` with the packaged 
 (analysis, AOT, MSVC compilation, a session whose only thread returns), checks reuse of
 the library and session, refusals of invalid content and the offline update check, and
 drives the packaged launcher offscreen. CI (`.github/workflows/ci.yml`) runs this for
-six targets; `release.yml` publishes only from a tag equal to VERSION on main, and
+six targets; `release.yml` publishes only from a tag of the computed version on main, and
 `scripts/release_manifest.py` publishes only Windows x64, the one target with session
 adapters and original-software evidence. Neither uses games, firmware or keys.
 

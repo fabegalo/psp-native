@@ -1,9 +1,10 @@
-"""Release contracts without games, firmware or network: the single version source,
-version/channel ordering, the exported PSPRecomp cone check and the package verifier's refusals."""
+"""Release contracts without games, firmware or network: the version computed from Conventional
+Commits, version/channel ordering, the exported PSPRecomp cone check and the package verifier's refusals."""
 import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -23,18 +24,30 @@ def expect_error(function, text):
 
 
 def versions():
-    version = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
-    assert update.parse(version), 'VERSION must be MAJOR.MINOR.PATCH[-preview|alpha|beta|rc.N]'
-    # Every consumer reads VERSION; none keeps its own number.
+    # Every consumer computes the version or reads the VERSION that CI or a package wrote; none keeps a number.
+    tracked = subprocess.run(['git', '-C', str(ROOT), 'ls-files', 'VERSION'], capture_output=True, text=True, check=True)
+    assert not tracked.stdout, 'VERSION is written by CI and packages, never tracked'
     root_cmake = (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8')
-    assert 'file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PSP_NATIVE_VERSION' in root_cmake
-    assert '/../VERSION" PSP_NATIVE_VERSION' in (ROOT / 'launcher/CMakeLists.txt').read_text(encoding='utf-8')
-    assert "VERSION = (ROOT / 'VERSION')" in (ROOT / 'scripts/psp.py').read_text(encoding='utf-8')
+    for cmake in (root_cmake, (ROOT / 'launcher/CMakeLists.txt').read_text(encoding='utf-8')):
+        assert 'scripts/compute_version.py" --current' in cmake
+    assert 'VERSION = current_version()' in (ROOT / 'scripts/psp.py').read_text(encoding='utf-8')
     assert not re.search(r'project\([^)]*VERSION [0-9]', root_cmake)
+    # Each release title is the first line of its English notes.
+    for notes in sorted((ROOT / 'docs/releases').glob('*.md')):
+        version = notes.name.removesuffix('.md')
+        if version.endswith('.pt-BR'):
+            continue
+        assert update.parse(version) and update.parse(version)[3] >= 0, f'{notes.name} names no release version'
+        assert notes.with_name(version + '.pt-BR.md').is_file(), 'missing Portuguese release notes: ' + version
+        channel = {'preview': 'Technical Preview', 'alpha': 'Alpha Release', 'beta': 'Beta Release',
+                   'rc': 'Release Candidate'}.get(version.partition('-')[2].split('.')[0], 'Stable Release')
+        assert notes.read_text(encoding='utf-8').splitlines()[0] == f'# psp-native v{version} — {channel}', notes
     order = ['0.1.0-preview.1', '0.1.0-preview.2', '0.1.0-alpha.1', '0.1.0-beta.1', '0.1.0-rc.1', '0.1.0', '0.1.1-preview.1', '0.2.0']
     assert sorted(order, key=update.parse) == order
     assert [update.channel(v) for v in ('1.0.0-preview.1', '1.0.0-alpha.3', '1.0.0-rc.2', '1.0.0')] == ['preview', 'alpha', 'beta', 'stable']
     assert update.parse('v1.2') is None and update.parse('1.0.0-dev.1') is None
+    assert update.parse('0.2.0-ci.7') < update.parse('0.2.0-preview.1') and update.parse('0.2.0-dev') < update.parse('0.2.0')
+    assert update.channel('0.2.0-dev') == update.channel('0.2.0-ci.7') == 'preview'
     releases = [dict(tag_name='v0.1.0-preview.2', html_url='p'), dict(tag_name='v0.1.0-alpha.1', html_url='a'),
                 dict(tag_name='v0.2.0', draft=True), dict(tag_name='nightly'), dict(tag_name='v0.0.9', html_url='s')]
     assert update.newest(releases, '0.1.0-preview.1', 'preview')[0]['version'] == '0.1.0-alpha.1'
@@ -43,6 +56,63 @@ def versions():
     assert update.newest(releases, '0.1.0-preview.1', 'beta')[0]['version'] == '0.0.9', 'previews and alphas are not beta'
     latest, available = update.newest(releases, '0.1.0-preview.1', 'stable')
     assert latest['version'] == '0.0.9' and not available, 'an older stable is not an update'
+
+
+def computed_version():
+    """x360-native's rules on a synthetic history, the baseline a published release would
+    continue from, and the version a checkout or a package builds."""
+    import compute_version
+    with tempfile.TemporaryDirectory() as directory:
+        repo = Path(directory)
+
+        def git(*args):
+            return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                                   '-c', 'commit.gpgsign=false', *args], check=True, capture_output=True, text=True).stdout.strip()
+
+        def commit(message, expected, baseline=None):
+            git('commit', '-q', '--allow-empty', '-m', message)
+            version = compute_version.compute(repo, baseline=baseline)
+            assert version == expected, f'after {message.splitlines()[0]!r}: expected {expected}, got {version}'
+
+        git('init', '-q')
+        for message, expected in [
+                ('chore: initial layout', '0.0.0'), ('feat(core): first feature', '0.1.0'), ('fix: repair', '0.1.1'),
+                ('perf(launch): faster', '0.1.2'), ('docs: notes', '0.1.2'), ('Update readme', '0.1.2'),
+                ('fix:missing space is not conventional', '0.1.2'), ('Feat: wrong case is not conventional', '0.1.2'),
+                ('feat: second feature', '0.2.0'), ('fix(ui): after feature', '0.2.1'),
+                ('feat(api)!: breaking while major is zero', '0.3.0'),
+                ('refactor: footer breaking\n\nBREAKING CHANGE: changed contract', '0.4.0'),
+                ('chore: stabilize\n\nRelease-As: 1.0.0', '1.0.0'), ('fix: after stable', '1.0.1'),
+                ('feat!: breaking after stable', '2.0.0'), ('test: footer mention\n\nmentions BREAKING CHANGE: inline only', '2.0.0')]:
+            commit(message, expected)
+        git('checkout', '-q', '-b', 'side')
+        commit('feat: on side branch', '2.1.0')
+        git('checkout', '-q', '-')
+        commit('fix: on main', '2.0.1')
+        git('merge', '-q', '--no-ff', 'side', '-m', "Merge branch 'side'")
+        assert compute_version.compute(repo, baseline=None) in ('2.1.1', '2.1.0'), 'a merge replays both parents once'
+        # A release published before the computation is the baseline: its commit keeps that version.
+        baseline = (git('rev-parse', 'HEAD'), (0, 1, 0))
+        assert compute_version.compute(repo, baseline=baseline) == '0.1.0'
+        commit('fix: after the published release', '0.1.1', baseline)
+        commit('feat: next feature', '0.2.0', baseline)
+        expect_error(lambda: compute_version.compute(repo, 'HEAD~3', baseline), 'does not descend from the baseline')
+        git('commit', '-q', '--allow-empty', '-m', 'chore: go back\n\nRelease-As: 0.1.5')
+        expect_error(lambda: compute_version.compute(repo, baseline=baseline), 'does not advance')
+        # A checkout builds the computed version marked -dev (0.0.0-dev without a readable history, as
+        # x360-native does); CI and packages build the VERSION they wrote.
+        assert compute_version.current(repo) == '0.0.0-dev', 'the refused Release-As leaves no computed version'
+        git('reset', '-q', '--hard', 'HEAD~1')
+        assert compute_version.current(repo) == compute_version.compute(repo) + '-dev' == '2.2.0-dev'
+        (repo / 'VERSION').write_text('9.9.9-ci.1\n', encoding='utf-8')
+        assert compute_version.current(repo) == '9.9.9-ci.1'
+        (repo / 'VERSION').unlink()
+        assert compute_version.current(repo / 'missing') == '0.0.0-dev'
+    # Nothing was published before the computation, so the whole history replays from 0.0.0, as
+    # x360-native's compute-version.ps1 computes it (0.12.1 at the commit below).
+    assert compute_version.BASELINE is None
+    assert compute_version.compute(ROOT, '2d2a43024fa85e3b61574387eedfd30b2702478f') == '0.12.1'
+    assert update.parse(compute_version.compute(ROOT))
 
 
 def psprecomp_cone():
@@ -66,7 +136,7 @@ def psprecomp_cone():
 def package_verifier():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        version = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+        version = '0.1.0-preview.1'
         files = {'VERSION': version + '\n', 'LICENSE': 'BSD', 'THIRD_PARTY_NOTICES.md': '', 'README.md': '',
                  'README.pt-BR.md': '', 'CMakeLists.txt': '', 'deps.lock.json': '{}', 'scripts/psp.py': '',
                  'scripts/update.py': '', 'launcher/probe.py': '', 'licenses/PSPRecomp-MIT.txt': 'MIT',
@@ -109,6 +179,7 @@ def package_verifier():
 
 if __name__ == '__main__':
     versions()
+    computed_version()
     psprecomp_cone()
     package_verifier()
-    print('PASS: single version, channels, exported PSPRecomp cone and package verification')
+    print('PASS: computed version, channels, exported PSPRecomp cone and package verification')

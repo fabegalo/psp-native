@@ -1,10 +1,18 @@
 cmake_minimum_required(VERSION 3.24)
-# VERSION is the single release version: launcher, CLI, runtime, manifests, packages and tags.
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PSP_NATIVE_VERSION LIMIT_COUNT 1)
-if(NOT PSP_NATIVE_VERSION MATCHES "^([0-9]+[.][0-9]+[.][0-9]+)(-(preview|alpha|beta|rc)[.][0-9]+)?$")
-    message(FATAL_ERROR "VERSION must be MAJOR.MINOR.PATCH[-preview|alpha|beta|rc.N]")
+project(psp_native LANGUAGES CXX)
+# The version of the launcher, CLI, runtime, manifests, packages and tags comes from Conventional
+# Commits (scripts/compute_version.py). CI and packages write VERSION, which a package's
+# preparations read without looking for Python; a development tree computes it and marks it -dev.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PSP_NATIVE_VERSION LIMIT_COUNT 1)
+else()
+    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compute_version.py" --current
+        OUTPUT_VARIABLE PSP_NATIVE_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 endif()
-project(psp_native VERSION ${CMAKE_MATCH_1} LANGUAGES CXX)
+if(NOT PSP_NATIVE_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+(-(preview|alpha|beta|rc|ci)[.][0-9]+|-dev)?$")
+    message(FATAL_ERROR "The version must be MAJOR.MINOR.PATCH[-preview|alpha|beta|rc|ci.N|-dev]: ${PSP_NATIVE_VERSION}")
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -307,7 +315,7 @@ if(PSP_NATIVE_AOT_DIR)
     target_compile_definitions(psp-session PRIVATE PSP_NATIVE_VERSION="${PSP_NATIVE_VERSION}")
 endif()
 
-# Release contracts (VERSION, update channels, package verifier); no network, games or firmware.
+# Release contracts (computed version, update channels, package verifier); no network, games or firmware.
 find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
 if(Python3_FOUND)
     add_test(NAME release_contracts COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_contracts.py")

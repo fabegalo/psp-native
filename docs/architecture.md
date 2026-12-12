@@ -148,10 +148,17 @@ Microsoft C++ runtime. Its pins live in `release-tools.lock.json`, apart from
 invalidate a user's prepared libraries. A package never writes its own folder; user
 data lives in `%LOCALAPPDATA%\psp-native` (`PSP_NATIVE_DATA_DIR` overrides), so a newer
 package keeps the library, settings, firmware, Memory Stick, saves and compatible
-preparations. A newer VERSION relinks session binaries; it does not retranslate a
+preparations. A newer version relinks session binaries; it does not retranslate a
 library whose lock and recompiler are unchanged. CI builds and tests all six
 targets; only platforms with session adapters and recorded original-software
-execution (Windows x64) are published, from a tag equal to VERSION.
+execution (Windows x64) are published, from a tag of the computed version.
+
+The version comes from Conventional Commits: `scripts/compute_version.py` applies the
+rules of x360-native's `compute-version.ps1` to the whole history, since nothing was
+published before. A release tag is the computed version with its channel suffix; CI
+builds `<computed>-ci.<run>` and a checkout `<computed>-dev`. CI and
+`scripts/package.py` write `VERSION`, which CMake, the CLI, receipts, manifests, the
+launcher's About page and the updater read.
 
 ### MSVC floating-point model of the AOT core
 
