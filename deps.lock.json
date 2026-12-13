@@ -450,6 +450,17 @@
               "after_sha256": "58440deb83aa877338e885944ed62e90fa8565a0d75484e8812fb8d391131fa6"
             }
           ]
+        },
+        {
+          "path": "patches/psprecomp/0028-taken-callback-window.patch",
+          "sha256": "f23ca5d366512d80c46273caaa914c1059e68190be9b5a1495275d16b0665364",
+          "files": [
+            {
+              "path": "src/program_analysis.cpp",
+              "before_sha256": "2dcde9e310e061d1a5e8a4c68bd60d9d6ec8bfe8307c584385b2c91dd519d425",
+              "after_sha256": "797e5db7fcc07c30d5d98fcce0c983d22277a756b82c13b7e5638e4353b2708c"
+            }
+          ]
         }
       ],
       "source_sha256": {
@@ -471,7 +482,7 @@
         "src/elf32.cpp": "7ef2970020938280d8037865f856d54057eb969da2e619f8992aaf5230ef36af",
         "src/guest_memory.cpp": "2daa69410d74df7a4b25a9126ee973dd2ba21f1ad95a95fb7e4722b04e338143",
         "src/nid_registry.cpp": "e2a46eb4b24c010e8d17ec64c3939396ea29a0d60feee2879322f2524956bcf6",
-        "src/program_analysis.cpp": "2dcde9e310e061d1a5e8a4c68bd60d9d6ec8bfe8307c584385b2c91dd519d425",
+        "src/program_analysis.cpp": "797e5db7fcc07c30d5d98fcce0c983d22277a756b82c13b7e5638e4353b2708c",
         "src/runtime.cpp": "ad4841dfbea891be96a3fdf86741700f84df916d7f5043b6999bd042cb1bd74a",
         "src/sha256.cpp": "9e6a495ecdd79cc380b9a028b0b5b35445a055351d535cde0155d274f49e5d27",
         "tests/test_main.cpp": "1d9d0fd3e89e365ac4957e131f2827c3081f764c18e24d15995670142c48053f",

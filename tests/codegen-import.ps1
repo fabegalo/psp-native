@@ -125,6 +125,17 @@ try {
             throw 'Taken target must use the matching delay-slot register for a callback address'
         }
     }
+    # Taken successor sets another argument, then finishes the pointer in JAL's delay slot.
+    U32 0x124 (0x0C000000 -bor (0x08804200 -shr 2))
+    U32 0x128 0x24A54040;U32 0x12C 0x03E00008;U32 0x130 0
+    foreach ($move in @(0x00003025,0x00002825)) {
+        U32 0x120 $move
+        $generated = Generate "taken-call-$move"
+        $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+        if ($unit.Contains('L_08804040:') -ne ($move -eq 0x00003025)) {
+            throw 'Track a taken delay-slot pointer up to the call unless its register is overwritten'
+        }
+    }
     Write-Output 'Imports, VFPU transfers/packing, native targets, cache and signed immediate instruction contracts passed.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($root)

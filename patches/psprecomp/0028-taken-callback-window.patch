@@ -1,0 +1,54 @@
+--- a/src/program_analysis.cpp
++++ b/src/program_analysis.cpp
+@@ -267,6 +267,21 @@
+     // entry points. Scan a short straight-line window from every LUI as a
+     // conservative, architecture-wide supplement. Only values inside executable
+     // ranges become seeds, so data addresses and ordinary constants are ignored.
++    auto follow = [&](std::uint32_t pc, ConstantState &constants) {
++        for (std::size_t count = 0; count < 24u && is_executable_address(ranges, pc); ++count) {
++            const auto decoded = decode_allegrex(memory.load32(pc));
++            propagate_constant(decoded, pc, constants, seeds, ranges);
++            if (decoded.has_delay_slot()) {
++                if (is_executable_address(ranges, pc + 4u)) {
++                    const auto slot = decode_allegrex(memory.load32(pc + 4u));
++                    propagate_constant(slot, pc + 4u, constants, seeds, ranges);
++                }
++                break;
++            }
++            if (decoded.is_control_flow()) break;
++            pc += 4u;
++        }
++    };
+     for (const auto &range : ranges) {
+         for (std::uint32_t start = range.start; start + 4u <= range.end; start += 4u) {
+             const auto first = decode_allegrex(memory.load32(start));
+@@ -283,27 +298,14 @@
+                         ConstantState taken{};
+                         clear_all_constants(taken);
+                         propagate_constant(first, start, taken, seeds, ranges);
+-                        propagate_constant(decode_allegrex(memory.load32(target)), target, taken, seeds, ranges);
++                        follow(target, taken);
+                     }
+                 }
+             }
+ 
+             ConstantState constants{};
+             clear_all_constants(constants);
+-            std::uint32_t pc = start;
+-            for (std::size_t count = 0; count < 24u && is_executable_address(ranges, pc); ++count) {
+-                const auto decoded = decode_allegrex(memory.load32(pc));
+-                propagate_constant(decoded, pc, constants, seeds, ranges);
+-                if (decoded.has_delay_slot()) {
+-                    if (is_executable_address(ranges, pc + 4u)) {
+-                        const auto slot = decode_allegrex(memory.load32(pc + 4u));
+-                        propagate_constant(slot, pc + 4u, constants, seeds, ranges);
+-                    }
+-                    break;
+-                }
+-                if (decoded.is_control_flow()) break;
+-                pc += 4u;
+-            }
++            follow(start, constants);
+         }
+     }
+ }
