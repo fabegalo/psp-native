@@ -1,0 +1,17 @@
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -801,10 +801,11 @@
+             << "      const std::uint32_t vfpu_address = " << reg(d.rs) << " + static_cast<std::uint32_t>(" << offset << ");\n"
+             << "      if ((vfpu_address & 15u) || !rt.memory().contains(vfpu_address, 16u)) { rt.stop(\"Invalid VFPU quad store range/alignment\"); return; }\n";
+         if (d.word & 2u) {
+-            out << "      if (!(vfpu_address & 0x40000000u) && (vfpu_address & 0xe0000000u) != 0xa0000000u) { rt.stop(\"Cached VFPU writeback contract requires implementation\"); return; }\n"
+-                << "      std::array<std::uint8_t, 16> vfpu_bytes{};\n"
++            // Respect the guest alias. A physical-only store can be overwritten
++            // by the dirty CPU line containing the adjacent allocation.
++            out << "      std::array<std::uint8_t, 16> vfpu_bytes{};\n"
+                 << "      for (unsigned i = 0; i < 4; ++i) { const auto bits = std::bit_cast<std::uint32_t>(vfpu_value[i]); for (unsigned b = 0; b < 4; ++b) vfpu_bytes[i * 4 + b] = static_cast<std::uint8_t>(bits >> (8 * b)); }\n"
+-                << "      rt.memory().device_copy_in(vfpu_address, vfpu_bytes); }\n";
++                << "      rt.memory().copy_in(vfpu_address, vfpu_bytes); }\n";
+             break;
+         }
+         out << "      rt.memory().aot_store32(vfpu_address + 0u, std::bit_cast<std::uint32_t>(vfpu_value[0]));\n"

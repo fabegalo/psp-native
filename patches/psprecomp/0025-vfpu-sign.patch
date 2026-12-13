@@ -1,0 +1,70 @@
+--- a/include/psprecomp/decoder.hpp
++++ b/include/psprecomp/decoder.hpp
+@@ -18,7 +18,7 @@
+     AddS, SubS, MulS, DivS, SqrtS, AbsS, MovS, NegS,
+     RoundWS, TruncWS, CeilWS, FloorWS, CvtWS, CvtSW, FpuCompare,
+     Bc1f, Bc1t, Bc1fl, Bc1tl, Bvf, Bvt, Bvfl, Bvtl,
+-    Mfv, Mtv, Vpfx, Viim, Vfim, Vh2f, Vf2h, Vf2i, Vi2f, Vx2i, Vi2x, VmidT, Vmmov, VfpuMatrixInit, Vidt, Vcst, Vocp, VfpuHorizontal, Vrot, Vtfm, VfpuVectorInit, VfpuVec3, Vscl, Vdot, Vhdp, Vcmp, Vminmax, VfpuCompare3, Vcmov, VfpuUnary, Vmmul, Vmscl, VcrossQuat, Lvs, Svs, Lvq, Svq,
++    Mfv, Mtv, Vpfx, Viim, Vfim, Vh2f, Vf2h, Vf2i, Vi2f, Vx2i, Vi2x, VmidT, Vmmov, VfpuMatrixInit, Vidt, Vcst, Vsgn, Vocp, VfpuHorizontal, Vrot, Vtfm, VfpuVectorInit, VfpuVec3, Vscl, Vdot, Vhdp, Vcmp, Vminmax, VfpuCompare3, Vcmov, VfpuUnary, Vmmul, Vmscl, VcrossQuat, Lvs, Svs, Lvq, Svq,
+     Syscall,
+     Vflush,
+     Vfpu,
+--- a/src/decoder.cpp
++++ b/src/decoder.cpp
+@@ -326,6 +326,9 @@
+         } else if (group == 21u) {
+             d.kind = OpcodeKind::Vcmov;
+             d.mnemonic = ((word >> 19u) & 1u) == 0u ? "vcmovt" : "vcmovf";
++        } else if (group == 2u && operation == 10u) {
++            d.kind = OpcodeKind::Vsgn;
++            d.mnemonic = "vsgn";
+         } else if (group == 2u && operation == 4u) {
+             d.kind = OpcodeKind::Vocp;
+             d.mnemonic = "vocp";
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -593,6 +593,12 @@
+         const std::uint32_t immediate = (d.word >> 16u) & 31u;
+         out << "    ctx.execute_vfpu_vrot(" << destination << "u, " << source << "u, "
+             << length << "u, " << immediate << "u);\n";
++        break;
++    }
++    case psprecomp::OpcodeKind::Vsgn: {
++        const auto length = 1u + ((d.word >> 7u) & 1u) + ((d.word >> 14u) & 2u);
++        out << "    ctx.execute_vfpu_vsgn(" << (d.word & 127u) << "u, "
++            << ((d.word >> 8u) & 127u) << "u, " << length << "u);\n";
+         break;
+     }
+     case psprecomp::OpcodeKind::Vocp: {
+--- a/include/psprecomp/allegrex_context.hpp
++++ b/include/psprecomp/allegrex_context.hpp
+@@ -1176,6 +1176,29 @@
+         write_vfpu_vector_with_destination_prefix(value, destination_register, length);
+     }
+ 
++    void execute_vfpu_vsgn(std::uint32_t destination, std::uint32_t source,
++                           std::uint32_t length) noexcept {
++        if (!length || length > 4u) return;
++        // T selects constant zero, retaining the alternate constant bank and negation.
++        const auto saved = vfpu_ctrl[1];
++        vfpu_ctrl[1] = (saved & ~0xffu) | 0xf000u;
++        float reference[4]{};
++        apply_vfpu_source_prefix(reference, 4u, 1u);
++        vfpu_ctrl[1] = saved;
++        float lanes[4]{};
++        read_vfpu_vector(lanes, source, length);
++        for (auto i = length; i < 4u; ++i) lanes[i] = reference[i];
++        apply_vfpu_source_prefix(lanes, 4u, 0u);
++        for (auto i = 0u; i < length; ++i) {
++            // Keep the original NaN sign. Both signed zeros and subnormals map to +0.
++            auto bits = std::bit_cast<std::uint32_t>(lanes[i]);
++            if ((bits & 0x7fffffffu) <= 0x7f800000u)
++                bits = std::bit_cast<std::uint32_t>(lanes[i] - reference[i]);
++            lanes[i] = (bits & 0x7f800000u) == 0u ? 0.0f : (bits >> 31u ? -1.0f : 1.0f);
++        }
++        write_vfpu_vector_with_destination_prefix(lanes, destination, length);
++    }
++
+     void execute_vfpu_vocp(std::uint32_t destination_register, std::uint32_t source_register,
+                            std::uint32_t length) noexcept {
+         if (length == 0u || length > 4u) return;

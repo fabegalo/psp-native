@@ -15,6 +15,12 @@ int main() {
         memory.cache_operation(0x1a,address);require(memory.device_load32(address)==2);
         memory.device_store32(address,3);require(memory.load32(address)==2);
         memory.cache_operation(0x19,address);require(memory.load32(address)==3);
+        memory.cache_operation(0x19,address);
+        memory.cache_operation(0x1e,address+63);
+        memory.device_store32(address,9);
+        require(memory.load32(address)==3);
+        memory.store32(address,7);memory.cache_operation(0x1e,address);
+        require(memory.load32(address)==7&&memory.device_load32(address)==9);
         memory.aot_store32(address,4);memory.device_store32(address,5);
         memory.cache_operation(0x1b,address);require(memory.device_load32(address)==4&&memory.load32(address)==4);
         memory.aot_store8(address+63,0xab);fast.aot_store16(address+64,0x1234);memory.store32(address+126,0xdeadbeef);
@@ -23,12 +29,38 @@ int main() {
         memory.store8(address,7);memory.aot_copy_lz_match(address+1,address,130);
         require(memory.load8(address+130)==7&&memory.device_load8(address+130)!=7);
         memory.dcache_all(true,true);require(memory.device_load8(address+130)==7);
+        {
+            constexpr unsigned target=address+0x410;
+            std::array<std::uint8_t,16> quad{1,2,3,4};
+            quad[15]=0xff;
+            memory.store32(target,0x12345678);
+            memory.device_copy_in(target,quad);
+            require(memory.load32(target)==0x12345678&&memory.device_load32(target)==0x04030201);
+            memory.cache_operation(0x1b,target);
+            require(memory.device_load32(target)==0x12345678);
+            memory.device_copy_in(target,quad);
+            require(memory.load32(target)==0x04030201&&memory.load8(target+15)==0xff);
+            // A CPU store in the same line must not resurrect pre-VFPU contents.
+            memory.store32(target+16,0xdeadbeef);
+            quad[0]=0x55;memory.copy_in(target,quad);
+            memory.cache_operation(0x1b,target);
+            require(memory.device_load32(target)==0x04030255&&memory.device_load32(target+16)==0xdeadbeef);
+            quad[0]=0x66;memory.copy_in(target|0x40000000,quad);
+            require(memory.device_load32(target)==0x04030266);
+        }
         std::array<std::uint8_t,128> input{};input.fill(42);memory.copy_in(address+17,input);
         std::array<std::uint8_t,128> output{};memory.copy_out(address+17,output);require(output==input);
         memory.zero(address+31,80);memory.dcache_all(true,true);
         for(unsigned i=0;i<128;++i)require(memory.device_load8(address+17+i)==(i>=14&&i<94?0:42));
         require(!memory.raw_pointer(address,4)&&!std::as_const(memory).raw_pointer(address,4)&&memory.raw_pointer(address|0x40000000,4));
+        memory.cache_operation(0x1e,address);
+        const auto writes=memory.cache_statistics().writebacks;
+        memory.cache_operation(0x18,address+8);
+        memory.cache_operation(0x1a,address);
+        require(memory.cache_statistics().writebacks==writes+1);
         memory.protect_executable(address+256,64);bool rejected=false;
+        try{memory.cache_operation(0x18,address+287);}catch(const std::exception&){rejected=true;}require(rejected);
+        rejected=false;
         try{fast.aot_store32(address+256,123);}catch(const std::exception&){rejected=true;}require(rejected);
         rejected=false;try{memory.device_store32(address+256,123);}catch(const std::exception&){rejected=true;}require(rejected);
         rejected=false;try{memory.cache_operation(0x1f,address);}catch(const std::exception&){rejected=true;}require(rejected);

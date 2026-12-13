@@ -1,0 +1,15 @@
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -613,6 +613,12 @@
+         // No compiled instruction can be cached outside the protected prepared-code ranges.
+         if(overlaps_code(canonical(address)&~63u,64))throw Error("Active instruction-cache invalidation requires verified code generations");
+         memory_barrier();break;
++    case 0x18: // Create Dirty Exclusive. Contents on a miss are unspecified.
++        if(cached(address)) {
++            check_code_write(canonical(address)&~63u,64);
++            cache_line(address).dirty=true;
++        }
++        break;
+     case 0x19:dcache_range(address,1,false,true);break;
+     case 0x1a:dcache_range(address,1,true,false);break;
+     case 0x1b:dcache_range(address,1,true,true);break;

@@ -67,11 +67,15 @@ try {
         $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
         if (-not $unit.Contains('ctx.pc = 0x0880C000u') -or $unit.Contains('&recomp_unit_0002')) { throw 'Unprepared target must use exact native lookup with its real PC' }
     }
-    foreach ($item in @(@(0xBE5B0000L,'cache_operation(27u, ctx.gpr[18]'),@(0xF8000002L,'device_copy_in(vfpu_address, vfpu_bytes)'))) {
+    foreach ($item in @(@(0xBE5B0000L,'cache_operation(27u, ctx.gpr[18]'),@(0xF8000002L,'rt.memory().copy_in(vfpu_address, vfpu_bytes)'))) {
         U32 0x100 $item[0]
         $generated = Generate "cache-$($item[0])"
         $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
         if (-not $unit.Contains($item[1])) { throw 'Cache/writeback instruction lost its explicit runtime contract' }
+        if ($item[0] -eq 0xF8000002L -and ($unit.Contains('Cached VFPU writeback') -or
+                -not $unit.Contains('Invalid VFPU quad store range/alignment'))) {
+            throw 'Streaming quad stores must accept cached aliases and still validate alignment and range'
+        }
     }
     foreach ($item in @(@(0xFFFF0000L,'ctx.eat_vfpu_prefixes(); // vnop'),@(0xFFFF0320L,'memory_barrier(); // vflush/vsync retain'),@(0xFFFF040DL,'memory_barrier(); // vflush/vsync retain'))) {
         U32 0x100 $item[0]
@@ -87,6 +91,25 @@ try {
     $generated = Generate 'vfpu-integer-pack'
     $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
     if (-not $unit.Contains('ctx.execute_vfpu_vi2x(0u, 0u, 4u, 0u)')) { throw 'VFPU integer packing lost its generic lowering' }
+    foreach ($item in @(@(0xD04A0020L,'ctx.execute_vfpu_vsgn(32u, 0u, 1u)'),@(0xD04A8182L,'ctx.execute_vfpu_vsgn(2u, 1u, 4u)'))) {
+        U32 0x100 $item[0]
+        $generated = Generate "vsgn-$($item[0])"
+        $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+        if (-not $unit.Contains($item[1])) { throw 'VSGN register or vector length mismatch' }
+    }
+    # BNE delay-slot LUI and the taken ADDIU form a callback pointer.
+    # Neither the fallthrough nor the branch itself jumps to the callback.
+    U32 0x63C 0x60
+    U32 0x100 0x14800007;U32 0x104 0x3C050880
+    U32 0x124 0x03E00008;U32 0x140 0x03E00008
+    foreach ($low in @(0x24A54040,0x24C54040)) {
+        U32 0x120 $low
+        $generated = Generate "taken-pointer-$low"
+        $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+        if ($unit.Contains('L_08804040:') -ne ($low -eq 0x24A54040)) {
+            throw 'Taken target must use the matching delay-slot register for a callback address'
+        }
+    }
     Write-Output 'Imports, VFPU transfers/packing, native targets, cache and signed immediate instruction contracts passed.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($root)

@@ -1,0 +1,23 @@
+--- a/src/program_analysis.cpp
++++ b/src/program_analysis.cpp
+@@ -273,4 +273,20 @@
+             if (first.kind != OpcodeKind::Lui || first.rt == 0u) continue;
+ 
++            // A LUI in a branch delay slot also reaches the taken successor.
++            // Carry only that definition, without merging unrelated predecessor state.
++            if (start > range.start) {
++                const auto branch = decode_allegrex(memory.load32(start - 4u));
++                if (is_conditional_branch(branch.kind) || branch.kind == OpcodeKind::J) {
++                    const auto target = branch.kind == OpcodeKind::J
++                        ? direct_jump_target(start - 4u, branch) : branch_target(start - 4u, branch);
++                    if (is_executable_address(ranges, target)) {
++                        ConstantState taken{};
++                        clear_all_constants(taken);
++                        propagate_constant(first, start, taken, seeds, ranges);
++                        propagate_constant(decode_allegrex(memory.load32(target)), target, taken, seeds, ranges);
++                    }
++                }
++            }
++
+             ConstantState constants{};
+             clear_all_constants(constants);

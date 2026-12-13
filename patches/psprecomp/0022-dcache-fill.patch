@@ -1,0 +1,12 @@
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -616,6 +616,9 @@
+     case 0x19:dcache_range(address,1,false,true);break;
+     case 0x1a:dcache_range(address,1,true,false);break;
+     case 0x1b:dcache_range(address,1,true,true);break;
++    case 0x1e: // D-cache fill, without locking or discarding an existing dirty line.
++        if(cached(address))(void)cache_line(address);
++        break;
+     default:throw Error("Unsupported Allegrex CACHE operation "+hex32(operation));
+     }
+ }
