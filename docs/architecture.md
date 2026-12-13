@@ -185,6 +185,9 @@ interactive selection require their own verified behavior.
 On 2026-12-13 the maintainer approved offline AOT preparation of the
 original savedata dialog and its firmware dependencies within the same PSP,
 alongside approved HLE. Slot selection must use the original firmware UI.
+The same approval covers shared HLE for the required kernel and VSH services
+behind the original AOT dialog, PAF and slot-selection logic. Protected writes
+remain unavailable until verified.
 
 ### A13: shared kernel startup services
 

@@ -76,7 +76,7 @@ std::uint64_t Kernel::now() const {return std::chrono::duration_cast<std::chrono
 void Kernel::bind(std::string library,unsigned nid,std::string name,std::function<void()> function) {
     const auto label=library+"::"+name;
     const auto cost=library=="sceAtrac3plus"||library=="sceSasCore"||library=="sceAudio"?Cost::Audio:library=="sceMpeg"?Cost::Video
-        :library=="IoFileMgrForUser"||library=="sceUmdUser"?Cost::Io:library=="ThreadManForUser"||library=="SysMemUserForUser"||library=="UtilsForUser"||library=="Kernel_Library"||library=="InterruptManager"?Cost::Kernel:Cost::Other;
+        :library=="IoFileMgrForUser"||library=="sceUmdUser"?Cost::Io:library=="ThreadManForUser"||library=="ThreadManForKernel"||library=="SysMemUserForUser"||library=="UtilsForUser"||library=="Kernel_Library"||library=="InterruptManager"?Cost::Kernel:Cost::Other;
     const auto slot=hle_names.size();hle_names.push_back(label);hle_calls.push_back(0);idle_waits.push_back(0);
     machine.register_hle(std::move(library),nid,[this,label,cost,slot,function=std::move(function)](auto&,auto& cpu) {
         ++hle_calls[slot];
@@ -389,7 +389,17 @@ void Kernel::register_services() {
         }
         const auto text=output.str();if(text.size()>4096) throw psprecomp::Error("Guest printf budget exceeded");std::cout<<text;result(text.size());
     });
-    auto tm=[this](unsigned nid,const char* name,std::function<void()> fn){bind("ThreadManForUser",nid,name,std::move(fn));};
+    auto tm=[this](unsigned nid,const char* name,std::function<void()> fn){
+        // Shared ThreadMan exports imported by utility.prx and chnnlsv.prx.
+        // Kernel-only operations still require their own ABI and privilege checks.
+        switch(nid){
+        case 0x293B45B8: case 0x369ED59D: case 0xCEADEB47:
+        case 0xD6DA4BA1: case 0x3F53E640: case 0x4E3A1105: case 0x28B6489C:
+        case 0x55C20A00: case 0x1FB15A32: case 0x812346E4: case 0x402FCF22: case 0xEF9E4C70:
+            bind("ThreadManForKernel",nid,name,fn);
+        }
+        bind("ThreadManForUser",nid,name,std::move(fn));
+    };
     tm(0x446D8DE6,"sceKernelCreateThread",[this]{result(new_thread(memory.read_c_string(arg(0),32),arg(1),arg(2),arg(3),arg(4)));});
     tm(0xF475845D,"sceKernelStartThread",[this]{
         auto it=threads_.find(arg(0));if(it==threads_.end()){result(bad_thread);return;}

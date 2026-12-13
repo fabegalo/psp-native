@@ -21,6 +21,15 @@ int main() {
         const auto thread_id=cpu.gpr[2];
         runtime.invoke_import("Kernel_Library",0x293B45B8,cpu);
         require(!runtime.stopped()&&thread_id&&cpu.gpr[2]==thread_id);
+        runtime.invoke_import("ThreadManForKernel",0x293B45B8,cpu);
+        require(!runtime.stopped()&&cpu.gpr[2]==thread_id);
+        cpu.gpr[4]=args;cpu.gpr[5]=0;cpu.gpr[6]=0;cpu.gpr[7]=1;
+        runtime.invoke_import("ThreadManForKernel",0xD6DA4BA1,cpu);
+        const auto sema=cpu.gpr[2];require(sema&&sema<0x80000000);
+        cpu.gpr[4]=sema;cpu.gpr[5]=1;cpu.gpr[6]=0;
+        runtime.invoke_import("ThreadManForUser",0x3F53E640,cpu);require(cpu.gpr[2]==0);
+        runtime.invoke_import("ThreadManForKernel",0x4E3A1105,cpu);require(cpu.gpr[2]==0);
+        runtime.invoke_import("ThreadManForKernel",0x28B6489C,cpu);require(cpu.gpr[2]==0);
         require(memory.load32(local+4)==0 && memory.load32(local+192)==psprecomp::runtime_thread_uid());
         require(memory.load32(local+248)==UINT32_MAX && memory.load32(local+252)==UINT32_MAX);
         require(memory.load32(memory.load32(local+200))==psprecomp::runtime_thread_uid());
