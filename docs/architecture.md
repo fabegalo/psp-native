@@ -161,6 +161,18 @@ was removed. The active renderer is the owned software GE; reintroducing Direct3
 requires a new explicit request. Restore and visually verify the previous runtime
 and diagnostic AOT combination before qualifying further performance changes.
 
+### A11: Vulkan evaluation
+
+On 2026-12-13 the maintainer approved testing Vulkan on the RTX 4070 with
+quick offline AOT, one PSP memory image and the software GE as the pixel
+reference. Compare effects, synchronization and gameplay timing before any
+default change. This approval does not extend to Direct3D.
+
+An isolated compute replay of 27,619 triangles from one combat list matched
+software coverage, 16-bit depth and pre-texture RGBA at all 6,130,710 sample
+positions. The replay excludes texture lookup, fragment tests, blending and
+live memory synchronization. The session still renders in software.
+
 ### A6: GE thread concurrent with the guest CPU
 
 Approved by the maintainer on 2026-12-09 after the gameplay profile showed guest
