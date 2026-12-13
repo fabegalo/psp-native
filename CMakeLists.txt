@@ -322,7 +322,11 @@ if(PSP_NATIVE_AOT_DIR)
             # /w14883 reports any unit still too large for MSVC's optimizer (C4883).
             target_compile_options(psp_prepared_module PRIVATE /MP6 /w14883 /fp:strict)
             if(PSP_NATIVE_AOT_OPTIMIZATION STREQUAL "diagnostic")
-                target_compile_options(psp_prepared_module PRIVATE /Od /Ob0)
+                # Amortize parsing the runtime headers across generated units.
+                # Keep the original functions, entry tables and strict FP model.
+                set_target_properties(psp_prepared_module PROPERTIES
+                    UNITY_BUILD ON UNITY_BUILD_MODE BATCH UNITY_BUILD_BATCH_SIZE 32)
+                target_compile_options(psp_prepared_module PRIVATE /Od /Ob0 /bigobj)
             else()
                 target_compile_options(psp_prepared_module PRIVATE $<$<CONFIG:Release>:/O2>)
             endif()

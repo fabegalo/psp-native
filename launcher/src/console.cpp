@@ -28,7 +28,7 @@ const QVariantMap kSessionDefaults{{QStringLiteral("model"), QStringLiteral("psp
                                    {QStringLiteral("scale"), 2},
                                    {QStringLiteral("volume"), 100},
                                    {QStringLiteral("captures"), false},
-                                   {QStringLiteral("optimization"), QStringLiteral("release")},
+                                   {QStringLiteral("optimization"), QStringLiteral("auto")},
                                    {QStringLiteral("jobs"), QStringLiteral("auto")}};
 } // namespace
 
@@ -135,7 +135,7 @@ bool session_setting_valid(const QString& key, const QVariant& value) {
     if (key == QLatin1String("scale")) return number >= 1 && number <= 4;
     if (key == QLatin1String("volume")) return value.canConvert<int>() && number >= 0 && number <= 100;
     if (key == QLatin1String("captures")) return value.typeId() == QMetaType::Bool;
-    if (key == QLatin1String("optimization")) return text == QLatin1String("release") || text == QLatin1String("diagnostic");
+    if (key == QLatin1String("optimization")) return text == QLatin1String("auto") || text == QLatin1String("release") || text == QLatin1String("diagnostic");
     if (key == QLatin1String("jobs")) return text == QLatin1String("auto") || (number >= 1 && number <= 16);
     return false;
 }

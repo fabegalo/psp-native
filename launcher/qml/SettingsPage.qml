@@ -138,13 +138,13 @@ Flickable {
                 SettingRow {
                     Layout.fillWidth: true
                     title: qsTr("Native code optimization")
-                    description: qsTr("Release is what the measured results use. Diagnostic keeps more checks and compiles faster but runs slower.")
+                    description: qsTr("Automatic reuses verified Release code when available. Otherwise it uses Diagnostic for faster preparation. Release takes longer to prepare and may run faster.")
                     iconName: "cpu"
                     AppComboBox {
                         textRole: "label"
                         valueRole: "key"
-                        model: [{ key: "release", label: qsTr("Release") }, { key: "diagnostic", label: qsTr("Diagnostic") }]
-                        currentIndex: Launcher.sessionSettings.optimization === "diagnostic" ? 1 : 0
+                        model: [{ key: "auto", label: qsTr("Automatic") }, { key: "release", label: qsTr("Release") }, { key: "diagnostic", label: qsTr("Diagnostic") }]
+                        currentIndex: Launcher.sessionSettings.optimization === "diagnostic" ? 2 : Launcher.sessionSettings.optimization === "release" ? 1 : 0
                         onActivated: Launcher.setSessionSetting("optimization", currentValue)
                     }
                 }

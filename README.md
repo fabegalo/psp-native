@@ -204,8 +204,11 @@ without desktop focus; normal keyboard/gamepad input resumes when the hold expir
 See [controller automation](docs/testing.md#controller-automation) for the local command
 format and `scripts/send-input.ps1`. It does not change original game logic.
 
-Offline preparation defaults to `--optimization release` (`/O2`), with `diagnostic`
-available for `/Od /Ob0`. The selected mode is recorded in the new receipt. A
+The launcher and `scripts/psp.py` default to automatic preparation (`--optimization auto`).
+They prefer a verified Release library, then a verified Diagnostic library. A new
+build uses Diagnostic (`/Od /Ob0`) with MSVC compiling up to 32 generated files per
+batch. Select Release (`/O2`) for a longer build that may run faster. Saved choices
+are preserved. The receipt records the actual mode. A
 dependency-lock change requires a new preparation; existing libraries and receipts are
 preserved rather than relabeled. See the [approved architecture](docs/architecture.md#approved-decisions)
 and [acceptance criteria](docs/testing.md).

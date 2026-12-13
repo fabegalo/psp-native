@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -15,6 +16,46 @@ import psp
 
 
 class Containers(unittest.TestCase):
+    def test_automatic_library_selection(self):
+        with tempfile.TemporaryDirectory(prefix='psp-library-') as tmp, \
+                patch.object(psp, 'LOCAL', Path(tmp)), contextlib.redirect_stdout(io.StringIO()):
+            module = Path(tmp) / 'entry.elf'
+            module.write_bytes(b'input')
+            digest = psp.sha_file(module)
+            base = '0x08804000'
+
+            def select(mode):
+                return psp.prepare_library('unused', module, digest, mode, base, 1)
+
+            # Stop before any external tool. The cache key must use the concrete mode.
+            with patch.object(psp, 'configure', side_effect=InterruptedError) as configure:
+                with self.assertRaises(InterruptedError):
+                    select('auto')
+                configure.assert_called_once_with('unused', optimization='diagnostic')
+            diagnostic, = (Path(tmp) / 'prepared').iterdir()
+            release = diagnostic.parent / 'other'
+            lock = psp.ROOT / 'deps.lock.json'
+            for directory, mode in [(release, 'release'), (diagnostic, 'diagnostic')]:
+                (directory / 'generated').mkdir(parents=True)
+                (directory / 'generated/generated_registry.cpp').touch()
+                (directory / 'module.elf').write_bytes(module.read_bytes())
+                library = directory / 'module.lib'
+                library.write_bytes(mode.encode())
+                psp.write_json(directory / 'receipt.json', dict(
+                    schema_version=1, stage='compiled_module', host='windows-x64',
+                    configuration='Release', source_module_sha256=digest, load_base=base,
+                    aot_optimization=mode, fp_model=psp.FP_MODEL, artifact_sha256=psp.sha_file(library),
+                    recompiler_revision=json.loads(lock.read_text(encoding='utf-8'))['dependencies'][0]['revision'],
+                    integration_inputs=[dict(path=lock.name, sha256=psp.sha_file(lock))]))
+            self.assertEqual(select('auto'), (release, False))
+            self.assertEqual(select('diagnostic'), (diagnostic, False))
+            (release / 'module.lib').write_bytes(b'damaged')
+            self.assertEqual(select('auto'), (diagnostic, False))
+            with patch.object(psp, 'configure', side_effect=InterruptedError) as configure:
+                with self.assertRaises(InterruptedError):
+                    select('release')
+                configure.assert_called_once_with('unused', optimization='release')
+
     def test_preparation(self):
         with tempfile.TemporaryDirectory(prefix='psp-container-') as root:
             work = Path(root) / 'ação-玩家'

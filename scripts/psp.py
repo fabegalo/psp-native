@@ -347,10 +347,16 @@ def prepare_library(cmake, module, module_sha, optimization, load_base, jobs, so
     lock_sha, revision = sha_file(ROOT / 'deps.lock.json'), lock['dependencies'][0]['revision']
     root = LOCAL / 'prepared'
     root.mkdir(parents=True, exist_ok=True)
-    for receipt in sorted(root.glob('*/receipt.json'), key=lambda p: p.stat().st_mtime, reverse=True):
-        if library_matches(receipt.parent, module_sha, optimization, load_base, lock_sha, revision):
-            print('Reusing verified AOT library:', receipt.parent, flush=True)
-            return receipt.parent, False
+    receipts = sorted(root.glob('*/receipt.json'), key=lambda p: p.stat().st_mtime, reverse=True)
+    modes = ('release', 'diagnostic') if optimization == 'auto' else (optimization,)
+    for mode in modes:
+        for receipt in receipts:
+            if library_matches(receipt.parent, module_sha, mode, load_base, lock_sha, revision):
+                print('Reusing verified AOT library:', receipt.parent, flush=True)
+                return receipt.parent, False
+    if optimization == 'auto':
+        optimization = 'diagnostic'
+        print('No verified library found. Preparing diagnostic AOT.', flush=True)
     # One deterministic folder per input set: a failed preparation resumes where it stopped.
     work = root / sha_text(dict(module=module_sha, lock=lock_sha, optimization=optimization, base=load_base, fp=FP_MODEL))[:32]
     if (work / 'receipt.json').exists():
@@ -491,7 +497,8 @@ def main():
     parser.add_argument('--version', action='version', version='psp-native ' + VERSION)
     parser.add_argument('command', choices=['identify', 'import', 'prepare', 'play'])
     parser.add_argument('content', type=Path, help='ISO, PBP, ELF or PRX file')
-    parser.add_argument('--optimization', choices=['release', 'diagnostic'], default='release')
+    parser.add_argument('--optimization', choices=['auto', 'release', 'diagnostic'], default='auto',
+                        help='auto prefers verified Release code and uses diagnostic AOT for a cold build')
     parser.add_argument('--load-base', type=lambda v: int(v, 0), default=DEFAULT_LOAD_BASE)
     parser.add_argument('--jobs', type=int, default=max(1, min(4, (os.cpu_count() or 2) // 2)), help='parallel compiler processes')
     parser.add_argument('--model', choices=list(MODELS), default='psp-1000')

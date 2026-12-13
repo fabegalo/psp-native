@@ -258,8 +258,10 @@ The third patch sends targets absent from the prepared entry map through exact
 native lookup with their original PC; it never names a nonexistent C++ unit or
 falls back to interpreting instructions. An unresolved target remains an explicit
 runtime stop. These patches repair shared code generation, not game logic.
-Generated module libraries use `/O2` on MSVC by default (`-Optimization diagnostic`
-selects `/Od /Ob0`); optimized builds remain unqualified. Completed preparation transactions are preserved;
+The legacy `prepare.ps1` uses `/O2` by default. Automatic preparation in the launcher
+and Python CLI prefers verified Release output, then verified Diagnostic output.
+Cold automatic builds use Diagnostic (`/Od /Ob0` on MSVC, 32 generated files per
+unity batch). Both modes retain strict FP and distinct receipts. Completed preparation transactions are preserved.
 `prepare.ps1 -Resume <local-cache-directory>` resumes only unfinished local work
 after checking its source identity. Tools are rebuilt incrementally before generation,
 and receipts record their hashes and reject changes to integration inputs mid-run.

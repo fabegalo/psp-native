@@ -212,8 +212,12 @@ tempo solicitado, sem depender do foco da janela; teclado/gamepad voltam ao ence
 o comando. Consulte [automação de controles](docs/testing.md#controller-automation)
 para o formato local e `scripts/send-input.ps1`. A lógica original do jogo é preservada.
 
-A preparação offline usa `--optimization release` (`/O2`) por padrão, com `diagnostic`
-disponível para `/Od /Ob0`. O modo escolhido fica registrado no novo recibo. Alterar o
+O launcher e `scripts/psp.py` usam a preparação automática (`--optimization auto`) por
+padrão. Reutilizam uma biblioteca Release verificada ou, na ausência dela, uma
+biblioteca Diagnóstico verificada. A primeira compilação usa Diagnóstico (`/Od /Ob0`)
+com até 32 arquivos gerados por grupo no MSVC. Release (`/O2`) demora mais para
+preparar e pode rodar mais rápido. As preferências salvas são preservadas.
+O recibo registra o modo efetivo. Alterar o
 lock de dependências exige nova preparação; bibliotecas e recibos anteriores são
 preservados, sem trocar sua identificação. Consulte a
 [arquitetura aprovada](docs/architecture.md#approved-decisions) e os [critérios de aceitação](docs/testing.md).

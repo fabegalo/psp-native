@@ -279,7 +279,7 @@
   "Reduce motion": "Reduzir movimento",
   "Region": "Região",
   "Release": "Release",
-  "Release is what the measured results use. Diagnostic keeps more checks and compiles faster but runs slower.": "Release é o que os resultados medidos usam. Diagnóstico mantém mais verificações e compila mais rápido, mas roda mais devagar.",
+  "Automatic reuses verified Release code when available. Otherwise it uses Diagnostic for faster preparation. Release takes longer to prepare and may run faster.": "O modo automático reutiliza o código Release verificado quando disponível. Caso contrário, usa Diagnóstico para agilizar a preparação. Release leva mais tempo para preparar e pode rodar mais rápido.",
   "Remove": "Remover",
   "Remove from favorites": "Remover dos favoritos",
   "Remove from library": "Remover da biblioteca",
