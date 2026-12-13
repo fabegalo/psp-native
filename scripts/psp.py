@@ -457,6 +457,16 @@ def lanes(value):
     return str(max(1, min(8, (os.cpu_count() or 2) - 2)))
 
 
+def session_ending(lines):
+    ending = ''
+    for line in lines:
+        print(line, end='', flush=True)
+        # The Vulkan destructor prints counters after the guest stop reason.
+        if line.strip() and not line.startswith('Vulkan GE: batches='):
+            ending = line
+    return ending.strip()
+
+
 def play(args):
     if not MODELS[args.model]:
         raise ValueError(f'The {args.model} hardware profile is not implemented yet; use psp-1000')
@@ -482,16 +492,13 @@ def play(args):
     print('+', subprocess.list2cmdline([str(a) for a in command]), flush=True)
     process = subprocess.Popen([str(a) for a in command], env=env, cwd=session, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace', bufsize=1)
-    ending = ''
-    for line in process.stdout:
-        print(line, end='', flush=True)
-        ending = line if line.strip() else ending
+    ending = session_ending(process.stdout)
     code = process.wait()
     # Closing the window, the software's own exit and a requested duration end a session normally.
     expected = CLOSED_NORMALLY + (('Session duration limit reached',) if args.seconds else ())
     if code and ending.startswith(expected):
         code = 0
-    print('Session ended:', ending.strip() or f'exit code {code}', flush=True)
+    print('Session ended:', ending or f'exit code {code}', flush=True)
     return code
 
 

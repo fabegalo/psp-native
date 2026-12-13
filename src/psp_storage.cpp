@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #ifdef _WIN32
@@ -113,6 +114,9 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
     kernel.bind("sceUtility",0xD4B95FFB,"sceUtilitySavedataUpdate",[this]{
         if(savedata_status_!=2){kernel_.result(0x80110001);return;}
         const auto result=update_savedata();
+        if(std::getenv("PSP_NATIVE_TRACE_SAVEDATA"))
+            std::cout<<"Savedata: mode="<<savedata_mode_<<" size="<<savedata_size_
+                     <<" result="<<psprecomp::hex32(result)<<'\n';
         kernel_.memory.store32(savedata_request_+28,result);savedata_status_=3;kernel_.result(0);
     });
     kernel.bind("sceUtility",0x9790B33C,"sceUtilitySavedataShutdownStart",[this]{

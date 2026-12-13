@@ -16,6 +16,13 @@ import psp
 
 
 class Containers(unittest.TestCase):
+    def test_vulkan_summary_preserves_stop_reason(self):
+        stats = 'Vulkan GE: batches=0 triangles=0 inputs=0 software_batches=7187\n'
+        with contextlib.redirect_stdout(io.StringIO()):
+            for reason in ('Host requested session close', 'Unsupported savedata mode 5'):
+                self.assertEqual(psp.session_ending([reason + '\n', stats, '\n']), reason)
+            self.assertEqual(psp.session_ending([stats, 'psp-session: failure\n']), 'psp-session: failure')
+
     def test_automatic_library_selection(self):
         with tempfile.TemporaryDirectory(prefix='psp-library-') as tmp, \
                 patch.object(psp, 'LOCAL', Path(tmp)), contextlib.redirect_stdout(io.StringIO()):
