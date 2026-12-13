@@ -1,0 +1,154 @@
+diff --git a/src/elf32.cpp b/src/elf32.cpp
+--- a/src/elf32.cpp
++++ b/src/elf32.cpp
+@@ -67,6 +67,72 @@
+     const auto corrected = value - static_cast<std::uint32_t>(static_cast<std::int32_t>(signed_low));
+     return static_cast<std::uint16_t>((corrected >> 16u) & 0xFFFFu);
+ }
++// Sectionless firmware PRXs carry compressed relocations in PT_PSPREL2.
++// Decode once per consumer so analysis and loading see identical patch sites.
++template<class Emit>
++void visit_rel2(std::span<const std::uint8_t> data, const std::vector<ElfSegment> &segments,
++                std::size_t index, Emit emit) {
++    auto take = [&](unsigned count) {
++        if (count > data.size()) throw Error("Truncated PSP REL2 stream");
++        auto bytes = data.first(count);
++        data = data.subspan(count);
++        return bytes;
++    };
++    auto word = [&]() -> std::uint32_t {
++        const auto bytes = take(2);
++        return bytes[0] | (unsigned(bytes[1]) << 8);
++    };
++    auto table = [&]() {
++        if (data.empty() || !data.front()) throw Error("Missing PSP REL2 table");
++        return take(data.front());
++    };
++    const auto header = take(4);
++    const unsigned f = header[2], t = header[3];
++    unsigned s = 1;
++    while ((1u << s) < index) ++s;
++    const unsigned width = f + s + t;
++    if (!index || width > 16 || header[0] || header[1]) throw Error("Invalid PSP REL2 header");
++    const auto flags = table(), types = table();
++    unsigned source = 0, previous = 0;
++    std::uint32_t offset = 0, low = 0;
++    while (!data.empty()) {
++        const auto code = word();
++        const unsigned key = code & ((1u << f) - 1);
++        const unsigned segment = (code >> f) & ((1u << s) - 1);
++        if (key >= flags.size() || segment >= index || segments[segment].type != kPtLoad)
++            throw Error("Invalid PSP REL2 segment or flag");
++        const auto flag = flags[key];
++        const auto encoding = flag & 6;
++        if (!(flag & 1)) {
++            source = segment;
++            if (encoding == 0) offset = code >> (s + f);
++            else if (encoding == 4) offset = load_u32(take(4).data());
++            else throw Error("Invalid PSP REL2 base");
++            continue;
++        }
++        const unsigned kind = (code >> (s + f)) & ((1u << t) - 1);
++        if (kind >= types.size()) throw Error("Invalid PSP REL2 type index");
++        const unsigned type = types[kind];
++        const auto delta = static_cast<std::uint32_t>(static_cast<std::int16_t>(code) >> width);
++        if (encoding == 0) offset += delta;
++        else if (encoding == 2) offset += (delta << 16) | word();
++        else if (encoding == 4) offset = load_u32(take(4).data());
++        else throw Error("Invalid PSP REL2 offset");
++        const auto &patch = segments[source];
++        if (patch.type != kPtLoad || std::uint64_t(offset) + 4 > patch.memory_size)
++            throw Error("PSP REL2 patch outside load segment");
++        switch (flag & 0x38) {
++        case 0: low = 0; break;
++        case 8: if (previous != 4) low = 0; break;
++        case 16: low = static_cast<std::int16_t>(word()); break;
++        default: throw Error("Invalid PSP REL2 low half");
++        }
++        if (type > 7) throw Error("Unsupported PSP REL2 operation");
++        if (type) emit(source, offset, segment, type, low);
++        previous = type;
++    }
++}
++
+ }
+ 
+ Elf32Image Elf32Image::from_file(const std::filesystem::path &path) {
+@@ -208,6 +274,40 @@
+     if (!is_psp_prx()) return stats;
+ 
+     const auto segment_addresses = segment_runtime_addresses(load_base);
++    for (std::size_t i = 0; i < segments_.size(); ++i) {
++        const auto &seg = segments_[i];
++        if (seg.type != 0x700000A1u) continue;
++        visit_rel2(checked_span(seg.offset, seg.file_size), segments_, i,
++            [&](unsigned src, unsigned off, unsigned dst, unsigned type, std::uint32_t low) {
++                const auto addr = segment_addresses[src] + off;
++                if (!memory.contains(addr, 4) || ((addr & 3) && type != 2))
++                    throw Error("Invalid PSP REL2 address");
++                const auto base = segment_addresses[dst];
++                auto op = memory.load32(addr);
++                switch (type) {
++                case 1: case 5:
++                    op = (op & 0xffff0000u) | ((op + base) & 0xffffu);
++                    ++stats.r_mips_lo16;
++                    break;
++                case 2:
++                    op += base;
++                    ++stats.r_mips_32;
++                    break;
++                case 4:
++                    op = (op & 0xffff0000u) | relocated_hi((op << 16) + low + base);
++                    ++stats.r_mips_hi16;
++                    break;
++                case 3: case 6: case 7: {
++                    const auto prefix = type == 3 ? op & 0xfc000000u : (type - 4u) << 26;
++                    op = prefix | ((op + (base >> 2)) & 0x03ffffffu);
++                    ++stats.r_mips_26;
++                    break;
++                }
++                }
++                memory.store32(addr, op);
++                ++stats.total;
++            });
++    }
+     for (const auto &section : sections_) {
+         if (section.type != kSectionTypePspRel) continue;
+         if ((section.size % sizeof(Rel32)) != 0u) throw Error("Malformed PSP relocation section " + section.name);
+@@ -304,6 +404,16 @@
+     std::vector<PspRelocationSite> sites;
+     if (!is_psp_prx()) return sites;
+     const auto segment_addresses = segment_runtime_addresses(load_base);
++    for (std::size_t i = 0; i < segments_.size(); ++i) {
++        const auto &seg = segments_[i];
++        if (seg.type != 0x700000A1u) continue;
++        visit_rel2(checked_span(seg.offset, seg.file_size), segments_, i,
++            [&](unsigned src, unsigned off, unsigned dst, unsigned type, std::uint32_t) {
++                constexpr unsigned kinds[] = {0, kRMipsLo16, kRMips32, kRMips26,
++                                              kRMipsHi16, kRMipsLo16, kRMips26, kRMips26};
++                sites.push_back({segment_addresses[src] + off, kinds[type], src, dst});
++            });
++    }
+     for (const auto &section : sections_) {
+         if (section.type != kSectionTypePspRel) continue;
+         if ((section.size % sizeof(Rel32)) != 0u) throw Error("Malformed PSP relocation section " + section.name);
+@@ -326,8 +436,17 @@
+     const auto section_it = std::find_if(sections_.begin(), sections_.end(), [](const ElfSection &section) {
+         return section.name == ".rodata.sceModuleInfo" || section.name == ".sceModuleInfo";
+     });
+-    if (section_it == sections_.end() || section_it->size < sizeof(ModuleInfo32)) return std::nullopt;
+-    const std::uint32_t addr = section_runtime_address(*section_it, load_base);
++    std::uint32_t addr;
++    if (section_it != sections_.end() && section_it->size >= sizeof(ModuleInfo32)) {
++        addr = section_runtime_address(*section_it, load_base);
++    } else {
++        if (!is_psp_prx() || segments_.empty() || segments_[0].type != kPtLoad) return std::nullopt;
++        const auto &first = segments_[0];
++        const auto pos = first.paddr & 0x7fffffffu;
++        if (pos < first.offset || std::uint64_t(pos - first.offset) + sizeof(ModuleInfo32) > first.file_size)
++            return std::nullopt;
++        addr = segment_runtime_address(0, load_base) + (pos - first.offset);
++    }
+     if (!memory.contains(addr, sizeof(ModuleInfo32))) return std::nullopt;
+ 
+     char name[28]{};

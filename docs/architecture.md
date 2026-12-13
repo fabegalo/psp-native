@@ -182,6 +182,9 @@ On 2026-12-13 the maintainer approved implementing the required
 sceUtilitySavedata modes over the shared Memory Stick, preserving existing
 saves and validating persistence in an isolated profile. Protected data and
 interactive selection require their own verified behavior.
+On 2026-12-13 the maintainer approved offline AOT preparation of the
+original savedata dialog and its firmware dependencies within the same PSP,
+alongside approved HLE. Slot selection must use the original firmware UI.
 
 ### A13: shared kernel startup services
 

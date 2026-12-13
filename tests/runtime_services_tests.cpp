@@ -8,9 +8,34 @@
 
 void require(bool value) {if(!value)throw std::runtime_error("PSP media service regression");}
 void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&) {}
+static void firmware_relocations(psprecomp::GuestMemory& memory) {
+    auto bytes=fixture_elf();
+    fixture32(bytes,16,0x0008ffa0);fixture32(bytes,24,0);
+    fixture32(bytes,32,0);fixture32(bytes,48,0);bytes[44]=2;
+    fixture32(bytes,60,0);fixture32(bytes,64,0x80000180);
+    fixture32(bytes,84,0x700000a1);fixture32(bytes,88,0x300);
+    // Two-bit flag index, one segment bit and one type bit. Set the
+    // patch cursor to 0x20, then relocate the pointer at offset 0x24.
+    const std::uint8_t stream[]={0,0,2,1,3,0,1,2,2,1,1,0x4a,0};
+    std::copy_n(stream,sizeof(stream),bytes.begin()+0x300);
+    fixture32(bytes,100,sizeof(stream));fixture32(bytes,0x124,0x40);
+    constexpr unsigned base=0x08804000;
+    const auto image=psprecomp::Elf32Image::from_bytes(bytes);
+    const auto stats=image.load_and_relocate(memory,base);
+    require(stats.total==1&&stats.r_mips_32==1&&memory.load32(base+0x24)==base+0x40);
+    const auto sites=image.relocation_sites(base);
+    require(sites.size()==1&&sites[0].patch_address==base+0x24&&sites[0].type==2);
+    require(image.find_module_info(memory,base).has_value());
+    fixture32(bytes,100,sizeof(stream)-1);
+    bool rejected=false;
+    try{(void)psprecomp::Elf32Image::from_bytes(bytes).relocation_sites(base);}
+    catch(const std::exception&){rejected=true;}
+    require(rejected);
+}
 int main() {
     try {
-        psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
+        psprecomp::Runtime runtime;firmware_relocations(runtime.memory());
+        auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
         runtime.register_function(0x08804000,&entry,"entry");
         pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");
         pspnative::UtilityModules modules(kernel);pspnative::MediaServices media(kernel,modules);pspnative::SasServices sas(kernel,modules);pspnative::MpegServices mpeg(kernel,modules);

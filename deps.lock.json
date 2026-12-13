@@ -461,6 +461,17 @@
               "after_sha256": "797e5db7fcc07c30d5d98fcce0c983d22277a756b82c13b7e5638e4353b2708c"
             }
           ]
+        },
+        {
+          "path": "patches/psprecomp/0029-firmware-rel2.patch",
+          "sha256": "0b75ed8f64e0635fc65396b9b5166110b596952f90f8eb4c6c22fbef5af8193e",
+          "files": [
+            {
+              "path": "src/elf32.cpp",
+              "before_sha256": "7ef2970020938280d8037865f856d54057eb969da2e619f8992aaf5230ef36af",
+              "after_sha256": "8c28f8d3ea10a3ba1c021d0904cd879e1f6d0686baa500c4a9b393668ce97231"
+            }
+          ]
         }
       ],
       "source_sha256": {
@@ -479,7 +490,7 @@
         "include/psprecomp/sha256.hpp": "27091cd20f10377bba571a609588e8ffb1f7a58671ec1610119bf80567321755",
         "src/decoder.cpp": "772be80dc7e63f7d153f7c2e84d8a0bf8adf98c7ab8e728eb841a86feaa7e621",
         "src/deflate.cpp": "c95c569f0f56a339aca4ab18f80da1c3818c8745fb91f41be0368f1b60cba1a5",
-        "src/elf32.cpp": "7ef2970020938280d8037865f856d54057eb969da2e619f8992aaf5230ef36af",
+        "src/elf32.cpp": "8c28f8d3ea10a3ba1c021d0904cd879e1f6d0686baa500c4a9b393668ce97231",
         "src/guest_memory.cpp": "2daa69410d74df7a4b25a9126ee973dd2ba21f1ad95a95fb7e4722b04e338143",
         "src/nid_registry.cpp": "e2a46eb4b24c010e8d17ec64c3939396ea29a0d60feee2879322f2524956bcf6",
         "src/program_analysis.cpp": "797e5db7fcc07c30d5d98fcce0c983d22277a756b82c13b7e5638e4353b2708c",
