@@ -128,6 +128,7 @@ int main(){try{
         };
         m.zero(data,1536);m.store32(data,1536);m.store32(data+60,0x54534554);
         require(utility(4)==0x80110307);
+        require(utility(5)==0x8011038b&&utility(4)==0x80110307);
         m.store32(data+76,0x3130);m.store32(data+100,0x41544144);
         m.store32(data+116,result);m.store32(data+120,64);m.store32(data+124,4);
         m.store32(data+128,0x74736554);m.store32(result,0x12345678);
@@ -136,6 +137,7 @@ int main(){try{
         const auto slot=root/"ms0"/"PSP"/"SAVEDATA"/"TEST01";
         require(std::filesystem::file_size(slot/"DATA")==4);
         m.store32(result,0);require(utility(1)==0x80110385);
+        require(utility(5)==0x8011038b&&utility(4)==0x8011030b&&m.load32(result)==0);
         m.store32(data+124,0);m.store32(data+128,0);
         require(utility(0)==0&&m.load32(result)==0x12345678&&m.load32(data+124)==4&&m.load32(data+128)==0x74736554);
         {std::ofstream malformed(slot/"PARAM.SFO",std::ios::binary);malformed<<"truncated";}

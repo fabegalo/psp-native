@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 #include <optional>
 
 namespace pspnative {
@@ -13,6 +14,7 @@ namespace fs=std::filesystem;
 using Bytes=std::vector<std::uint8_t>;
 constexpr unsigned no_data=0x80110307,broken=0x80110306,load_error=0x80110305,save_error=0x80110385;
 constexpr unsigned load_param=0x80110308,save_param=0x80110388;
+constexpr unsigned load_internal=0x8011030b,save_internal=0x8011038b;
 static_assert(std::endian::native==std::endian::little);
 
 std::string uppercase(std::string name){
@@ -109,9 +111,14 @@ bool decode_sfo(const Bytes& bytes,const std::string& directory,Bytes& info){
 unsigned StorageServices::update_savedata(){
     auto& mem=kernel_.memory;
     const auto p=savedata_request_,mode=savedata_mode_;
-    const bool save=mode==1;
+    const bool save=mode==1||mode==5;
     const auto invalid=save?save_param:load_param;
     if(mem.load32(p)!=savedata_size_||mem.load32(p+48)!=mode)return invalid;
+    // No slot may be chosen without the original firmware dialog.
+    if(mode==5){
+        std::cerr<<"Savedata LISTSAVE: original firmware dialog unavailable, no slot written\n";
+        return save_internal;
+    }
     const auto game=mem.read_c_string(p+60,13),slot=mem.read_c_string(p+76,20);
     if(!component(game))return invalid;
     const std::string root="ms0:/PSP/SAVEDATA";
@@ -120,8 +127,10 @@ unsigned StorageServices::update_savedata(){
             if(save)return save_param;
             const auto path=memory_stick_path(root);
             if(fs::is_directory(path))for(const auto& entry:fs::directory_iterator(path))
-                if(uppercase(entry.path().filename().string()).starts_with(uppercase(game)))
-                    throw psprecomp::Error("Existing savedata requires interactive slot selection");
+                if(uppercase(entry.path().filename().string()).starts_with(uppercase(game))){
+                    std::cerr<<"Savedata LISTLOAD: original firmware dialog unavailable, no slot loaded\n";
+                    return load_internal;
+                }
             return no_data;
         }
         if(!slot.empty()&&!component(slot))return invalid;

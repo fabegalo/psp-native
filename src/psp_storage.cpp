@@ -198,7 +198,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         const auto size=memory.load32(request);
         if((size!=1480&&size!=1500&&size!=1536)||!memory.contains(request,size)){kernel_.result(0x80110004);return;}
         const auto mode=memory.load32(request+48);
-        if(mode!=0&&mode!=1&&mode!=4)throw psprecomp::Error("Unsupported savedata mode "+std::to_string(mode));
+        if(mode!=0&&mode!=1&&mode!=4&&mode!=5)throw psprecomp::Error("Unsupported savedata mode "+std::to_string(mode));
         savedata_size_=size;savedata_mode_=mode;
         savedata_request_=request;savedata_status_=1;kernel_.result(0);
     });
