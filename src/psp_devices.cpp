@@ -24,11 +24,13 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     auto cache=[this](bool invalidate){const auto address=kernel_.arg(0),length=kernel_.arg(1);if(length&&!kernel_.memory.contains(address,length)){kernel_.result(0x800200d3);return;}kernel_.memory.dcache_range(address,length,true,invalidate);kernel_.result(0);};
     kernel.bind("UtilsForUser",0x34B9FA9E,"sceKernelDcacheWritebackInvalidateRange",[cache]{cache(true);});
     kernel.bind("UtilsForUser",0x3EE30821,"sceKernelDcacheWritebackRange",[cache]{cache(false);});
-    kernel.bind("scePower",0xEBD177D6,"scePowerSetClockFrequency",[this]{
+    const auto set_clock=[this]{
         const auto pll=kernel_.arg(0),cpu=kernel_.arg(1),bus=kernel_.arg(2);
         if(pll<19||pll>333||!cpu||cpu>pll||!bus||bus>166||bus*2>pll){kernel_.result(0x80000107);return;}
         kernel_.pll_mhz=pll;kernel_.cpu_mhz=cpu;kernel_.bus_mhz=bus;kernel_.result(0);
-    });
+    };
+    kernel.bind("scePower",0xEBD177D6,"scePowerSetClockFrequency",set_clock);
+    kernel.bind("scePower",0x469989AD,"scePowerSetClockFrequency630",set_clock);
     kernel.bind("scePower",0x04B7766E,"scePowerRegisterCallback",[this]{
         const int requested=static_cast<int>(kernel_.arg(0));const auto callback=kernel_.arg(1);
         if(!kernel_.has_callback(callback)){kernel_.result(0x800201a1);return;}

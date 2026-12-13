@@ -348,6 +348,11 @@ void Kernel::register_services() {
     auto sm=[this](unsigned nid,const char* name,std::function<void()> fn){bind("SysMemUserForUser",nid,name,std::move(fn));};
     sm(0xEBD5C3E6,"sceKernelSetCompiledSdkVersion395",[this]{compiled_sdk=arg(0);result(0);});
     sm(0x7591C7DB,"sceKernelSetCompiledSdkVersion",[this]{compiled_sdk=arg(0);result(0);});
+    sm(0x1B4217BC,"sceKernelSetCompiledSdkVersion630_650",[this]{
+        const auto version=arg(0)>>16;
+        if(version<0x0603||version>0x0605){machine.stop("Unsupported compiled SDK version for 6.30-6.50 registration");return;}
+        compiled_sdk=arg(0);result(0);
+    });
     sm(0x342061E5,"sceKernelSetCompiledSdkVersion370",[this]{
         if((arg(0)&0xffff0000)!=0x03070000){machine.stop("Invalid 3.70 compiled SDK version requires firmware reset behavior");return;}
         compiled_sdk=arg(0);result(0);
@@ -405,7 +410,38 @@ void Kernel::register_services() {
     });
     tm(0xAA73C935,"sceKernelExitThread",[this]{exit_thread(static_cast<int>(arg(0)));});
     tm(0x809CE29B,"sceKernelExitDeleteThread",[this]{exit_thread(static_cast<int>(arg(0)));});
-    tm(0x293B45B8,"sceKernelGetThreadId",[this]{result(current_);});
+    const auto thread_id=[this]{result(current_);};
+    tm(0x293B45B8,"sceKernelGetThreadId",thread_id);
+    bind("Kernel_Library",0x293B45B8,"sceKernelGetThreadId",thread_id);
+    bind("Kernel_Library",0xA089ECA4,"sceKernelMemset",[this]{
+        const auto dst=arg(0),value=arg(1)&255u,size=arg(2);
+        if(size&&!memory.contains(dst,size))throw psprecomp::Error("Invalid sceKernelMemset range");
+        if(size&&!value)memory.zero(dst,size);
+        else if(size){
+            std::array<std::uint8_t,1024> block;
+            block.fill(static_cast<std::uint8_t>(value));
+            for(unsigned pos=0;pos<size;){
+                const auto n=std::min<std::size_t>(block.size(),size-pos);
+                memory.copy_in(dst+pos,std::span(block).first(n));pos+=unsigned(n);
+            }
+        }
+        result(dst);
+    });
+    bind("Kernel_Library",0x1839852A,"sceKernelMemcpy",[this]{
+        const auto dst=arg(0),src=arg(1),size=arg(2);
+        if(size&&(!memory.contains(dst,size)||!memory.contains(src,size)))
+            throw psprecomp::Error("Invalid sceKernelMemcpy range");
+        // Preserve forward copy order for overlap, including mirrored eDRAM.
+        const auto d=memory.canonical(dst),s=memory.canonical(src);
+        const bool alias=(d>s&&d-s<size)||((d>>24)==4&&(s>>24)==4);
+        std::array<std::uint8_t,1024> block;
+        for(unsigned pos=0;pos<size;){
+            const unsigned n=alias?(size-pos>=8?8:1):std::min(1024u,size-pos);
+            auto part=std::span(block).first(n);
+            memory.copy_out(src+pos,part);memory.copy_in(dst+pos,part);pos+=n;
+        }
+        result(dst);
+    });
     tm(0x17C1684E,"sceKernelReferThreadStatus",[this]{
         const auto it=threads_.find(arg(0)?arg(0):current_);
         if(it==threads_.end()){result(bad_thread);return;}

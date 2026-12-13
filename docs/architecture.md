@@ -183,6 +183,12 @@ sceUtilitySavedata modes over the shared Memory Stick, preserving existing
 saves and validating persistence in an isolated profile. Protected data and
 interactive selection require their own verified behavior.
 
+### A13: shared kernel startup services
+
+On 2026-12-13 the maintainer authorized extending shared kernel HLE for
+startup, including the 6.30–6.50 compiled SDK registration variant. Reuse
+the existing kernel state and verified offline AOT.
+
 ### A6: GE thread concurrent with the guest CPU
 
 Approved by the maintainer on 2026-12-09 after the gameplay profile showed guest

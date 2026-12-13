@@ -63,6 +63,12 @@ void umd_timeout() {
     psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
     runtime.register_function(0x08804000,&resume,"resume");pspnative::Kernel owner(runtime,image,0x08804000);owner.boot(0x08804000,"UMD timeout");
     pspnative::DeviceServices devices(owner,false);auto& cpu=runtime.cpu();cpu.gpr[31]=0x08804000;
+    for(auto nid:{0xEBD177D6u,0x469989ADu}){
+        cpu.gpr[4]=333;cpu.gpr[5]=333;cpu.gpr[6]=166;runtime.invoke_import("scePower",nid,cpu);
+        require(!runtime.stopped()&&cpu.gpr[2]==0&&owner.pll_mhz==333&&owner.cpu_mhz==333&&owner.bus_mhz==166);
+        cpu.gpr[6]=167;runtime.invoke_import("scePower",nid,cpu);
+        require(cpu.gpr[2]==0x80000107&&owner.bus_mhz==166);
+    }
     cpu.gpr[4]=0;cpu.gpr[5]=2000;runtime.invoke_import("sceUmdUser",0x56202973,cpu);require(cpu.gpr[2]==0x80010016);
     cpu.gpr[4]=0x20;runtime.invoke_import("sceUmdUser",0x56202973,cpu);require(cpu.gpr[2]==0x800201a8&&!runtime.stopped());
     cpu.gpr[4]=1;runtime.invoke_import("sceUmdUser",0x8EF08FCE,cpu);require(cpu.gpr[2]==0&&!runtime.stopped());

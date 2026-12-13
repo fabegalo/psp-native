@@ -17,10 +17,26 @@ int main() {
         require(local && cpu.gpr[4]==512 && (cpu.gpr[29]&15)==0);
         require(args==cpu.gpr[29]+64 && args+512==local);
         require(memory.read_c_string(args,512)==arguments);
+        runtime.invoke_import("ThreadManForUser",0x293B45B8,cpu);
+        const auto thread_id=cpu.gpr[2];
+        runtime.invoke_import("Kernel_Library",0x293B45B8,cpu);
+        require(!runtime.stopped()&&thread_id&&cpu.gpr[2]==thread_id);
         require(memory.load32(local+4)==0 && memory.load32(local+192)==psprecomp::runtime_thread_uid());
         require(memory.load32(local+248)==UINT32_MAX && memory.load32(local+252)==UINT32_MAX);
         require(memory.load32(memory.load32(local+200))==psprecomp::runtime_thread_uid());
         const auto data=kernel.allocate(129,512);require(data && !(data&511));
+        auto transfer=[&](unsigned nid,unsigned dest,unsigned value,unsigned size){
+            cpu.gpr[4]=dest;cpu.gpr[5]=value;cpu.gpr[6]=size;
+            runtime.invoke_import("Kernel_Library",nid,cpu);
+            require(!runtime.stopped()&&cpu.gpr[2]==dest);
+        };
+        transfer(0xA089ECA4,data+1,0x1ab,13);
+        transfer(0x1839852A,data+32,data+1,13);
+        require(memory.load8(data)==0&&memory.load8(data+14)==0&&memory.load8(data+45)==0);
+        for(unsigned i=0;i<13;++i)require(memory.load8(data+32+i)==0xab);
+        transfer(0xA089ECA4,data,0,64);
+        require(memory.load32(data+32)==0);
+        transfer(0x1839852A,0,0,0);
         memory.store32(data,0x1234);kernel.release(data,129);
         require(kernel.allocate(129,512)==data && memory.load32(data)==0);
         memory.store32(data,0x7763);kernel.working_directory()="disc0:/PARENT/";
@@ -70,6 +86,10 @@ int main() {
         runtime.invoke_import("ThreadManForUser",0xEDBA5844,cpu);require(cpu.gpr[2]==0x800201a1);
         for(const auto version:{0x03070010u,0x0307ffffu}) {
             cpu.gpr[4]=version;runtime.invoke_import("SysMemUserForUser",0x342061E5,cpu);
+            require(!runtime.stopped()&&cpu.gpr[2]==0&&kernel.compiled_sdk==version);
+        }
+        for(const auto version:{0x06030010u,0x06040000u,0x0605ffffu}){
+            cpu.gpr[4]=version;runtime.invoke_import("SysMemUserForUser",0x1B4217BC,cpu);
             require(!runtime.stopped()&&cpu.gpr[2]==0&&kernel.compiled_sdk==version);
         }
         cpu.gpr[4]=0x03090500;runtime.invoke_import("SysMemUserForUser",0xEBD5C3E6,cpu);
