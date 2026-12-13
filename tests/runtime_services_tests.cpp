@@ -20,6 +20,11 @@ int main() {
             runtime.invoke_import(library,nid,runtime.cpu());require(!runtime.stopped());return runtime.cpu().gpr[2];
         };
         auto load=[&](unsigned id){return call("sceUtility",0x2A2B3DE0,{id});};
+        require(load(0x500)==0&&modules.loaded(0x500)&&load(0x500)==0x80111102);
+        require(call("scePspNpDrm_user",0xA1336091,{0})==0x80550902);
+        require(call("scePspNpDrm_user",0xA1336091,{kernel.allocate(16)})==0);
+        require(call("scePspNpDrm_user",0x9B745542,{})==0);
+        require(call("sceUtility",0xE49BFE92,{0x500})==0&&!modules.loaded(0x500));
         modules.bind_disc([](std::string_view path)->std::string {
             return path=="audio.prx"?"97904138ebbb4679b8ee68b88992cec3cc00678eec9416e8d2d50b061eaff27e":"";
         });

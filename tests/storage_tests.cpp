@@ -40,6 +40,9 @@ int main(){try{
         require(savedata(0x9790B33C)==0&&status()==4&&status()==0);
         require(!std::filesystem::exists(root/"ms0"/"PSP"/"SAVEDATA"/"TEST"));
         auto path=[&](const std::string& value){m.copy_in(name,std::span(reinterpret_cast<const std::uint8_t*>(value.c_str()),value.size()+1));};
+        path("ms0:/PSP/GAME/TEST/missing.edat");
+        require(call(0x109F50BC,{name,0x40000001,0})==0x80010002);
+        require(!std::filesystem::exists(root/"ms0"/"PSP"/"GAME"));
         require(disc.has_directory("")&&disc.has_directory("dir")&&!disc.has_directory("DATA.BIN"));
         path("disc0:/dir");require(call(0x55F4717D,{name})==0&&kernel.working_directory()=="disc0:/DIR/");
         path("missing");require(call(0x55F4717D,{name})==0x80010002&&kernel.working_directory()=="disc0:/DIR/");
@@ -65,6 +68,10 @@ int main(){try{
         path("dir");const auto empty=call(0xB29DDF9C,{name});require(empty<0x80000000&&call(0xE3EB004C,{empty,data})==0&&call(0xEB092469,{empty})==0);
         path("disc0:/sce_lbn0x15_size0x10");const auto raw=call(0x109F50BC,{name,1,0});require(raw<0x80000000);
         require(call(0x6A638D83,{raw,data,32})==16&&m.load32(data)==0x03020100&&m.load8(data+15)==15);
+        require(call(0x63632449,{UINT32_MAX,0x04100001,data,16})==0x80020323);
+        require(call(0x63632449,{raw,0x04100010,0,0})==16);
+        require(call(0x63632449,{raw,0x04100001,data,16})==0);
+        require(call(0x6A638D83,{raw,data,1})==1&&m.load8(data)==0);
         require(call(0x68963324,{raw,2,0})==2&&call(0x6A638D83,{raw,data,1})==1&&m.load8(data)==2&&call(0x810C4BC3,{raw})==0);
         for(const auto bad:{"disc0:/sce_lbn0x15_size0x1000","disc0:/sce_lbn0xFFFFFFFFFFFFFFFF_size0x1","disc0:/sce_lbn0xz_size0x1"}) {
             path(bad);require(call(0x109F50BC,{name,1,0})==0x80010016);

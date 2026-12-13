@@ -1,9 +1,28 @@
 #include "psp_modules.hpp"
 #include "psprecomp/common.hpp"
 #include <iostream>
+#include <memory>
 
 namespace pspnative {
 UtilityModules::UtilityModules(Kernel& kernel):kernel_(kernel) {
+    struct License {
+        std::array<std::uint8_t,16> bytes{};
+        void clear(){for(volatile auto& b:bytes)b=0;}
+        ~License(){clear();}
+    };
+    auto license=std::make_shared<License>();
+    auto reset=[license]{license->clear();};
+    provide(0x500,"NP_DRM",reset,reset);
+    kernel.bind("scePspNpDrm_user",0xA1336091,"sceNpDrmSetLicenseeKey",[this,license]{
+        if(!loaded(0x500))throw psprecomp::Error("NP_DRM is not resident");
+        const auto address=kernel_.arg(0);
+        if(!kernel_.memory.contains(address,license->bytes.size())){kernel_.result(0x80550902);return;}
+        kernel_.memory.copy_out(address,license->bytes);kernel_.result(0);
+    });
+    kernel.bind("scePspNpDrm_user",0x9B745542,"sceNpDrmClearLicenseeKey",[this,reset]{
+        if(!loaded(0x500))throw psprecomp::Error("NP_DRM is not resident");
+        reset();kernel_.result(0);
+    });
     kernel.bind("sceUtility",0x2A2B3DE0,"sceUtilityLoadModule",[this]{
         const auto id=kernel_.arg(0);auto it=modules_.find(id);
         for(const auto& [uid,p]:prx_)if(p.provider==id){kernel_.result(0x80111102);return;}

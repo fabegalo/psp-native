@@ -14,6 +14,8 @@ public:
 private:
     struct File {
         std::optional<Entry> source;std::uint64_t position{},order{};
+        std::optional<std::vector<std::uint8_t>> authenticated;
+        std::uint64_t length()const{return authenticated?authenticated->size():source->size;}
         int priority{-1};std::optional<unsigned> inherited_priority;unsigned request_priority{};
         std::function<std::int64_t()> operation;
         std::optional<std::int64_t> result;
@@ -38,6 +40,7 @@ private:
     std::int64_t open(const std::string& name,unsigned flags,unsigned reserved=0);
     std::int64_t read(unsigned fd,unsigned destination,unsigned size);
     std::int64_t seek(unsigned fd,std::int64_t offset,unsigned whence);
+    std::int64_t ioctl(unsigned fd,unsigned command,unsigned input,unsigned length);
     void control();
     std::int64_t start_async(unsigned fd,std::function<std::int64_t()> operation,bool retire=false);
     void wait_async(unsigned fd,unsigned output,bool poll,bool callbacks);

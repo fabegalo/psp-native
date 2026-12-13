@@ -1,9 +1,11 @@
 #include "psp_storage.hpp"
 #include "psprecomp/common.hpp"
+#include "psprecomp/sha256.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #ifdef _WIN32
@@ -21,6 +23,62 @@ constexpr std::int64_t not_found=std::int32_t(0x80010002),bad_fd=std::int32_t(0x
 constexpr std::int64_t async_busy=std::int32_t(0x80020329),no_async=std::int32_t(0x8002032a);
 constexpr std::int64_t invalid=std::int32_t(0x80010016),read_only=std::int32_t(0x8001001e);
 std::string fold(std::string value) {for(auto& c:value)if(c>='a'&&c<='z')c-=32;return value;}
+#ifdef _WIN32
+struct OwnedHandle {
+    HANDLE h;
+    ~OwnedHandle(){if(h&&h!=INVALID_HANDLE_VALUE)CloseHandle(h);}
+};
+struct Exchange {
+    std::uint8_t* data;
+    std::size_t size;
+    ~Exchange(){if(data){SecureZeroMemory(data,size);UnmapViewOfFile(data);}}
+};
+std::vector<std::uint8_t> authenticated_read(Content& disc,const Entry& entry,Kernel& kernel,unsigned key){
+    const auto* path=_wgetenv(L"PSP_NATIVE_PGD_TOOL");
+    const auto* pin=std::getenv("PSP_NATIVE_PGD_SHA256");
+    if(!path||!pin||!std::filesystem::path(path).is_absolute())
+        throw psprecomp::Error("PGD requires an explicitly configured authenticated reader and SHA-256");
+    OwnedHandle executable{CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr)};
+    if(executable.h==INVALID_HANDLE_VALUE||fold(psprecomp::sha256_file(path))!=fold(pin))
+        throw psprecomp::Error("PGD reader verification failed");
+    if(entry.size<144||entry.size>16*1024*1024)throw psprecomp::Error("Unsupported PGD file size");
+    // Only this anonymous mapping is inherited. Never put the guest key in arguments or on disk.
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};
+    const DWORD size=DWORD(entry.size+20);
+    OwnedHandle mapping{CreateFileMappingW(INVALID_HANDLE_VALUE,&security,PAGE_READWRITE,0,size,nullptr)};
+    if(!mapping.h)throw psprecomp::Error("PGD mapping creation failed");
+    Exchange area{static_cast<std::uint8_t*>(MapViewOfFile(mapping.h,FILE_MAP_ALL_ACCESS,0,0,size)),size};
+    if(!area.data)throw psprecomp::Error("PGD mapping failed");
+    if(disc.read_entry(entry,0,{area.data+20,size-20})!=entry.size)throw psprecomp::Error("Short PGD read");
+    kernel.memory.copy_out(key,{area.data,16});
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb=sizeof(startup);
+    SIZE_T needed=0;
+    InitializeProcThreadAttributeList(nullptr,1,0,&needed);
+    std::vector<std::uint8_t> attributes(needed);
+    startup.lpAttributeList=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+    if(!InitializeProcThreadAttributeList(startup.lpAttributeList,1,0,&needed))
+        throw psprecomp::Error("PGD process attributes unavailable");
+    PROCESS_INFORMATION process{};
+    auto args=L"pgd-reader "+std::to_wstring(reinterpret_cast<std::uintptr_t>(mapping.h))+L" "+std::to_wstring(entry.size);
+    const bool started=UpdateProcThreadAttribute(startup.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+        &mapping.h,sizeof(mapping.h),nullptr,nullptr)&&CreateProcessW(path,args.data(),nullptr,nullptr,TRUE,
+        CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,nullptr,&startup.StartupInfo,&process);
+    DeleteProcThreadAttributeList(startup.lpAttributeList);
+    if(!started)throw psprecomp::Error("PGD reader could not start");
+    OwnedHandle child{process.hProcess},thread{process.hThread};
+    if(WaitForSingleObject(child.h,5000)!=WAIT_OBJECT_0){
+        TerminateProcess(child.h,1);WaitForSingleObject(child.h,1000);
+        throw psprecomp::Error("PGD reader timed out");
+    }
+    DWORD code=0;
+    if(!GetExitCodeProcess(child.h,&code)||code)throw psprecomp::Error("PGD authentication failed, reader status "+std::to_string(code));
+    std::uint32_t length;
+    std::memcpy(&length,area.data+16,sizeof(length));
+    if(!length||length>entry.size-144)throw psprecomp::Error("Invalid authenticated PGD length");
+    return {area.data+20,area.data+20+length};
+}
+#endif
 }
 std::string StorageServices::absolute_path(std::string value) const {
     std::replace(value.begin(),value.end(),'\\','/');
@@ -48,7 +106,14 @@ std::string StorageServices::path(std::string value) const {
 }
 std::int64_t StorageServices::open(const std::string& original,unsigned flags,unsigned reserved) {
     const auto absolute=absolute_path(original);const auto device=fold(absolute.substr(0,absolute.find(':')));
-    if(device=="MS0"||device=="FATMS0")throw psprecomp::Error("Memory Stick file I/O contract requires implementation");
+    if(device=="MS0"||device=="FATMS0"){
+        if(!(flags&0x200)){
+            std::error_code error;
+            const auto status=std::filesystem::status(memory_stick_path(absolute),error);
+            if(status.type()==std::filesystem::file_type::not_found)return not_found;
+        }
+        throw psprecomp::Error("Memory Stick file I/O contract requires implementation");
+    }
     if(!content_)return std::int32_t(0x80010013);
     const auto normalized=path(absolute);
     last_open=normalized;
@@ -70,7 +135,7 @@ std::int64_t StorageServices::open(const std::string& original,unsigned flags,un
 std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned size) {
     auto it=files_.find(fd);if(it==files_.end())return bad_fd;
     auto& file=it->second;if(file.busy())return async_busy;if(!file.source)return bad_fd;
-    const auto length=file.source->size;
+    const auto length=file.length();
     const auto count=static_cast<unsigned>(std::min<std::uint64_t>(size,file.position>=length?0:length-file.position));
     if(count&&!kernel_.memory.contains(destination,count))return std::int32_t(0x8001000e);
     kernel_.memory.dcache_range(destination,count,true,true);
@@ -78,7 +143,9 @@ std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned siz
     unsigned total=0;
     while(total<count) {
         const auto chunk=std::span(bytes).first(std::min<unsigned>(bytes.size(),count-total));
-        const auto got=content_->read_entry(*file.source,file.position,chunk);
+        auto got=chunk.size();
+        if(file.authenticated)std::memcpy(chunk.data(),file.authenticated->data()+file.position,got);
+        else got=content_->read_entry(*file.source,file.position,chunk);
         if(got!=chunk.size())throw psprecomp::Error("Mounted disc changed during guest I/O");
         kernel_.memory.device_copy_in(destination+total,chunk);file.position+=got;total+=static_cast<unsigned>(got);
     }
@@ -88,9 +155,33 @@ std::int64_t StorageServices::seek(unsigned fd,std::int64_t offset,unsigned when
     auto it=files_.find(fd);if(it==files_.end())return bad_fd;
     if(whence>2)return invalid;
     auto& file=it->second;if(file.busy())return async_busy;if(!file.source)return bad_fd;
-    const auto base=static_cast<std::int64_t>(whence==0?0:whence==1?file.position:file.source->size);
+    const auto base=static_cast<std::int64_t>(whence==0?0:whence==1?file.position:file.length());
     if((offset>0&&base>INT64_MAX-offset)||(offset<0&&offset < -base))return invalid;
     file.position=static_cast<std::uint64_t>(base+offset);return base+offset;
+}
+std::int64_t StorageServices::ioctl(unsigned fd,unsigned command,unsigned input,unsigned length){
+    const auto it=files_.find(fd);
+    if(it==files_.end())return bad_fd;
+    auto& file=it->second;
+    if(file.busy())return async_busy;
+    if(!file.source)return bad_fd;
+    if(command==0x04100010)return file.length();
+    if(command!=0x04100001)throw psprecomp::Error("Unsupported sceIoIoctl command "+psprecomp::hex32(command));
+    std::array<std::uint8_t,4> magic{};
+    const auto count=content_->read_entry(*file.source,0,magic);
+    if(count!=std::min<std::uint64_t>(4,file.source->size))throw psprecomp::Error("Mounted disc changed during ioctl");
+    if(magic!=std::array<std::uint8_t,4>{0,'P','G','D'}){
+        file.position=0;
+        return 0;
+    }
+    if(length!=16||!kernel_.memory.contains(input,16))throw psprecomp::Error("PGD requires a valid guest key");
+#ifdef _WIN32
+    file.authenticated=authenticated_read(*content_,*file.source,kernel_,input);
+    file.position=0;
+    return 0;
+#else
+    throw psprecomp::Error("Authenticated PGD provider unavailable");
+#endif
 }
 StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem::path memory_stick):kernel_(kernel),content_(content),memory_stick_(std::move(memory_stick)) {
     std::filesystem::create_directories(memory_stick_);
@@ -137,6 +228,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         if(!kernel_.memory.contains(kernel_.arg(0),1)){kernel_.result(0x8001000e);return;}
         kernel_.result(stat(kernel_.memory.read_c_string(kernel_.arg(0),1024),kernel_.arg(1)));
     });
+    bind(0x63632449,"sceIoIoctl",[this]{kernel_.result(ioctl(kernel_.arg(0),kernel_.arg(1),kernel_.arg(2),kernel_.arg(3)));});
     bind(0xB293727F,"sceIoChangeAsyncPriority",[this]{
         const auto fd=kernel_.arg(0);const auto priority=static_cast<int>(kernel_.arg(1));
         if(priority!=-1&&(priority<8||priority>119)){kernel_.result(0x80020193);return;}

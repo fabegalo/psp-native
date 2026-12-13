@@ -189,6 +189,15 @@ On 2026-12-13 the maintainer authorized extending shared kernel HLE for
 startup, including the 6.30–6.50 compiled SDK registration variant. Reuse
 the existing kernel state and verified offline AOT.
 
+### A14: local authenticated PGD experiment
+
+On 2026-12-13 the maintainer authorized testing a separate local GPL tool
+for authenticated PGD file reads during execution. A7 still governs executable
+preparation. The Windows adapter requires an explicit absolute executable path
+and SHA-256 pin. An anonymous mapping carries the guest-supplied key, result
+length and file bytes. No key files, key recovery or unauthenticated reads.
+The local libkirk tool is outside the BSD project and is not distributed.
+
 ### A6: GE thread concurrent with the guest CPU
 
 Approved by the maintainer on 2026-12-09 after the gameplay profile showed guest
