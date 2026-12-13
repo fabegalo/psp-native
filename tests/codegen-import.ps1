@@ -51,6 +51,20 @@ try {
         $expected = if ($instruction -eq 0x486000FF) { 'rt.memory().memory_barrier();' } else { 'reserved VFPU transfer register' }
         if (-not $unit.Contains($expected) -or $unit.Contains('<255u>')) { throw 'Incorrect VFPU interlock or reserved-register lowering' }
     }
+    # Both modes route the same address and value through the checked AOT view.
+    U32 0x100 0x8CA40008L
+    U32 0x104 0xACA4000CL
+    $generated = Generate 'shared-access'
+    $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+    $registry = Get-Content -LiteralPath (Join-Path $generated 'generated_registry.cpp') -Raw
+    $header = Get-Content -LiteralPath (Join-Path $generated 'generated_units.hpp') -Raw
+    foreach ($op in 'load32','store32') {
+        if (-not $unit.Contains("access_$op(aot_mem, ctx_gpr[5]") -or
+            -not $registry.Contains("view.aot_$op(address") -or -not $header.Contains("view.aot_$op(address")) {
+            throw "Missing shared or inline memory access for $op"
+        }
+    }
+    U32 0x104 0
     # MUL.S keeps Allegrex's default NaN for inf*0 by testing the product (fpu_lowering_tests checks the equivalence).
     U32 0x100 0x460C6002
     $generated = Generate 'mul-s'

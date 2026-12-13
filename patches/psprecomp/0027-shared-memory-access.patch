@@ -1,0 +1,34 @@
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -1346,5 +1346,5 @@
+     static const std::regex access_pattern(
+         R"(rt\.memory\(\)\.aot_(load|store)(8|16|32)\()" );
+-    return std::regex_replace(text, access_pattern, "aot_mem.aot_$1$2(");
++    return std::regex_replace(text, access_pattern, "access_$1$2(aot_mem, ");
+ }
+ 
+@@ -1562,4 +1562,18 @@
+     std::ostringstream units_header;
+     units_header << "#pragma once\n\n#include <cstdint>\n#include \"psprecomp/guest_memory.hpp\"\n\nnamespace psprecomp {\nclass Runtime;\nstruct AllegrexContext;\n";
++    // Quick builds keep the large control-flow graphs unoptimized. Compile
++    // their common memory operations once with the optimizer in the registry.
++    std::ostringstream shared_access;
++    for (const auto bits : {"8", "16", "32"}) {
++        const std::string type = "std::uint" + std::string(bits) + "_t";
++        for (const bool store : {false, true}) {
++            const std::string op = std::string(store ? "store" : "load") + bits;
++            const std::string decl = (store ? "void" : type) + " access_" + op +
++                "(const GuestMemory::AotFastView &view, std::uint32_t address" + (store ? ", " + type + " value" : "") + ")";
++            const std::string body = " { return view.aot_" + op + "(address" + (store ? ", value" : "") + "); }\n";
++            units_header << "#ifdef PSPRECOMP_SHARED_ACCESS\n" << decl << ";\n#else\ninline " << decl << body << "#endif\n";
++            shared_access << decl << body;
++        }
++    }
+     for (const auto &unit : units) {
+         units_header << "void " << generated_unit_cpp_name(unit.bucket)
+@@ -1635,4 +1649,5 @@
+     std::ostringstream registry;
+     registry << "#include \"psprecomp/runtime.hpp\"\n#include <cstdint>\n\nnamespace psprecomp {\n";
++    registry << "#ifdef PSPRECOMP_SHARED_ACCESS\n" << shared_access.str() << "#endif\n";
+     for (const auto &unit : units) registry << "void register_generated_unit_" << unit.bucket << "(Runtime &runtime);\n";
+     registry << "\n";
