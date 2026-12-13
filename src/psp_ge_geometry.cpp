@@ -22,7 +22,7 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
     unsigned lowest,unsigned vertex_address,Scratch& s,std::vector<RasterTriangle>& out,std::uint64_t& triangle_count,std::uint64_t& culled,
     std::vector<RasterLine>* lines) {
     const unsigned* r=c.r;
-    const bool through=r[0x12]&(1u<<23),textured=r[0x1e]&1;
+    const bool through=r[0x12]&(1u<<23),textured=!(r[0xd3]&1)&&(r[0x1e]&1);
     const bool fogged=!through&&(r[0x1f]&1);
     const auto mapping=r[0xc0]&3,source=(r[0xc0]>>8)&3;
     const bool lighting=!through&&(r[0x17]&1);
@@ -61,7 +61,7 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
                     if(source>=2){coordinate={input.nx,input.ny,input.nz,1};if(source==2){const auto length=std::sqrt(coordinate[0]*coordinate[0]+coordinate[1]*coordinate[1]+coordinate[2]*coordinate[2]);if(length)for(unsigned k=0;k<3;++k)coordinate[k]/=length;}}
                     const auto projected=affine(136,coordinate);v.u=projected[0];v.v=projected[1];v.q=projected[2];
                 }
-                if(!finite(v.u)||!finite(v.v)||!finite(v.q))fail(c,"Nonfinite GE generated texture coordinates");
+                if(!finite(v.q))fail(c,"Nonfinite GE texture projection divisor");
                 v.u*=float(1u<<(r[0xb8]&15));v.v*=float(1u<<((r[0xb8]>>8)&15));
             }
             if(lighting) {
@@ -140,7 +140,7 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
             if(c.live&&!triangle_count)std::cout<<"GE first triangle: xy16="<<a.x<<','<<a.y<<' '<<b.x<<','<<b.y<<' '<<d.x<<','<<d.y<<" area="<<area<<" rgba="<<a.color[0]<<','<<a.color[1]<<','<<a.color[2]<<','<<a.color[3]<<" uv="<<a.u<<','<<a.v<<" z="<<a.z<<" near="<<r[0xd6]<<" far="<<r[0xd7]<<'\n';
             ++triangle_count;
             // sceGuFrontFace inverts the public order; screen Y also increases downward.
-            if((r[0x1d]&1)&&((area>0)!=(bool(r[0x9b]&1)))){++culled;continue;}
+            if(!(r[0xd3]&1)&&(r[0x1d]&1)&&((area>0)!=(bool(r[0x9b]&1)))){++culled;continue;}
             if(area<0){std::swap(b,d);area=-area;}
             // Pairwise min/max: MSVC sends initializer lists through its vectorized dispatcher, per triangle.
             const int x0=std::max(min_x,int(std::ceil((std::min(a.x,std::min(b.x,d.x))-8)/16.0))),y0=std::max(min_y,int(std::ceil((std::min(a.y,std::min(b.y,d.y))-8)/16.0)));
@@ -209,10 +209,11 @@ GeServices::Bounds GeServices::finish_geometry(unsigned arena){
     return rows;
 }
 void GeServices::geometry(unsigned type,unsigned count) {
-    const bool through=registers_[0x12]&(1u<<23),textured=registers_[0x1e]&1;
+    const bool clear=registers_[0xd3]&1;
+    const bool through=registers_[0x12]&(1u<<23),textured=!clear&&(registers_[0x1e]&1);
     const auto index_kind=(registers_[0x12]>>11)&3;
     if(index_kind==3)unsupported("Reserved GE index format");
-    if(registers_[0x25]&1)unsupported("GE antialiased geometry requires implementation");
+    if(!clear&&(registers_[0x25]&1))unsupported("GE antialiased geometry requires implementation");
     const bool fogged=!through&&(registers_[0x1f]&1);
     const auto mapping=registers_[0xc0]&3;
     if(!through&&textured&&mapping>1)unsupported("GE shade-mapped texture coordinates require implementation");
@@ -240,7 +241,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
         if(first+bytes-1<=UINT32_MAX&&kernel_.memory.contains(unsigned(first),bytes)&&(run=reads_.pointer(unsigned(first),unsigned(bytes))))hazard(unsigned(first),unsigned(bytes));
     }
     const DrawContext live{registers_.data(),matrices_.data(),layout,true};
-    const bool gouraud=registers_[0x50]&1,secondary_color=lighting&&(registers_[0x5e]&1);
+    const bool gouraud=!clear&&(registers_[0x50]&1),secondary_color=lighting&&(registers_[0x5e]&1);
     const float near_z=float(registers_[0xd6]&0xffff),far_z=float(registers_[0xd7]&0xffff);
     const unsigned filter=registers_[0xc6],multiplier=textured&&(registers_[0xc9]&0x10000)?2:1;
     const bool derivatives=textured&&((filter^(filter>>8))&1);

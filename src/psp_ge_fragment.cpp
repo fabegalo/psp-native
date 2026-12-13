@@ -45,6 +45,11 @@ GeServices::FragmentState GeServices::fragment_state() const {
     s.logic_op=registers_[0xe6]&15;s.write_mask=pack(registers_[0xe8]&0xffffff,s.format)|(s.stencil_max<<s.stencil_shift);
     // RGB bits are nonzero exactly when rgba_from_pixel yields a nonzero RGB value.
     s.rgb_bits=s.format==3?0xffffff:s.format==2?0x0fff:s.format==1?0x7fff:0xffff;
+    if(const auto clear=registers_[0xd3];clear&1){
+        s.alpha_test=s.color_test=s.stencil_test=s.blend=s.dither=s.logic=false;
+        s.depth_test=s.depth_write=(clear&0x400)!=0;s.depth_fn=1;
+        s.write_mask=((clear&0x100)?0:s.rgb_bits)|((clear&0x200)?0:s.stencil_max<<s.stencil_shift);
+    }
     for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x){int dither=(registers_[0xe2+y]>>(x*4))&15;if(dither&8)dither-=16;s.dither_offsets[y*4+x]=dither;}
     return s;
 }

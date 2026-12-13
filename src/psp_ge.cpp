@@ -144,7 +144,7 @@ void GeServices::enqueue(bool head) {
     if(args){if(kernel_.memory.load32(args)<16){kernel_.result(0x80000107);return;}if(kernel_.memory.load32(args+4))throw psprecomp::Error("GE per-list context contract requires implementation");}
     {
         std::lock_guard lock(mutex_);
-        if(callback!=UINT32_MAX&&!callbacks_.contains(callback)){kernel_.result(0x80000100);return;}
+        // A callback slot need not have a handler at enqueue time. FINISH resolves it.
         if(queue_.size()>=64){kernel_.result(0x80000022);return;}
         const auto id=next_id_++;auto& list=lists_[id];list.pc=address&0x0fffffffu;list.stall=stall&0x0fffffffu;list.callback=callback;
         if(head&&!queue_.empty())queue_.insert(queue_.begin()+1,id);else if(head)queue_.push_front(id);else queue_.push_back(id);kernel_.result(id);
@@ -185,7 +185,7 @@ bool GeServices::execute(unsigned budget) {
         recent_commands_[recent_count_++%16]={address,word};const auto op=word>>24,value=word&0x00ffffff;list.pc+=4;++commands;
         registers_[op]=value;
         try{switch(op) {
-        case 0:break;
+        case 0:case 0xff:break;
         case 1:vertex_address_=relative(value);break;
         case 2:index_address_=relative(value);break;
         case 4:primitive(value);break;
@@ -215,6 +215,28 @@ bool GeServices::execute(unsigned budget) {
         }
         case 0xc4:{const unsigned bytes=(value&63)*32;if(bytes>palette_.size())throw psprecomp::Error("GE CLUT load exceeds palette capacity");palette_dirty_bytes_=std::max(palette_dirty_bytes_,bytes);if(bytes){const auto source=(registers_[0xb0]&0x00fffff0)|((registers_[0xb1]&0x00ff0000)<<8);hazard(source,bytes);kernel_.memory.device_copy_out(source,std::span(palette_).first(bytes));}break;}
         case 0xea:transfer(value);break;
+        // Immediate vertex attributes are latched above. Only VAP submits a vertex.
+        case 0xf0:case 0xf1:case 0xf2:case 0xf3:case 0xf4:case 0xf5:case 0xf6:case 0xf8:case 0xf9:break;
+        case 0xf7:{
+            if((value&0xffff00)||(registers_[0xd3]&1))throw psprecomp::Error("Unsupported GE immediate primitive or flags");
+            const bool through=registers_[0x12]&(1u<<23);
+            const int x=(int(registers_[0xf0]&65535)-(through?32768:int(registers_[0x4c]&65535)))>>4;
+            const int y=(int(registers_[0xf1]&65535)-(through?32768:int(registers_[0x4d]&65535)))>>4;
+            ++draws;
+            const auto inside=[&](unsigned lo,unsigned hi){
+                return x>=int(lo&1023)&&x<=int(hi&1023)&&y>=int((lo>>10)&1023)&&y<=int((hi>>10)&1023);
+            };
+            if(!inside(registers_[0x15],registers_[0x16])||!inside(registers_[0xd4],registers_[0xd5]))break;
+            flush_raster();prepare_raster_memory();
+            auto state=fragment_state();state.dither=false;
+            // A single point at the origin addresses the base even before a row stride is set.
+            if(!state.width&&!x&&!y)state.width=1;
+            if(x>=int(state.width))throw psprecomp::Error("Immediate point outside framebuffer stride");
+            RasterCounters counts{};
+            fragment(state,counts,x,y,float(registers_[0xf2]&65535),registers_[0xf6]|(value<<24));
+            fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;
+            break;
+        }
         default:if(op<0x10||op>0xee)throw psprecomp::Error("Unknown GE command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address));break;
         }}catch(const psprecomp::Error& error){unsupported("GE command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address)+" vertex="+psprecomp::hex32(vertex_address_)+" index="+psprecomp::hex32(index_address_)+": "+error.what());}
     }
@@ -258,7 +280,9 @@ GeServices::Vertex GeServices::vertex(const DrawContext& c,Carry& carry,unsigned
     Vertex v;v.u=carry.u;v.v=carry.v;v.color=c.r[0x55]|((c.r[0x58]&255)<<24);
     if(uv_kind) {
         auto read=[&](unsigned i){const auto p=address+uv_offset+i*(uv_kind==3?4:uv_kind);return uv_kind==3?std::bit_cast<float>(read_u32(p)):uv_kind==2?float(read_u16(p)):float(read_u8(p));};
-        v.u=read(0);v.v=read(1);if(!finite(v.u)||!finite(v.v))throw psprecomp::Error("Nonfinite GE texture coordinate");
+        // A degenerate strip connector may never sample its UVs. Preserve the
+        // attributes for carry and validate at texture lookup before conversion.
+        v.u=read(0);v.v=read(1);
         if(!(type&(1u<<23))&&uv_kind!=3){const auto scale=uv_kind==1?128.0f:32768.0f;v.u/=scale;v.v/=scale;}
         carry.u=v.u;carry.v=v.v;
     }
@@ -295,8 +319,12 @@ void GeServices::primitive(unsigned value) {
         if(type>=1&&type<=5){geometry(type,count);return;}
         unsupported("GE shaded primitive requires implementation: prim="+psprecomp::hex32(value));
     }
-    if(type!=6||(count&1)||!(registers_[0x12]&(1u<<23))||((registers_[0x12]>>11)&3))throw psprecomp::Error("Unsupported GE clear geometry");
     if(registers_[0xe8]||registers_[0xe9])throw psprecomp::Error("GE masked-clear contract requires implementation");
+    if(type>=3&&type<=5&&(registers_[0x12]&(1u<<23))){
+        flush_raster();parallel_raster_=false;
+        geometry(type,count);++clears;return;
+    }
+    if(type!=6||(count&1)||!(registers_[0x12]&(1u<<23))||((registers_[0x12]>>11)&3))throw psprecomp::Error("Unsupported GE clear geometry");
     const unsigned width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff,format=registers_[0xd2]&3;
     if(!width)throw psprecomp::Error("GE clear has no framebuffer stride");
     const auto color_base=framebuffer(registers_[0x9c],registers_[0x9d]),depth_base=depthbuffer(registers_[0x9e],registers_[0x9f],format);

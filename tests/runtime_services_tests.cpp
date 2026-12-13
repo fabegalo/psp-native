@@ -20,6 +20,24 @@ int main() {
             runtime.invoke_import(library,nid,runtime.cpu());require(!runtime.stopped());return runtime.cpu().gpr[2];
         };
         auto load=[&](unsigned id){return call("sceUtility",0x2A2B3DE0,{id});};
+        modules.bind_disc([](std::string_view path)->std::string {
+            return path=="audio.prx"?"97904138ebbb4679b8ee68b88992cec3cc00678eec9416e8d2d50b061eaff27e":"";
+        });
+        const auto path=kernel.allocate(64);
+        unsigned pos=path;for(char c:"disc0:/audio.prx")memory.store8(pos++,c);
+        const auto mgr="ModuleMgrForUser";
+        auto open_prx=[&]{return call(mgr,0x977DE386,{path,0,0});};
+        const auto uid=open_prx();require(uid>0&&uid<0x80000000&&!modules.audio_codec());
+        require(open_prx()==0x80020139);
+        memory.store32(path+32,42);
+        require(call(mgr,0x50F0C1EC,{uid,0,0,path+32,0})==uid&&memory.load32(path+32)==0);
+        require(modules.audio_codec()&&!modules.loaded(0x300)&&load(0x300)==0x80111102);
+        require(call(mgr,0x2E0911AA,{uid})==0x80020137);
+        require(call(mgr,0xD1FF982A,{uid,0,0,0,0})==0&&!modules.audio_codec());
+        require(call(mgr,0x2E0911AA,{uid})==uid);
+        const auto again=open_prx();require(again!=uid&&again<0x80000000);
+        require(call(mgr,0x50F0C1EC,{uid,0,0,0,0})==0x8002012e);
+        require(call(mgr,0x2E0911AA,{again})==again);
         require(load(0x300)==0);require(load(0x300)==0x80111102);
         require(load(0x301)==0);require(load(0x302)==0);require(load(0x303)==0);
         require(call("sceMpeg",0x682A619B,{})==0);
@@ -29,8 +47,16 @@ int main() {
         require(call("sceMpeg",0xB5F6DC87,{0x08910000})==4);
         require(call("sceMpeg",0xD8C5F121,{0x08910100,0x08930000,65536,0x08910000,512,0,0})==0);
         require(memory.load32(0x08910100)==0x08930000);
+        require(call("sceMpeg",0x4571CC64,{0x08910104})==0x80610103);
+        require(call("sceMpeg",0x4571CC64,{0x08910100})==0);
+        require(call("sceMpeg",0xB5F6DC87,{0x08910000})==4);
         require(call("sceMpeg",0x606A4649,{0x08910100})==0);
         require(call("sceMpeg",0x13407F13,{0x08910000})==0);
+        require(call("sceMpeg",0x37295ED8,{0x08910000,4,0x08920000,4*2152,0x08804000,123})==0);
+        require(call("sceMpeg",0xD8C5F121,{0x08910100,0x08930000,65536,0x08910000,512,0,0})==0);
+        require(call("sceMpeg",0x13407F13,{0x08910000})==0);
+        require(call("sceMpeg",0xB5F6DC87,{0x08910000})==0x80610103);
+        require(call("sceMpeg",0x606A4649,{0x08910100})==0);
         constexpr unsigned core=0x08900000,source=0x08901000,output=0x08902000;
         auto sas_call=[&](unsigned nid,std::initializer_list<unsigned> args){return call("sceSasCore",nid,args);};
         require(sas_call(0x42778A9F,{core,64,32,0,44100})==0);
@@ -89,6 +115,16 @@ int main() {
         require(sas_call(0xAD84D37F,{core,32,4096})==0x80420010);
         require(sas_call(0xA0CF2FA4,{core,0})==0);require(sas_call(0xA3589D81,{core,output})==0);
         require(sas_call(0x68A46B95,{core})==1);
+        require(sas_call(0xE1CD9561,{core,1,source,64,0})==0);
+        require(sas_call(0x019B25EB,{core,1,9,0x01000000,0,0,0x10000000})==0);
+        require(sas_call(0x9EC3676A,{core,1,9,2,0,0,3})==0);
+        require(sas_call(0x76F01ACA,{core,1})==0&&sas_call(0xA3589D81,{core,output})==0);
+        require(sas_call(0x74AE582A,{core,1})==0x34c00000);
+        require(sas_call(0xA0CF2FA4,{core,1})==0&&sas_call(0xA3589D81,{core,output})==0);
+        require(sas_call(0x74AE582A,{core,1})==0x00d91500);
+        require(sas_call(0x019B25EB,{core,1,1,0})==0&&sas_call(0x9EC3676A,{core,1,1,4})==0);
+        require(sas_call(0x76F01ACA,{core,1})==0&&sas_call(0xA3589D81,{core,output})==0);
+        require(sas_call(0x74AE582A,{core,1})==64*0x4000);
         std::cout<<"HLE module lifecycle, MPEG buffers, SAS PCM/VAG pitch/loops/pause and validation passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

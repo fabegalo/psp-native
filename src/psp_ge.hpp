@@ -1,9 +1,11 @@
 #pragma once
 #include "psp_kernel.hpp"
+#include "psprecomp/common.hpp"
 #include "psp_ge_workers.hpp"
 #include "psp_device_reads.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <deque>
 #include <functional>
 #include <map>
@@ -25,6 +27,14 @@ namespace pspnative {
 inline bool finite(float value){return (std::bit_cast<std::uint32_t>(value)&0x7f800000u)!=0x7f800000u;}
 // Exact for finite |value| < 2^31; callers bound coordinates first.
 inline int floor_int(float value){const int truncated=int(value);return truncated-int(float(truncated)>value);}
+// Reduce distant finite projections before converting to fixed point. A whole
+// texture period preserves the bilinear fraction and both neighbor addresses.
+inline float bounded_texel(float coordinate,unsigned size,bool clamp){
+    if(std::abs(coordinate)<=1048576.0f)return coordinate;
+    if(!finite(coordinate))throw psprecomp::Error("Nonfinite GE projected texture coordinate");
+    if(clamp)return coordinate<0?-1.0f:float(size)+1.0f;
+    return std::fmod(coordinate,float(size));
+}
 // Bilinear texel below coordinate-0.5 and its four fraction bits. Scaling by 16 is exact, so one floor gives both
 // where s>=0 (s-texel is exact there too); below zero s-texel rounds like 1-|fraction| and keeps that subtraction.
 PSP_NATIVE_FORCEINLINE std::pair<int,unsigned> bilinear_split(float coordinate){

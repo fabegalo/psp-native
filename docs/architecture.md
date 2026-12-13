@@ -146,6 +146,13 @@ linear views keep their existing direct path. Focused synthetic regressions cove
 bit layouts, aliases, cache writeback/invalidation and checked/direct/threaded GE
 equivalence; they do not establish original-game rendering fidelity.
 
+### A10: shared HLE for recognized disc modules
+
+Approved 2026-12-13 for the Chains of Olympus bring-up. Handle recognized PRX
+load/start/stop/unload and required services in shared HLE, reusing the media
+providers and kernel state. Unknown variants remain explicit. This path does
+not establish original driver or Media Engine execution via AOT.
+
 ### Renderer decision after A5 testing
 
 The maintainer initially approved evaluating Direct3D, then rejected the experiment

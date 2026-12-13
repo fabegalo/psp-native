@@ -174,7 +174,8 @@ PSP_NATIVE_FORCEINLINE unsigned GeServices::texel(const TextureState& s,unsigned
 }
 unsigned GeServices::texture(const TextureState& s,float u,float v,bool linear) const {
     if(s.invalid)unsupported("Unsupported GE texture dimensions/format/mips");
-    if(!finite(u)||!finite(v)||std::abs(u)>1048576||std::abs(v)>1048576)throw psprecomp::Error("GE texture coordinate exceeds supported fixed-point range");
+    u=bounded_texel(u,s.width,s.clamp_u);
+    v=bounded_texel(v,s.height,s.clamp_v);
     if(s.swizzle&&(s.row_bytes<16||(s.row_bytes&15)))unsupported("Unsupported GE swizzled texture row layout");
     // Value clamps keep the coordinates in registers; std::clamp's references spilled them to the stack.
     auto wrap=[](int c,unsigned size,bool clamp){return clamp?unsigned(std::min(std::max(c,0),int(size)-1)):unsigned(c)&(size-1);};

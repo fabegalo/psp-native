@@ -64,8 +64,15 @@ void SasServices::envelope(Voice& v) {
     std::int64_t height=v.envelope;
     if(curve==0)height+=rate;
     else if(curve==1)height-=rate;
+    else if(curve==2)height+=height>0x30000000?rate/4:rate;
+    else if(curve==3) {
+        // Round the Q32 decay step up, including the quarter-rate rounding at full scale.
+        const auto rounding=std::int64_t((0u-rate)&3u)<<30;
+        height-=(height*rate+rounding+0xffffffffLL)>>32;
+    }
+    else if(curve==4)height+=0x4000+(((0x40000000LL-height)*rate)>>32);
     else if(curve==5)height=rate;
-    else throw psprecomp::Error("SAS nonlinear envelope curve requires implementation");
+    else throw psprecomp::Error("Invalid SAS envelope mode");
     v.envelope=static_cast<unsigned>(std::clamp<std::int64_t>(height,0,0x40000000));
     if(v.phase==0&&v.envelope==0x40000000)v.phase=1;
     else if(v.phase==1&&v.envelope<=v.sustain){v.envelope=v.sustain;v.phase=2;}

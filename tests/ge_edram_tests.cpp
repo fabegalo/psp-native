@@ -10,6 +10,17 @@ void require(bool value,const std::source_location at=std::source_location::curr
 }
 void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&){}
 std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
+    bool rejected=false;
+    try{pspnative::bounded_texel(std::bit_cast<float>(0x7fc00000u),64,false);}
+    catch(const psprecomp::Error&){rejected=true;}
+    require(rejected);
+    for(float sign:{-1.0f,1.0f}){
+        const float coordinate=sign*1048641.25f;
+        const auto wrapped=pspnative::bounded_texel(coordinate,64,false);
+        require(pspnative::bilinear_split(wrapped)==pspnative::bilinear_split(sign*1.25f));
+        const auto edge=pspnative::bilinear_split(pspnative::bounded_texel(coordinate,64,true)).first;
+        require(sign<0?edge+1<0:edge>=64);
+    }
     psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
     runtime.register_function(0x08804000,&entry,"entry");auto& memory=runtime.memory();memory.enable_data_cache();
     pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,direct,lanes,threaded);
@@ -21,6 +32,14 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
     }
     constexpr unsigned list=0x08900000,vertices=0x08901000,depth=0x18000;
     unsigned cursor=list;auto command=[&](unsigned op,unsigned value){memory.store32(cursor,(op<<24)|(value&0xffffff));cursor+=4;};
+    command(0xf6,0xff);command(0xf7,0xff);command(0xf0,0x123456);command(0xf8,0x78);
+    command(15,0);command(12,0);memory.dcache_range(list,cursor-list,true,false);
+    const auto no_handler=call(0xAB49E76A,{list,0,0,0});
+    require(no_handler<0x80000000);ge.pump();ge.drain();
+    require(ge.completed_lists==1&&ge.commands==6&&call(0x03444EB4,{no_handler,1})==0);
+    require(memory.device_load16(0x04000000)==31);
+    require(call(0xDC93CFEF,{0xf0})==0x123456&&call(0xDC93CFEF,{0xf8})==0x78);
+    cursor=list;
     auto submit=[&]{command(15,0);command(12,0);memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,24,true,false);call(0xAB49E76A,{list,0,UINT32_MAX,0});ge.pump();ge.drain();require(call(0xB287BD61,{1})==0);cursor=list;};
     const unsigned widths[]{0,0x200,0x400,0x800,0x1000};unsigned previous=0x400;
     for(auto width:widths)for(unsigned format=0;format<4;++format){
@@ -59,6 +78,29 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
         require((format==3?memory.device_load32(color):memory.device_load16(color))!=0);
         command(0x23,0);submit();
     }
+    // A through-mode strip clears RGB and depth, preserving destination stencil.
+    for(unsigned i=0;i<4;++i){
+        memory.store16(vertices+i*6,2+(i/2)*6);memory.store16(vertices+i*6+2,1+(i%2)*4);
+        memory.store16(vertices+i*6+4,0x4321);
+    }
+    const auto pixel=2*64+4;
+    memory.device_store32(0x04000000+4*pixel,0xaa000000);
+    command(1,vertices&0xffffff);command(0x12,0x800100);command(0x55,0x123456);
+    command(0x1d,1);command(0x1e,1);command(0x22,1);command(0xdb,0);
+    command(0xd3,0x501);command(4,(4<<16)|4);command(0xd3,0);submit();
+    require(memory.device_load32(0x04000000+4*pixel)==0xaa123456);
+    require(memory.device_load16(0x04600000+depth+2*pixel)==0x4321);
+    // Zero-area textured primitives consume vertices but perform no UV lookup.
+    for(unsigned i=0;i<3;++i){
+        const auto p=vertices+16*i;
+        memory.store32(p,0x7fc00000);memory.store32(p+4,0);
+        memory.store32(p+8,0x00020004);memory.store32(p+12,0);
+    }
+    memory.dcache_range(vertices,48,true,false);
+    command(1,vertices&0xffffff);command(0x12,0x800103);command(0x1d,0);
+    command(0xa0,0);command(0xa8,0x040040);command(0xb8,0x0606);command(0xc3,3);
+    command(4,(3<<16)|3);submit();
+    require(memory.device_load32(0x04000000+4*pixel)==0xaa123456);
     // A stalled list must not prevent the controller register from changing.
     call(0xAB49E76A,{list,list,UINT32_MAX,0});require(call(0xB77905EA,{0x800})==0x1000);
     return memory.vram_bytes();

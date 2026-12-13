@@ -7,6 +7,14 @@
 #include <bcrypt.h>
 
 namespace pspnative {
+std::string module_digest(std::span<std::uint8_t> bytes) {
+    std::array<std::uint8_t,32> hash{};
+    if (bytes.size()>ULONG_MAX || BCryptHash(BCRYPT_SHA256_ALG_HANDLE,nullptr,0,bytes.data(),static_cast<ULONG>(bytes.size()),hash.data(),32)<0)
+        throw std::runtime_error("Cannot hash the original PSP executable");
+    std::string digest;
+    for (const auto byte:hash) {digest+="0123456789abcdef"[byte>>4];digest+="0123456789abcdef"[byte&15];}
+    return digest;
+}
 bool disc_contains_module(Content& disc, std::span<const std::uint8_t> elf, std::string_view source_sha256) {
     for (std::size_t i=0;i<disc.entries().size();++i) {
         const auto& entry=disc.entries()[i];
@@ -19,14 +27,7 @@ bool disc_contains_module(Content& disc, std::span<const std::uint8_t> elf, std:
         if (disc.read_entry(i,0,bytes)!=bytes.size()) continue;
         if (!encrypted) {
             if (std::equal(bytes.begin(),bytes.end(),elf.begin(),elf.end())) return true;
-        } else {
-            std::array<std::uint8_t,32> hash{};
-            if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE,nullptr,0,bytes.data(),static_cast<ULONG>(bytes.size()),hash.data(),32)<0)
-                throw std::runtime_error("Cannot hash the original PSP executable");
-            std::string digest;
-            for (const auto byte:hash) {digest+="0123456789abcdef"[byte>>4];digest+="0123456789abcdef"[byte&15];}
-            if (digest==source_sha256) return true;
-        }
+        } else if (module_digest(bytes)==source_sha256) return true;
     }
     return false;
 }

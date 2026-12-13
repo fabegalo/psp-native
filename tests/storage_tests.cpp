@@ -27,6 +27,18 @@ int main(){try{
         pspnative::StorageServices storage(kernel,&disc,root/"ms0");
         auto call=[&](unsigned nid,std::initializer_list<unsigned> args){auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;unsigned i=4;for(auto value:args)cpu.gpr[i++]=value;runtime.invoke_import("IoFileMgrForUser",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];};
         constexpr unsigned name=0x08900000,result=0x08900100,data=0x08910000;
+        auto savedata=[&](unsigned nid){
+            auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=data;
+            runtime.invoke_import("sceUtility",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];
+        };
+        auto status=[&]{return savedata(0x8874DBE0);};
+        m.zero(data,1536);m.store32(data,1536);m.store32(data+60,0x54534554);
+        require(status()==0&&savedata(0xD4B95FFB)==0x80110001);
+        require(savedata(0x50C4CD57)==0&&savedata(0x50C4CD57)==0x80110001);
+        require(status()==1&&status()==2&&savedata(0xD4B95FFB)==0);
+        require(status()==3&&m.load32(data+28)==0x80110307);
+        require(savedata(0x9790B33C)==0&&status()==4&&status()==0);
+        require(!std::filesystem::exists(root/"ms0"/"PSP"/"SAVEDATA"/"TEST"));
         auto path=[&](const std::string& value){m.copy_in(name,std::span(reinterpret_cast<const std::uint8_t*>(value.c_str()),value.size()+1));};
         require(disc.has_directory("")&&disc.has_directory("dir")&&!disc.has_directory("DATA.BIN"));
         path("disc0:/dir");require(call(0x55F4717D,{name})==0&&kernel.working_directory()=="disc0:/DIR/");

@@ -29,7 +29,7 @@ private:
     std::map<unsigned,Ring> rings_;
     std::map<unsigned,Context> contexts_;
     void require_ready(bool initialization=true);
-    Context* context();
+    Context* context(bool allow_detached=false);
     void ring_state(unsigned address,const Ring& ring);
     void put(unsigned ring,unsigned requested,unsigned total=0);
     void parse(Context& context);

@@ -26,6 +26,14 @@ void atrac_loops(const std::vector<std::uint8_t>& bytes,unsigned capacity,int lo
     require(call("sceUtility",0x2A2B3DE0,{0x300})==0&&call("sceUtility",0x2A2B3DE0,{0x302})==0,"Loop probe modules failed");
     const auto id=call("sceAtrac3plus",0x780F88D1,{format.codec?0x1000u:0x1001u});constexpr unsigned buffer=0x08910000,output=0x08e00000,info=0x08e10000;
     memory.copy_in(buffer,std::span(bytes).first(std::min<std::size_t>(capacity,bytes.size())));
+    const auto auto_id=call("sceAtrac3plus",0x7A20E7AF,{buffer,capacity});
+    require(auto_id==id+1,"ATRAC automatic ID allocation failed");
+    if(!format.loop||format.loop->end+1==format.samples||capacity>=bytes.size()){
+        memory.store32(info,1);memory.store32(info+4,1);
+        require(call("sceAtrac3plus",0x83E85EA0,{auto_id,info,info+4})==0x80630022&&
+                !memory.load32(info)&&!memory.load32(info+4),"Spurious ATRAC second buffer");
+    }
+    require(call("sceAtrac3plus",0x61EB33F5,{auto_id})==0,"ATRAC automatic ID release failed");
     require(call("sceAtrac3plus",0x0E2A73AB,{id,buffer,capacity})==0,"Original loop data setup failed");
     if(!format.loop){require(call("sceAtrac3plus",0x868120B5,{id,0})==0x80630021&&call("sceAtrac3plus",0x868120B5,{id,UINT32_MAX})==0x80630021,"Missing loop metadata accepted");return;}
     require(call("sceAtrac3plus",0x868120B5,{id,static_cast<unsigned>(loops)})==0,"Original loop setup failed");
@@ -36,7 +44,9 @@ void atrac_loops(const std::vector<std::uint8_t>& bytes,unsigned capacity,int lo
         require(offset<=bytes.size()&&writable<=bytes.size()-offset,"Loop refill range escaped source");
         if(offset<previous_offset)rewound=true;previous_offset=offset;
         if(writable){memory.copy_in(pointer,std::span(bytes).subspan(offset,writable));require(call("sceAtrac3plus",0x7DB31251,{id,writable})==0,"Loop refill failed");}
+        require(call("sceAtrac3plus",0x36FAABFB,{id,info+24})==0,"ATRAC next sample query failed");
         const auto status=call("sceAtrac3plus",0x6A8C3CD5,{id,output,info+12,info+16,info+20});require(status==0,"Original loop decode failed");const auto count=memory.load32(info+12);require(count&&count<=2048&&count<=format.samples-samples,"Loop sample count invalid");
+        require(count==memory.load32(info+24),"ATRAC next sample estimate differs from decoded count");
         std::vector<std::uint8_t> pcm(count*4);memory.copy_out(output,pcm);
         if(samples==0){if(!pass)first=pcm;else require(pcm==first,"Loop restart PCM differs from original start");}
         samples+=count;if(samples==format.samples){require(memory.load32(info+16)==(loops<0?0:pass),"Loop completion flag wrong");samples=0;++pass;}
@@ -91,7 +101,7 @@ void mpeg_playback(const std::vector<std::uint8_t>& bytes){
 }
 int wmain(int argc,wchar_t** argv) {
     try {
-        require(argc==1||argc==3||argc==4,"Usage: media_decode_tests [original.AT3 original.PMF [looping.AT3]]");
+        require(argc>=1&&argc<=4,"Usage: media_decode_tests [original.AT3 [original.PMF [looping.AT3]]]");
         bool rejected=false;try{(void)pspnative::atrac_format({});}catch(const std::exception&){rejected=true;}
         require(rejected,"Empty RIFF accepted");
         std::vector<std::uint8_t> riff;auto word=[&](unsigned value){for(unsigned i=0;i<4;++i)riff.push_back(static_cast<std::uint8_t>(value>>(8*i)));};auto tag=[&](const char* text){riff.insert(riff.end(),text,text+4);};
@@ -125,6 +135,7 @@ int wmain(int argc,wchar_t** argv) {
         if(argc==1){std::cout<<"RIFF rejection, split PES framing and Windows H.264 initialization passed\n";return 0;}
         const auto atrac=read(argv[1]);const auto format=pspnative::atrac_format(atrac);
         require(std::uint64_t(format.data_offset)+format.data_bytes<=atrac.size(),"Truncated ATRAC fixture");
+        if(argc==2){atrac_loops(atrac,static_cast<unsigned>(atrac.size()));atrac_loops(atrac,65536,-1);return 0;}
         void* audio=psp_atrac_create(format.codec,format.channels,format.block_bytes,format.extra.data(),static_cast<int>(format.extra.size()));
         require(audio,"ATRAC decoder rejected original format");
         std::array<float,2048> left{},right{},reference_left{},reference_right{};unsigned samples=0;double energy=0;int reference_count=0;

@@ -10,9 +10,9 @@ void MpegServices::require_ready(bool initialization) {
     if(!modules_.loaded(0x303)||!modules_.loaded(0x300))throw psprecomp::Error("MPEGBASE/AVCODEC module is not resident");
     if(initialization&&!initialized_)throw psprecomp::Error("MPEG environment is not initialized");
 }
-MpegServices::Context* MpegServices::context() {
+MpegServices::Context* MpegServices::context(bool allow_detached) {
     require_ready();const auto address=kernel_.memory.load32(kernel_.arg(0));auto it=contexts_.find(address);
-    if(it==contexts_.end()){kernel_.result(0x80610103);return nullptr;}return &it->second;
+    if(it==contexts_.end()||(!allow_detached&&!it->second.ring)){kernel_.result(0x80610103);return nullptr;}return &it->second;
 }
 void MpegServices::ring_state(unsigned address,const Ring& ring) {
     auto& m=kernel_.memory;
@@ -121,7 +121,13 @@ MpegServices::MpegServices(Kernel& kernel,UtilityModules& modules):kernel_(kerne
         const auto callback=kernel_.arg(4);if(!kernel_.machine.has_function(callback)){kernel_.machine.stop("Unprepared MPEG ring callback");return;}
         auto& ring=rings_[address];ring.packets=count;ring.data=data;ring.callback=callback;ring.argument=kernel_.arg(5);ring.gp=kernel_.machine.cpu().gpr[28];ring_state(address,ring);kernel_.result(0);
     });
-    bind(0x13407F13,"sceMpegRingbufferDestruct",[this]{require_ready(false);auto it=rings_.find(kernel_.arg(0));if(it==rings_.end()){kernel_.result(0x80610103);return;}if(it->second.mpeg)throw psprecomp::Error("MPEG ring destroyed while attached to a context");rings_.erase(it);kernel_.result(0);});
+    bind(0x13407F13,"sceMpegRingbufferDestruct",[this]{
+        require_ready(false);auto it=rings_.find(kernel_.arg(0));
+        if(it==rings_.end()){kernel_.result(0x80610103);return;}
+        if(it->second.putting)throw psprecomp::Error("MPEG ring destroyed during refill callback");
+        if(it->second.mpeg)contexts_.at(it->second.mpeg).ring=0;
+        rings_.erase(it);kernel_.result(0);
+    });
     bind(0xB5F6DC87,"sceMpegRingbufferAvailableSize",[this]{require_ready(false);auto it=rings_.find(kernel_.arg(0));kernel_.result(it==rings_.end()?0x80610103:it->second.packets-it->second.buffered);});
     bind(0xB240A59E,"sceMpegRingbufferPut",[this]{
         require_ready();const auto address=kernel_.arg(0),requested=kernel_.arg(1),available=kernel_.arg(2);auto it=rings_.find(address);
@@ -139,7 +145,16 @@ MpegServices::MpegServices(Kernel& kernel,UtilityModules& modules):kernel_(kerne
         auto& ctx=contexts_[data];ctx.address=data;ctx.size=size;ctx.ring=ring;ctx.stride=stride;
         it->second.mpeg=data;ring_state(ring,it->second);kernel_.memory.store32(handle,data);kernel_.result(0);
     });
-    bind(0x606A4649,"sceMpegDelete",[this]{auto* ctx=context();if(!ctx)return;if(rings_.at(ctx->ring).putting)throw psprecomp::Error("MPEG context deleted during ring callback");for(auto [address,size]:ctx->es)kernel_.release(address,size);rings_.at(ctx->ring).mpeg=0;ring_state(ctx->ring,rings_.at(ctx->ring));contexts_.erase(ctx->address);kernel_.result(0);});
+    bind(0x606A4649,"sceMpegDelete",[this]{
+        auto* ctx=context(true);if(!ctx)return;
+        if(ctx->ring){
+            auto& ring=rings_.at(ctx->ring);
+            if(ring.putting)throw psprecomp::Error("MPEG context deleted during ring callback");
+            ring.mpeg=0;ring_state(ctx->ring,ring);
+        }
+        for(auto [address,size]:ctx->es)kernel_.release(address,size);
+        contexts_.erase(ctx->address);kernel_.result(0);
+    });
     bind(0x42560F23,"sceMpegRegistStream",[this]{auto* ctx=context();if(!ctx)return;const auto type=kernel_.arg(1),channel=kernel_.arg(2);if(type>2||channel>15){kernel_.result(0x806101fe);return;}if(type==2)throw psprecomp::Error("MPEG PCM stream contract requires implementation");const auto id=stream_id_++;auto& stream=ctx->streams[id];stream.type=type;stream.channel=channel;stream.consumed=rings_.at(ctx->ring).read;kernel_.result(id);});
     bind(0x591A4AA2,"sceMpegUnRegistStream",[this]{auto* ctx=context();if(!ctx)return;const auto removed=ctx->streams.erase(kernel_.arg(1));release_packets(*ctx);kernel_.result(removed?0:0x80610103);});
     bind(0xA780CF7E,"sceMpegMallocAvcEsBuf",[this]{auto* ctx=context();if(!ctx)return;const auto address=kernel_.allocate(65536,64);if(address)ctx->es[address]=65536;kernel_.result(address);});
@@ -156,6 +171,11 @@ MpegServices::MpegServices(Kernel& kernel,UtilityModules& modules):kernel_(kerne
     bind(0x611E9E11,"sceMpegQueryStreamSize",[this,header]{require_ready(false);header(kernel_.arg(0),kernel_.arg(1),12);});
     bind(0xFE246728,"sceMpegGetAvcAu",[this]{get_au(0);});
     bind(0xE1CE83A7,"sceMpegGetAtracAu",[this]{get_au(1);});
+    bind(0x4571CC64,"sceMpegAvcDecodeFlush",[this]{
+        auto* ctx=context();if(!ctx)return;
+        ctx->video.reset();ctx->pictures.clear();ctx->drained=false;
+        kernel_.result(0);
+    });
     bind(0x0E3C2E9D,"sceMpegAvcDecode",[this]{
         auto* ctx=context();if(!ctx)return;const auto au=kernel_.arg(1),stride=kernel_.arg(2),output=kernel_.memory.load32(kernel_.arg(3)),status=kernel_.arg(4);
         const auto source=kernel_.memory.load32(au+16),size=kernel_.memory.load32(au+20);

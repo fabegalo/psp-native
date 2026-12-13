@@ -19,7 +19,7 @@ struct MediaServices::Atrac {
 MediaServices::~MediaServices()=default;
 MediaServices::MediaServices(Kernel& kernel,UtilityModules& modules):kernel_(kernel),modules_(modules) {
     modules.provide(0x300,"AVCODEC",[this]{video_=std::make_unique<H264Decoder>(480,272);},[this]{video_.reset();});
-    modules.provide(0x302,"ATRAC3PLUS",[this]{require_module(0x300);},[this]{atrac_.clear();});
+    modules.provide(0x302,"ATRAC3PLUS",[this]{if(!modules_.audio_codec())throw psprecomp::Error("ATRAC requires an audio codec");},[this]{atrac_.clear();});
     register_atrac();
 }
 void MediaServices::require_module(unsigned id) {
@@ -60,20 +60,31 @@ void MediaServices::restart_loop(Atrac& stream) {
 }
 void MediaServices::register_atrac() {
     auto bind=[&](unsigned nid,const char* name,std::function<void()> function){kernel_.bind("sceAtrac3plus",nid,name,std::move(function));};
-    bind(0x780F88D1,"sceAtracGetAtracID",[this]{
+    auto free_id=[this](unsigned codec) {
+        const unsigned first=codec?0:2,last=codec?2:6;
+        for(unsigned id=first;id<last;++id)if(!atrac_.contains(id))return id;
+        return 0x80630003u;
+    };
+    bind(0x780F88D1,"sceAtracGetAtracID",[this,free_id]{
         require_module(0x302);const auto type=kernel_.arg(0);
         if(type!=0x1000&&type!=0x1001){kernel_.result(0x80630004);return;}
-        const unsigned first=type==0x1000?0:2,last=type==0x1000?2:6;
-        for(unsigned id=first;id<last;++id)if(!atrac_.contains(id)){auto stream=std::make_unique<Atrac>();stream->codec=type==0x1000?1:0;atrac_[id]=std::move(stream);kernel_.result(id);return;}
-        kernel_.result(0x80630003);
+        const unsigned codec=type==0x1000,id=free_id(codec);
+        if(id<6){auto stream=std::make_unique<Atrac>();stream->codec=codec;atrac_[id]=std::move(stream);}
+        kernel_.result(id);
     });
-    bind(0x0E2A73AB,"sceAtracSetData",[this]{
-        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
-        const auto address=kernel_.arg(1),size=kernel_.arg(2);
+    auto set_data=[this,free_id](bool allocate) {
+        require_module(0x302);
+        auto* stream=allocate?nullptr:find_atrac(kernel_.arg(0));
+        if(!allocate&&!stream)return;
+        const auto address=kernel_.arg(allocate?0:1),size=kernel_.arg(allocate?1:2);
         if((address&3)||!size||!kernel_.memory.contains(address,size)){kernel_.result(0x80630001);return;}
         std::vector<std::uint8_t> header(std::min(size,65536u));kernel_.memory.copy_out(address,header);
         AtracFormat format;
         try{format=atrac_format(header);}catch(const std::exception&){kernel_.result(0x80630006);return;}
+        const auto id=allocate?free_id(format.codec):kernel_.arg(0);
+        if(allocate&&id>=6){kernel_.result(id);return;}
+        std::unique_ptr<Atrac> pending;
+        if(allocate){pending=std::make_unique<Atrac>();stream=pending.get();stream->codec=format.codec;}
         if(format.codec!=stream->codec){kernel_.result(0x80630007);return;}
         if(size<format.data_offset+format.block_bytes*2 && size<std::uint64_t(format.data_offset)+format.data_bytes){kernel_.result(0x80630011);return;}
         void* decoder=psp_atrac_create(format.codec,format.channels,format.block_bytes,format.extra.data(),format.extra.size());
@@ -86,7 +97,33 @@ void MediaServices::register_atrac() {
         stream->skip=stream->format.delay+(stream->codec?368:69);
         const unsigned frame_samples=stream->codec?2048:1024;
         while(stream->skip>=frame_samples){if(!audio_frame(*stream))return;stream->skip-=frame_samples;}
-        kernel_.result(0);
+        stream->offer=0;
+        if(allocate)atrac_[id]=std::move(pending);
+        kernel_.result(allocate?id:0);
+    };
+    bind(0x0E2A73AB,"sceAtracSetData",[set_data]{set_data(false);});
+    bind(0x7A20E7AF,"sceAtracSetDataAndGetID",[set_data]{set_data(true);});
+    bind(0x83E85EA0,"sceAtracGetSecondBufferInfo",[this]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        if(!stream->decoder){kernel_.result(0x80630010);return;}
+        const auto& format=stream->format;
+        const bool trailer=!stream->resident&&format.loop&&format.loop->end+1<format.samples;
+        unsigned offset=0,bytes=0;
+        if(trailer) {
+            const auto frame=(std::uint64_t(format.loop->end)+format.delay+(stream->codec?368:69))/(stream->codec?2048:1024);
+            offset=format.data_offset+static_cast<unsigned>(frame)*format.block_bytes;
+            bytes=format.data_offset+format.data_bytes-offset;
+        }
+        kernel_.memory.store32(kernel_.arg(1),offset);kernel_.memory.store32(kernel_.arg(2),bytes);
+        kernel_.result(trailer?0:0x80630022);
+    });
+    bind(0x36FAABFB,"sceAtracGetNextSample",[this]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        if(!stream->decoder){kernel_.result(0x80630010);return;}
+        const auto frame=stream->codec?2048u:1024u;
+        const auto end=stream->loops?stream->format.loop->end+1:stream->format.samples;
+        const auto count=stream->position<end?std::min(frame-stream->skip%frame,end-stream->position):0;
+        kernel_.memory.store32(kernel_.arg(1),count);kernel_.result(0);
     });
     bind(0x5D268707,"sceAtracGetStreamDataInfo",[this]{
         auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;

@@ -1,5 +1,6 @@
 #include "fixture_elf.hpp"
 #include "psp_controls.hpp"
+#include "psp_display.hpp"
 #include "psp_devices.hpp"
 #include <chrono>
 #include <cstdlib>
@@ -24,8 +25,16 @@ int main() {
             psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
             runtime.register_function(0x08804000,&entry,"entry");pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"controls");
             pspnative::HostWindow window;pspnative::ControllerServices controls(kernel,window);pspnative::DeviceServices devices(kernel,false);
+            pspnative::DisplayServices display(kernel,window);
+            runtime.invoke_import("sceDisplay",0xDBA6C4C4,runtime.cpu());
+            require(runtime.cpu().fpr[0]==59.9400599f);
             auto call=[&](unsigned nid,unsigned a=0,unsigned b=0){auto& cpu=runtime.cpu();cpu.gpr[4]=a;cpu.gpr[5]=b;runtime.invoke_import("sceCtrl",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];};
             const auto output=kernel.allocate(256);
+            runtime.memory().enable_data_cache();
+            runtime.memory().store32(output,42);
+            runtime.invoke_import("UtilsForUser",0xB435DEC5,runtime.cpu());
+            require(runtime.memory().device_load32(output)==42);
+            runtime.memory().device_store32(output,43);require(runtime.memory().load32(output)==43);
             require(call(0x687660FA,output,output+4)==0&&runtime.memory().load32(output)==UINT32_MAX&&runtime.memory().load32(output+4)==UINT32_MAX);
             require(call(0xA7144800,96,32)==0&&call(0xA7144800,129,0)==0x800001fe);
             require(call(0x687660FA,output,output+4)==0&&runtime.memory().load32(output)==96&&runtime.memory().load32(output+4)==32);
@@ -40,6 +49,11 @@ int main() {
             sample(0,228);require(kernel.power_idle_tick>0);
             kernel.power_idle_tick=0;require(call(0xA7144800,UINT32_MAX,UINT32_MAX)==0);sample(0,0);require(kernel.power_idle_tick==0);
             sample(8,128);require(kernel.power_idle_tick>0);
+            require(call(0x3A622550,output,65)==0x80000107);
+            require(call(0x3A622550,output,1)==1&&runtime.memory().load32(output+4)==8);
+            const auto stamp=runtime.memory().load32(output);
+            require(call(0x1F803938,output,1)==1&&runtime.memory().load32(output)==stamp);
+            require(call(0x3A622550,output,1)==1&&runtime.memory().load32(output)==stamp);
             kernel.power_idle_tick=0;require(call(0xA7144800,0,128)==0);sample(0,128);require(kernel.power_idle_tick>0);
             kernel.power_idle_tick=0;runtime.cpu().gpr[4]=0;runtime.invoke_import("sceSuspendForUser",0x090CCB3F,runtime.cpu());require(kernel.power_idle_tick>0);
         }

@@ -26,6 +26,7 @@ private:
     std::filesystem::path memory_stick_;
     std::vector<unsigned> memory_stick_callbacks_;
     unsigned next_fd_{3};
+    unsigned savedata_status_{},savedata_request_{};
     int default_async_priority_{-1};std::uint64_t io_order_{};
     std::map<unsigned,File> files_;
     std::map<unsigned,Directory> directories_;

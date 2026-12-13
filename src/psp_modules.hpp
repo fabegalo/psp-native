@@ -6,11 +6,18 @@ namespace pspnative {
 class UtilityModules {
 public:
     explicit UtilityModules(Kernel& kernel);
+    void bind_disc(std::function<std::string(std::string_view)> digest);
+    bool audio_codec() const {return audio_started_||(loaded(0x300)&&!video_only_);}
     void provide(unsigned id,std::string name,std::function<void()> load,std::function<void()> unload);
     bool loaded(unsigned id) const;
 private:
     struct Module {std::string name;std::function<void()> load,unload;bool resident{};};
     Kernel& kernel_;
     std::map<unsigned,Module> modules_;
+    enum class Part {Audio,Video,Atrac,Sas,MpegBase,Mpeg};
+    struct Prx {Part part;unsigned provider;bool started{},stopped{};};
+    std::map<unsigned,Prx> prx_;
+    bool audio_started_{},video_only_{},mpeg_base_{};
+    unsigned transition(bool start);
 };
 }

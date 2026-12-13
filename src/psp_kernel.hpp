@@ -18,6 +18,7 @@ public:
     void boot(unsigned entry, std::string_view arguments);
     void bind(std::string library, unsigned nid, std::string name, std::function<void()> function);
     unsigned arg(unsigned index) const;
+    unsigned new_uid() {return next_id_++;}
     void result(std::uint64_t value);
     std::uint64_t now() const;
     unsigned allocate(unsigned size, unsigned alignment=256, bool high=false);
@@ -27,7 +28,8 @@ public:
     bool can_run_io(unsigned priority) const;
     void tick();
     void delay(std::uint64_t usec, bool callbacks=false);
-    void wait_device(std::function<std::optional<unsigned>()> poll,bool callbacks=false);
+    unsigned create_event(std::string name,unsigned attributes,unsigned bits);
+    void wait_device(std::function<std::optional<unsigned>()> poll,bool callbacks=false,unsigned event=0,unsigned mask=0);
     void notify(unsigned callback, unsigned argument);
     bool has_callback(unsigned id) const {return callbacks_.contains(id);}
     void invoke(unsigned entry, unsigned a0, unsigned a1, unsigned a2,std::function<void(unsigned)> finish={});
@@ -47,7 +49,7 @@ public:
     std::uint64_t power_idle_tick{};
 private:
     enum class State { Dormant, Ready, Running, Waiting, Dead };
-    enum class Wait { None, Delay, Semaphore, Event, ThreadEnd, Mailbox, Sleep, Device, FixedPool };
+    enum class Wait { None=0, Sleep=1, Delay=2, Semaphore=3, Event=4, Mailbox=5, FixedPool=7, ThreadEnd=9, Device=-1 };
     struct WaitState {
         Wait type{};unsigned id{},count{},mode{},out{},timeout{};std::uint64_t due{};bool callbacks{};
         std::function<std::optional<unsigned>()> poll;
@@ -64,6 +66,8 @@ private:
         State state{State::Dormant};
         Wait wait{Wait::None};
         unsigned entry{}, gp{}, stack{}, stack_size{}, priority{}, attributes{}, wakeups{};
+        unsigned initial_priority{},preemptions{},releases{};
+        std::uint64_t run_us{},scheduled_at{};
         unsigned wait_id{}, count{}, mode{}, out{}, timeout{};
         std::uint64_t due{}, order{};
         bool callbacks{};
@@ -74,7 +78,7 @@ private:
         unsigned wait_hle{UINT32_MAX};  // import whose call made this thread wait
     };
     struct Semaphore { int count{}, maximum{}; unsigned attributes{}; };
-    struct Event { unsigned bits{}, attributes{}; };
+    struct Event { unsigned bits{}, attributes{},initial{};std::string name; };
     struct Callback { unsigned owner{}, entry{}, argument{}, count{}, notify_arg{}; };
     struct Pool { unsigned base{}, stride{}, count{}, attributes{}, next{}; std::set<unsigned> free; };
     struct Mailbox { unsigned attributes{}; std::deque<unsigned> messages; };
@@ -87,6 +91,7 @@ private:
     std::map<unsigned, Pool> pools_;
     std::map<unsigned, Mailbox> mailboxes_;
     std::set<std::string> traced_;
+    bool dispatch_enabled_{true};
     unsigned current_{}, next_id_{0x100}, gp_{}, return_pc_{}, callback_return_pc_{};
     unsigned interrupt_thread_{},calling_hle_{UINT32_MAX};
     std::uint64_t order_{};

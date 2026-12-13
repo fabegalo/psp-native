@@ -93,6 +93,44 @@ std::int64_t StorageServices::seek(unsigned fd,std::int64_t offset,unsigned when
 }
 StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem::path memory_stick):kernel_(kernel),content_(content),memory_stick_(std::move(memory_stick)) {
     std::filesystem::create_directories(memory_stick_);
+    kernel.bind("sceUtility",0x8874DBE0,"sceUtilitySavedataGetStatus",[this]{
+        kernel_.result(savedata_status_);
+        if(savedata_status_==1)savedata_status_=2;
+        else if(savedata_status_==4){savedata_status_=0;savedata_request_=0;}
+    });
+    kernel.bind("sceUtility",0x50C4CD57,"sceUtilitySavedataInitStart",[this]{
+        if(savedata_status_){kernel_.result(0x80110001);return;}
+        const auto request=kernel_.arg(0);
+        auto& memory=kernel_.memory;
+        if(!memory.contains(request,4)||(request&3)){kernel_.result(0x80110002);return;}
+        const auto size=memory.load32(request);
+        if((size!=1480&&size!=1500&&size!=1536)||!memory.contains(request,size)){kernel_.result(0x80110004);return;}
+        const auto mode=memory.load32(request+48);
+        if(mode!=0)throw psprecomp::Error("Unsupported savedata mode "+std::to_string(mode));
+        savedata_request_=request;savedata_status_=1;kernel_.result(0);
+    });
+    kernel.bind("sceUtility",0xD4B95FFB,"sceUtilitySavedataUpdate",[this]{
+        if(savedata_status_!=2){kernel_.result(0x80110001);return;}
+        auto& memory=kernel_.memory;
+        const auto game=memory.read_c_string(savedata_request_+60,13);
+        const auto slot=memory.read_c_string(savedata_request_+76,20);
+        unsigned result=0x80110308;
+        if(!game.empty()&&(game+slot).find_first_of("/\\:")==std::string::npos) {
+            if(slot=="<>"||memory.load32(savedata_request_+96)) {
+                const auto root=memory_stick_path("ms0:/PSP/SAVEDATA");
+                if(std::filesystem::is_directory(root))for(const auto& entry:std::filesystem::directory_iterator(root))
+                    if(fold(entry.path().filename().string()).starts_with(fold(game)))
+                        throw psprecomp::Error("Existing savedata requires slot selection and verified loading");
+            } else if(std::filesystem::exists(memory_stick_path("ms0:/PSP/SAVEDATA/"+game+slot)))
+                throw psprecomp::Error("Existing savedata requires verified metadata and data loading");
+            result=0x80110307; // SCE_UTILITY_SAVEDATA_ERROR_LOAD_NO_DATA
+        }
+        memory.store32(savedata_request_+28,result);savedata_status_=3;kernel_.result(0);
+    });
+    kernel.bind("sceUtility",0x9790B33C,"sceUtilitySavedataShutdownStart",[this]{
+        if(savedata_status_!=3){kernel_.result(0x80110001);return;}
+        savedata_status_=4;kernel_.result(0);
+    });
     if(content_&&content_->container()!="iso9660")throw psprecomp::Error("UMD mount requires an inspected ISO9660 image");
     for(std::size_t i=0;content_&&i<content_->entries().size();++i) {
         if(!paths_.emplace(fold(content_->entries()[i].path),i).second)throw psprecomp::Error("Ambiguous case-insensitive disc path");

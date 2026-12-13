@@ -110,6 +110,14 @@ int wmain(int argc, wchar_t** argv) {
             disc.emplace(std::filesystem::path(argv[2]));
             if(!pspnative::disc_contains_module(*disc,image.bytes(),pspnative::source_module_sha256))
                 throw psprecomp::Error("Mounted disc does not contain the compiled original module");
+            modules.bind_disc([&disc](std::string_view path)->std::string {
+                const auto* entry=disc->find_entry(path);
+                if(!entry||entry->directory)return {};
+                if(entry->size>64*1024)throw psprecomp::Error("Unsupported disc PRX size");
+                std::vector<std::uint8_t> bytes(entry->size);
+                if(disc->read_entry(*entry,0,bytes)!=bytes.size())throw psprecomp::Error("Short PRX read");
+                return pspnative::module_digest(bytes);
+            });
         }
         storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,memory_stick_root);
         bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);

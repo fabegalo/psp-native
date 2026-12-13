@@ -16,6 +16,7 @@
 
 namespace pspnative {
 struct AudioServices::State {
+    unsigned event{};
     using Block=AudioBlock;
     using Channel=AudioChannel;
     struct Buffer {WAVEHDR header{};std::array<std::int16_t,512> pcm{};bool submitted{};};
@@ -67,6 +68,7 @@ struct AudioServices::State {
     }
 };
 AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_unique<State>()) {
+    state_->event=kernel_.create_event("SceAudio",0x201,0);
     if(const auto* text=std::getenv("PSP_NATIVE_VOLUME")){
         const std::string_view value{text};const auto parsed=std::from_chars(value.data(),value.data()+value.size(),state_->volume);
         if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||state_->volume>100)throw psprecomp::Error("PSP_NATIVE_VOLUME must be from 0 to 100");
@@ -135,7 +137,7 @@ void AudioServices::output(bool panned,bool blocking) {
         channel.left=volume_left;channel.right=volume_right;channel.pending+=channel.samples;state_->stats.submitted+=channel.samples;state_->stats.channel_submitted[index]+=channel.samples;state_->stats.channel_samples[index]=channel.samples;
         channel.blocks.push_back(std::move(block));return channel.samples;
     };
-    if(blocking)kernel_.wait_device(std::move(enqueue));
+    if(blocking)kernel_.wait_device(std::move(enqueue),false,state_->event,1u<<index);
     else{const auto result=enqueue();kernel_.result(result?*result:0x80260002);}
 }
 }

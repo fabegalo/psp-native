@@ -17,17 +17,34 @@ ControllerServices::ControllerServices(Kernel& kernel,HostWindow& window):kernel
         if(kernel_.arg(0))kernel_.memory.store32(kernel_.arg(0),static_cast<unsigned>(idle_reset_));
         if(kernel_.arg(1))kernel_.memory.store32(kernel_.arg(1),static_cast<unsigned>(idle_back_));kernel_.result(0);
     });
+    kernel.bind("sceCtrl",0x3A622550,"sceCtrlPeekBufferPositive",[this]{
+        const auto address=kernel_.arg(0),count=kernel_.arg(1);
+        if(!count||count>64||!kernel_.memory.contains(address,count*16)){kernel_.result(0x80000107);return;}
+        kernel_.result(copy_latest(address,count));
+    });
     kernel.bind("sceCtrl",0x1F803938,"sceCtrlReadBufferPositive",[this]{
         const auto address=kernel_.arg(0),count=kernel_.arg(1);
         if(!count||count>64||!kernel_.memory.contains(address,count*16)){kernel_.result(0x80000107);return;}
         kernel_.wait_device([this,address,count]()->std::optional<unsigned>{
-            if(samples_.empty())return {};
-            const auto available=static_cast<unsigned>(std::min<std::size_t>(count,samples_.size()));
-            while(samples_.size()>available)samples_.pop_front();
-            for(unsigned i=0;i<available;++i){const auto sample=samples_.front();samples_.pop_front();kernel_.memory.zero(address+i*16,16);kernel_.memory.store32(address+i*16,sample.timestamp);kernel_.memory.store32(address+i*16+4,sample.state.buttons);kernel_.memory.store8(address+i*16+8,sample.state.x);kernel_.memory.store8(address+i*16+9,sample.state.y);if(sample.state.buttons||sample.state.x!=128||sample.state.y!=128)++active_samples;if(sample.state.buttons)++button_samples;}
-            reads+=available;return available;
+            if(!unread_)return {};
+            const auto available=copy_latest(address,std::min(count,unread_));
+            unread_=0;return available;
         });
     });
+}
+unsigned ControllerServices::copy_latest(unsigned address,unsigned count) {
+    for(unsigned i=0;i<count;++i) {
+        const auto& sample=samples_[samples_.size()-count+i];
+        const auto out=address+i*16;
+        kernel_.memory.zero(out,16);
+        kernel_.memory.store32(out,sample.timestamp);
+        kernel_.memory.store32(out+4,sample.state.buttons);
+        kernel_.memory.store8(out+8,sample.state.x);
+        kernel_.memory.store8(out+9,sample.state.y);
+        if(sample.state.buttons||sample.state.x!=128||sample.state.y!=128)++active_samples;
+        if(sample.state.buttons)++button_samples;
+    }
+    reads+=count;return count;
 }
 void ControllerServices::pump() {
     const auto now=kernel_.now();
@@ -37,6 +54,6 @@ void ControllerServices::pump() {
     const auto movement=std::max(std::abs(int(state.x)-128),std::abs(int(state.y)-128));
     if(state.buttons||(idle_reset_>=0&&movement>=idle_reset_))kernel_.power_idle_tick=now;
     // Catch-up samples share the host observation; consuming its tap midway loses it on latest-sample reads.
-    while(cycle_?now>=next_:vblank_index(now)>vblank_){if(samples_.size()==64)samples_.pop_front();const auto timestamp=cycle_?next_:vblank_time(++vblank_);samples_.push_back({static_cast<unsigned>(timestamp),state});if(cycle_)next_+=cycle_;}
+    while(cycle_?now>=next_:vblank_index(now)>vblank_){samples_.pop_front();if(unread_<64)++unread_;const auto timestamp=cycle_?next_:vblank_time(++vblank_);samples_.push_back({static_cast<unsigned>(timestamp),state});if(cycle_)next_+=cycle_;}
 }
 }

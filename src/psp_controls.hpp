@@ -16,6 +16,8 @@ private:
     int idle_reset_{-1},idle_back_{-1};
     std::uint64_t next_{};
     std::uint64_t vblank_{};
-    std::deque<Sample> samples_;
+    std::deque<Sample> samples_{64};
+    unsigned unread_{};
+    unsigned copy_latest(unsigned address,unsigned count);
 };
 }
