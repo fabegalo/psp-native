@@ -19,11 +19,18 @@ void GeServices::prepare_raster_memory() {
     const auto width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff;
     auto writable=[&](unsigned address,std::uint64_t length){WriteView view{};if(length&&length<=UINT32_MAX){address=psprecomp::GuestMemory::canonical(address);if(auto* p=memory.raw_pointer(address|0x40000000u,static_cast<unsigned>(length)))view={p,address,static_cast<unsigned>(length)};}return view;};
     color_memory_=writable(framebuffer(registers_[0x9c],registers_[0x9d]),std::uint64_t(width)*height*((registers_[0xd2]&3)==3?4:2));
-    depth_memory_=writable(depthbuffer(registers_[0x9e],registers_[0x9f],registers_[0xd2]&3),(std::uint64_t(height-1)*depth_width+width)*2);
+    const auto zbase=depthbuffer(registers_[0x9e],registers_[0x9f],registers_[0xd2]&3);
+    const auto zsize=(std::uint64_t(height-1)*depth_width+width)*2;
+    depth_memory_=writable(zbase,zsize);
+    // A translated mirror permutes bytes within one 2 MiB image. Distinct rows
+    // remain disjoint unless the view wraps. Workers still use checked device I/O.
+    if(!depth_memory_.bytes && zbase>=0x04000000 && zbase<0x04800000 &&
+       zsize && (zbase&0x1fffff)+zsize<=0x200000)
+        depth_memory_={nullptr,zbase,unsigned(zsize)};
     // Lanes may run beside the decoder, so draws whose pixels could stop at an unsupported operation stay serial.
     const auto stencil_ops=registers_[0xdd];
     const bool stoppable=((registers_[0x21]&1)&&((registers_[0xdf]>>8)&7)>5)||((registers_[0x24]&1)&&((stencil_ops&7)>5||((stencil_ops>>8)&7)>5||((stencil_ops>>16)&7)>5));
-    const bool independent=!stoppable&&color_memory_.bytes&&(!(registers_[0x23]&1)||depth_memory_.bytes);
+    const bool independent=!stoppable&&color_memory_.bytes&&(!(registers_[0x23]&1)||depth_memory_.size);
     parallel_raster_=independent;
     if((registers_[0xd3]&1)||!(registers_[0x1e]&1))return;
     parallel_raster_=false;
@@ -50,27 +57,38 @@ void GeServices::prepare_raster_memory() {
     decoded_palette_size_=palette_format==3?256:512;
     if((((registers_[0xc5]>>8)&255)|(((registers_[0xc5]>>16)&31)<<4))>=decoded_palette_size_)parallel_raster_=false;
 }
+GeServices::Span GeServices::depth_span(int first,int last,int left,int right) const {
+    const auto stride=registers_[0x9f]&0x7ff;
+    const auto begin=(first*stride+left)*2,end=((last-1)*stride+right)*2;
+    if(depth_memory_.bytes){
+        const auto base=reinterpret_cast<std::uintptr_t>(depth_memory_.bytes);
+        return {base+begin,base+end};
+    }
+    // The depth permutation affects only bits below 16. Include the entire
+    // affected blocks for color, texture, command and vertex hazard checks.
+    const auto base=reinterpret_cast<std::uintptr_t>(kernel_.memory.vram_bytes().data());
+    const auto offset=depth_memory_.address&0x1fffff;
+    return {base+((offset+begin)&~0xffffu),base+((offset+end+0xffffu)&~0xffffu)};
+}
 bool GeServices::independent_rows(int first,int last,int left,int right)const{
     const auto width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff;
     if(first<0||left<0||last<=first||unsigned(right)>width)return false;
-    struct Range {std::uintptr_t first,last;};
-    auto overlaps=[](Range a,Range b){return a.first<b.last&&b.first<a.last;};
-    auto rows=[&](const WriteView& view,unsigned stride,unsigned bytes){const auto base=reinterpret_cast<std::uintptr_t>(view.bytes);return Range{base+(std::size_t(first)*stride+left)*bytes,base+(std::size_t(last-1)*stride+right)*bytes};};
+    auto rows=[&](const WriteView& view,unsigned stride,unsigned bytes){const auto base=reinterpret_cast<std::uintptr_t>(view.bytes);return Span{base+(std::size_t(first)*stride+left)*bytes,base+(std::size_t(last-1)*stride+right)*bytes};};
     const auto color=rows(color_memory_,width,(registers_[0xd2]&3)==3?4:2);
-    Range depth{};
-    if(registers_[0x23]&1){if(unsigned(right)>depth_width)return false;depth=rows(depth_memory_,depth_width,2);if(overlaps(color,depth))return false;}
-    if(registers_[0x1e]&1){const auto base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);const Range texture{base,base+texture_memory_.size};if(overlaps(texture,color)||((registers_[0x23]&1)&&overlaps(texture,depth)))return false;}
+    Span depth{};
+    if(registers_[0x23]&1){if(unsigned(right)>depth_width)return false;depth=depth_span(first,last,left,right);if(overlaps(color,depth))return false;}
+    if(registers_[0x1e]&1){const auto base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);const Span texture{base,base+texture_memory_.size};if(overlaps(texture,color)||((registers_[0x23]&1)&&overlaps(texture,depth)))return false;}
     return true;
 }
 void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,RasterJob job,bool deferred){
     const unsigned width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff,bytes=(registers_[0xd2]&3)==3?4:2;
     const bool depth=registers_[0x23]&1;
     auto rows=[&](const WriteView& view,unsigned stride,unsigned size){const auto base=reinterpret_cast<std::uintptr_t>(view.bytes);return Span{base+(std::size_t(first)*stride+left)*size,base+(std::size_t(last-1)*stride+right)*size};};
-    const Span color=rows(color_memory_,width,bytes),depth_rows=depth?rows(depth_memory_,depth_width,2):Span{};
+    const Span color=rows(color_memory_,width,bytes),depth_rows=depth?depth_span(first,last,left,right):Span{};
     const auto texture_base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);
     const Span texture=(registers_[0x1e]&1)?Span{texture_base,texture_base+texture_memory_.size}:Span{};
     // Equal layouts map a row to the same bytes in every job, so the lane owning a row makes all its writes in order.
-    const std::array<std::uintptr_t,5> layout{reinterpret_cast<std::uintptr_t>(color_memory_.bytes),width,bytes,depth?reinterpret_cast<std::uintptr_t>(depth_memory_.bytes):0,depth?depth_width:0};
+    const std::array<std::uintptr_t,5> layout{reinterpret_cast<std::uintptr_t>(color_memory_.bytes),width,bytes,depth?depth_memory_.address:0,depth?depth_width:0};
     // Rows of different jobs may also meet through color/depth aliasing or a texture another job writes or reads.
     if(!batch_.empty()&&(!std::equal(layout.begin(),layout.begin()+3,batch_layout_.begin())||(depth&&batch_layout_[3]&&(batch_layout_[3]!=layout[3]||batch_layout_[4]!=layout[4]))
         ||overlaps(texture,batch_color_)||overlaps(texture,batch_depth_)||overlaps(color,batch_textures_)||overlaps(depth_rows,batch_textures_)

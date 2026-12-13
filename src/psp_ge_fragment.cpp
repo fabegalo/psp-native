@@ -88,7 +88,7 @@ void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,in
         if(!s.depth_width)throw psprecomp::Error("GE depth test has no depth stride");
         const auto depth_pixel=y*s.depth_width+x;depth_address=s.depth_base+depth_pixel*2;
         if(s.depth)depth_live=s.depth+std::size_t(depth_pixel)*2;
-        std::uint16_t stored_depth;if(depth_live)std::memcpy(&stored_depth,depth_live,2);const unsigned stored=depth_live?stored_depth:read16(depth_address);
+        std::uint16_t stored_depth;if(depth_live)std::memcpy(&stored_depth,depth_live,2);const unsigned stored=depth_live?stored_depth:kernel_.memory.device_load16(depth_address);
         if(!compare(s.depth_fn,depth,stored)) {
             if(s.stencil_test){const auto next=updated_stencil((s.stencil_ops>>8)&7);write((old&~(stencil_max<<stencil_shift))|(next<<stencil_shift));}return;
         }
@@ -124,7 +124,7 @@ void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,in
     packed=(packed&~s.write_mask)|(old&s.write_mask);
     if(s.stencil_test)packed=(packed&~stencil_field)|(updated_stencil((s.stencil_ops>>16)&7)<<stencil_shift);
     write(packed);
-    if(s.depth_test&&s.depth_write){if(depth_live){const auto half=std::uint16_t(depth);std::memcpy(depth_live,&half,2);}else write16(depth_address,depth);}
+    if(s.depth_test&&s.depth_write){if(depth_live){const auto half=std::uint16_t(depth);std::memcpy(depth_live,&half,2);}else kernel_.memory.device_store16(depth_address,std::uint16_t(depth));}
     ++counts.pixels;if(packed&s.rgb_bits)++counts.colored_pixels;
 }
 }

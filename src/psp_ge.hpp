@@ -85,6 +85,7 @@ private:
     // threads. kicked_ asks the GE thread to execute (commands were queued, the stall moved or a list continued).
     const bool threaded_;
     mutable std::mutex mutex_;
+    std::mutex translation_mutex_;
     std::condition_variable work_,idle_;
     bool kicked_{},executing_{};
     std::atomic<bool> stopping_{},attention_{};  // attention_: a callback or error waits for the machine thread
@@ -193,6 +194,7 @@ private:
     bool independent_rows(int first,int last,int left,int right)const;
     // Row-independent draws rasterize together when the GE next touches overlapping memory or pump() returns.
     struct Span {std::uintptr_t first{},last{};};
+    Span depth_span(int first,int last,int left,int right) const;
     // Batched bodies live in the arena of their batch (like its triangles) until it lands; they are trivially
     // destructible, so resetting the arena releases them.
     struct RasterJob {int first{},last{};void(*call)(const void*,int,int,RasterCounters&){};const void* body{};};

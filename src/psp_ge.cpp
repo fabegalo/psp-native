@@ -68,6 +68,7 @@ GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads
     bind(0xB77905EA,"sceGeEdramSetAddrTranslation",[this]{
         const auto width=kernel_.arg(0);
         if(width&&width!=0x200&&width!=0x400&&width!=0x800&&width!=0x1000){kernel_.result(0x800001fe);return;}
+        std::lock_guard lock(translation_mutex_);
         kernel_.result(kernel_.memory.set_vram_translation_width(width));
         kernel_.memory.memory_barrier();
     });
@@ -157,6 +158,8 @@ void GeServices::pump() {
 }
 bool GeServices::execute(unsigned budget) {
     CostScope scope(Cost::Ge);
+    // Keep the row permutation stable until this bounded group lands, including on stalls.
+    std::lock_guard translation(translation_mutex_);
     // A failing command still lands the batch the lanes are rasterizing; a second error yields to the first.
     struct Landing{GeServices& ge;~Landing(){try{ge.land_running();}catch(...){}}}const landing{*this};
     const auto started=std::chrono::steady_clock::now();const auto before=commands;

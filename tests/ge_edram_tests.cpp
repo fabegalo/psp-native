@@ -76,7 +76,22 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
         command(1,vertices&0xffffff);command(0xde,1);command(0xe7,0);command(4,(6<<16)|2);submit();
         require(memory.device_load16(view+2*(2*64+16))==0x1234);
         require((format==3?memory.device_load32(color):memory.device_load16(color))!=0);
-        command(0x23,0);submit();
+        // A full 64x64 sprite has enough work for a parallel batch. Check the
+        // physical depth result and forbid parallel work on aliased color rows.
+        for(unsigned i=0;i<2;++i){
+            memory.store16(vertices+i*12+4,i*64);memory.store16(vertices+i*12+6,i*64);
+            memory.store16(vertices+i*12+8,0x5555);
+        }
+        command(0x16,63|(63<<10));command(0xd5,63|(63<<10));
+        auto before=ge.parallel_jobs;
+        command(1,vertices&0xffffff);command(4,(6<<16)|2);submit();
+        require((ge.parallel_jobs>before)==(direct&&lanes>1));
+        require(memory.device_load16(0x04000000+mapped)==0x5555);
+        before=ge.parallel_jobs;
+        command(0x9c,depth^(width?(width<<3)|64:0x600));
+        command(1,vertices&0xffffff);command(4,(6<<16)|2);submit();
+        require(ge.parallel_jobs==before);
+        command(0x9c,0);command(0x16,63|(7<<10));command(0xd5,63|(7<<10));command(0x23,0);submit();
     }
     // A through-mode strip clears RGB and depth, preserving destination stencil.
     for(unsigned i=0;i<4;++i){
