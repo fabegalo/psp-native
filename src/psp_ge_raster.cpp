@@ -67,11 +67,13 @@ GeServices::Span GeServices::depth_span(int first,int last,int left,int right) c
         const auto base=reinterpret_cast<std::uintptr_t>(depth_memory_.bytes);
         return {base+begin,base+end};
     }
-    // The depth permutation affects only bits below 16. Include the entire
-    // affected blocks for color, texture, command and vertex hazard checks.
+    // Round out to the blocks preserved by both the bit rotation and XOR.
+    // The highest toggled bit is width << 3, or bit 10 for width zero.
+    const auto width=kernel_.memory.vram_translation_width();
+    const auto mask=(width?width<<4:0x800u)-1;
     const auto base=reinterpret_cast<std::uintptr_t>(kernel_.memory.vram_bytes().data());
     const auto offset=depth_memory_.address&0x1fffff;
-    return {base+((offset+begin)&~0xffffu),base+((offset+end+0xffffu)&~0xffffu)};
+    return {base+((offset+begin)&~mask),base+((offset+end+mask)&~mask)};
 }
 bool GeServices::independent_rows(int first,int last,int left,int right)const{
     const auto width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff;
@@ -103,6 +105,10 @@ void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,
     if(deferred)++deferred_used_[arena_];
     else {batch_first_=std::min(batch_first_,first);batch_last_=std::max(batch_last_,last);batch_work_+=work;}
     batch_.push_back(job);
+#ifdef PSP_NATIVE_VULKAN
+    // Keep triangle groups together until a real memory dependency or list boundary.
+    if(compute_&&deferred&&batch_.size()<=2048)return;
+#endif
     // Free lanes take the batch while this thread decodes the next draws.
     if(!running_.empty()&&workers_->idle())land_running();
     // shortcut: a fixed count of deferred draws starts a batch; tune it against lane wake-up cost per machine.
@@ -138,6 +144,21 @@ void GeServices::flush_raster(){
         RasterCounters counts{};
         try{
             const auto pending=deferred_used_[arena_]-deferred_pending_[arena_];
+#ifdef PSP_NATIVE_VULKAN
+            if(compute_&&pending==jobs.size()&&pending>=4){
+                if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
+                auto prelude=geometry_prelude(arena_);
+                prelude.rows=nullptr;
+                workers_->run(0,0,&jobs,run_jobs,prelude);
+                const auto rows=finish_geometry(arena_);
+                if(rows.y0<rows.y1){
+                    ++parallel_jobs;
+                    if(rows.work<16384||!compute_batch(jobs,counts))
+                        counts=workers_->run(rows.y0,rows.y1,&jobs,run_jobs);
+                    parallel_pixels+=counts.pixels;
+                }
+            }else
+#endif
             if(pending>=4){
                 if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
                 ++parallel_jobs;counts=workers_->run(batch_first_,batch_last_,&jobs,run_jobs,geometry_prelude(arena_));parallel_pixels+=counts.pixels;

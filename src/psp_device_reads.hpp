@@ -8,6 +8,7 @@ namespace pspnative {
 class DeviceReads {
 public:
     DeviceReads(const psprecomp::GuestMemory& memory, bool direct):memory_(memory),direct_(direct) {}
+    bool direct() const noexcept {return direct_;}
     std::uint8_t load8(unsigned address) const {return load<std::uint8_t>(address);}
     std::uint16_t load16(unsigned address) const {return load<std::uint16_t>(address);}
     std::uint32_t load32(unsigned address) const {return load<std::uint32_t>(address);}

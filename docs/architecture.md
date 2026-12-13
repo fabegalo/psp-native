@@ -171,7 +171,17 @@ default change. This approval does not extend to Direct3D.
 An isolated compute replay of 27,619 triangles from one combat list matched
 software coverage, 16-bit depth and pre-texture RGBA at all 6,130,710 sample
 positions. The replay excludes texture lookup, fragment tests, blending and
-live memory synchronization. The session still renders in software.
+live memory synchronization. The opt-in Vulkan session now processes eligible
+triangle batches in order, with software execution for unsupported batches.
+PSP_NATIVE_VK_VERIFY=1 compares GPU results against the software path.
+Software remains the default pending performance and fidelity qualification.
+
+### A12: shared savedata HLE
+
+On 2026-12-13 the maintainer approved implementing the required
+sceUtilitySavedata modes over the shared Memory Stick, preserving existing
+saves and validating persistence in an isolated profile. Protected data and
+interactive selection require their own verified behavior.
 
 ### A6: GE thread concurrent with the guest CPU
 

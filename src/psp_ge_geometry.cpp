@@ -339,6 +339,9 @@ void GeServices::geometry(unsigned type,unsigned count) {
         if(batch_.empty())deferred_used_[arena_]=deferred_pending_[arena_]=0;
         auto& draws=deferred_[arena_];if(deferred_used_[arena_]==draws.size())draws.emplace_back();
         auto& d=draws[deferred_used_[arena_]];
+#ifdef PSP_NATIVE_VULKAN
+        if(compute_){d.texture=texture_state();d.texture_bytes=texture_memory_.size;}
+#endif
         // Bone matrices (the first 96 floats) are read only by skinned draws.
         const std::size_t matrices_from=((layout.type>>9)&3)&&!through?0:96;
         d.registers=registers_;std::copy(matrices_.begin()+matrices_from,matrices_.end(),d.matrices.begin()+matrices_from);d.layout=layout;d.carry=carry_;d.run=run;d.run_stride=run_stride;d.lowest=index_kind?lowest:0;d.type=type;d.count=count;

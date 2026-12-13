@@ -65,6 +65,9 @@ public:
     std::uint64_t triangles{},culled_triangles{},fragment_inputs{},colored_inputs{};
     std::uint64_t deferred_draws{};  // draws whose geometry the raster lanes computed
     std::uint64_t parallel_jobs{},parallel_pixels{},completed_lists{},pump_nanoseconds{},pumps{},stall_breaks{};
+#ifdef PSP_NATIVE_VULKAN
+    std::uint64_t vulkan_batches()const;
+#endif
     bool parallel_enabled()const{return parallel_enabled_;}
     // A queued list has executable commands for pump() now (not paused or waiting at its stall address).
     bool busy()const{if(threaded_||queue_.empty())return false;const auto& list=lists_.at(queue_.front());return !list.paused&&!(list.stall&&list.pc==list.stall);}
@@ -175,12 +178,23 @@ private:
         std::vector<RasterLine>* lines=nullptr);
     // A batched draw whose geometry the lanes compute when its batch starts or flushes.
     struct DeferredDraw {
+#ifdef PSP_NATIVE_VULKAN
+        TextureState texture;
+        unsigned texture_bytes{};
+#endif
         std::array<unsigned,256> registers;std::array<float,148> matrices;VertexLayout layout;Carry carry;
         const std::uint8_t* run{};unsigned run_stride{},lowest{},type{},count{};
         std::vector<std::uint16_t> indices;std::vector<RasterTriangle> triangles;std::uint64_t triangle_count{},culled{};Bounds bounds{};
     };
     // Like triangles, deferred draws live in the arena of their batch; [pending, used) still need geometry.
     std::array<std::deque<DeferredDraw>,2> deferred_;std::array<std::size_t,2> deferred_used_{},deferred_pending_{};
+#ifdef PSP_NATIVE_VULKAN
+    struct Compute;
+    struct RasterJob;
+    std::shared_ptr<Compute> compute_;
+    void init_compute();
+    bool compute_batch(std::vector<RasterJob>& jobs,RasterCounters& counts);
+#endif
     unsigned geometry_arena_{};std::size_t geometry_first_{},geometry_count_{};  // the draws geometry_jobs() indexes
     static void geometry_jobs(void* context,int begin,int end,RasterCounters&);
     static void geometry_rows(void* context,int& first,int& last);

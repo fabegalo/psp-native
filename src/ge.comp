@@ -1,0 +1,146 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+// One workgroup owns an 8x8 tile. A lane visits its pixel in primitive order.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0,std430) readonly buffer Input { uint data[]; };
+layout(binding=1,std430) writeonly buffer Output { uint result[]; };
+shared uint totals[4];
+uint packColor(uvec4 c){return c.x|(c.y<<8)|(c.z<<16)|(c.w<<24);}
+uvec4 unpackColor(uint c){return (uvec4(c)>>uvec4(0,8,16,24))&255u;}
+uint five(uint n){return (n<<3)|(n>>2);}
+uvec4 texel(uint d,uint x,uint y){
+    uint fmt=data[d+6],stride=data[d+5];
+    uint bx=fmt==4?x/2:fmt==5?x:fmt==3?x*4:x*2;
+    uint offset=(data[d+7]&1)!=0?(y/8)*stride*8+(y%8)*16+(bx/16)*128+bx%16:y*stride+bx;
+    uint p=data[data[d+1]+offset/4]>>((offset&3)*8);
+    if(fmt==4||fmt==5)return unpackColor(data[data[d+2]+(fmt==4?((p>>((x&1)*4))&15):p&255)]);
+    if(fmt==0)return uvec4(five(p&31),((p>>5)&63)*4+((p>>9)&3),five((p>>11)&31),255);
+    if(fmt==1)return uvec4(five(p&31),five((p>>5)&31),five((p>>10)&31),((p>>15)&1)*255);
+    if(fmt==2)return ((uvec4(p)>>uvec4(0,4,8,12))&15)*17;
+    return unpackColor(p);
+}
+uint wrapIndex(int i,uint n,bool clamped){return clamped?uint(clamp(i,0,int(n)-1)):uint(i)&(n-1);}
+uvec4 lerp16(uvec4 a,uvec4 b,uint f){return (a*(16-f)+b*f)>>4;}
+uvec4 sampleColor(uint d,vec2 uv,bool linear){
+    bool cu=(data[d+7]&2)!=0,cv=(data[d+7]&4)!=0;
+    uint w=data[d+3],h=data[d+4];
+    precise vec2 s=linear?uv-0.5:uv;
+    ivec2 i=ivec2(floor(s));
+    uint x=wrapIndex(i.x,w,cu),y=wrapIndex(i.y,h,cv);
+    if(!linear)return texel(d,x,y);
+    uvec2 f=min(uvec2((s-floor(s))*16.0),uvec2(15));
+    uint xx=wrapIndex(i.x+1,w,cu),yy=wrapIndex(i.y+1,h,cv);
+    return lerp16(lerp16(texel(d,x,y),texel(d,xx,y),f.x),lerp16(texel(d,x,yy),texel(d,xx,yy),f.x),f.y);
+}
+bool compareGE(uint fn,uint a,uint b){
+    const uint pass=(7u<<3)|(2u<<6)|(5u<<9)|(1u<<12)|(3u<<15)|(4u<<18)|(6u<<21);
+    return ((pass>>(3*(fn&7)+(a<b?0:a==b?1:2)))&1)!=0;
+}
+uint stencil(uint d,uint op,uint old){
+    uint a=old>>24;
+    uint next=op==0?a:op==1?0:op==2?((data[d+13]>>8)&255):op==3?a^255:op==4?min(a+1,255):max(a,1)-1;
+    uint mask=data[d+20]&255;
+    return (old&0xffffff)|(((next&~mask)|(a&mask))<<24);
+}
+uvec3 factor(uint kind,uvec3 other,uint a,uint b,uint constantColor){
+    if(kind==0)return other;
+    if(kind==1)return 255u-other;
+    if(kind>=10)return unpackColor(constantColor).rgb;
+    uint x=(kind&2)!=0?a:b;
+    if(kind>=6)x*=2;
+    return uvec3((kind&1)!=0?255-min(x,255):x);
+}
+int64_t edge(ivec2 a,ivec2 b,ivec2 p){
+    return int64_t(b.x-a.x)*(p.y-a.y)-int64_t(b.y-a.y)*(p.x-a.x);
+}
+bool top(ivec2 a,ivec2 b){return b.y<a.y||(b.y==a.y&&b.x>a.x);}
+ivec2 xy(uint v){return ivec2(data[v],data[v+1]);}
+vec4 values(uint v){return uintBitsToFloat(uvec4(data[v],data[v+1],data[v+2],data[v+3]));}
+dvec4 interpolate(uint i,dvec3 w){
+    precise dvec4 r=w.x*dvec4(values(i))+w.y*dvec4(values(i+16))+w.z*dvec4(values(i+32));
+    return r;
+}
+void main(){
+    uint lane=gl_LocalInvocationIndex,tile=gl_WorkGroupID.x;
+    uint list=data[4]+tile*4,start=data[list+2],end=start+data[list+3];
+    uint outBase=tile*132;
+    if(lane<4)totals[lane]=0;
+    barrier();
+    uvec2 pos=uvec2(data[list],data[list+1])+gl_LocalInvocationID.xy;
+    ivec2 p=ivec2(pos)*16+8;
+    uint pixel=(pos.y-data[1])*data[0]+pos.x;
+    uint old=data[data[2]+pixel],zbuf=(data[data[3]+pixel/2]>>((pixel&1)*16))&65535;
+    uint dirty=0;
+    uvec4 counts=uvec4(0);
+    for(uint j=start;j<end;j++){
+        uint tri=data[j],d=data[tri],v=tri+8;
+        if(pos.x<data[tri+1]||pos.y<data[tri+2]||pos.x>=data[tri+3]||pos.y>=data[tri+4])continue;
+        ivec2 a=xy(v),b=xy(v+16),c=xy(v+32);
+        int64_t e0=edge(b,c,p),e1=edge(c,a,p),e2=edge(a,b,p);
+        if(e0<int(!top(b,c))||e1<int(!top(c,a))||e2<int(!top(a,b)))continue;
+        precise dvec3 w=dvec3(double(e0),double(e1),double(e2))/double(e0+e1+e2);
+        uint flags=data[d];
+        precise dvec4 zuvq=interpolate(v+2,w);
+        precise float z=float(zuvq.x);
+        if((flags&1)==0&&(z<float(data[d+9])||z>float(data[d+10])))continue;
+        bool smoothColor=(flags&2)!=0;
+        precise vec4 val=smoothColor?vec4(interpolate(v+8,w)):values(v+8);
+        uvec4 color=uvec4(clamp(val,0.,255.));
+        uint scale=1;
+        if((flags&4)!=0){
+            precise vec2 uv=zuvq.w<=0?vec2(data[d+3]-1,data[d+4]-1):vec2(zuvq.yz/zuvq.w);
+            if(any(isnan(uv))||any(greaterThan(abs(uv),vec2(1048576)))){
+                dirty|=0x80000000u;
+                continue;
+            }
+            uvec4 tex=sampleColor(d,uv,(flags&1024)!=0);
+            uint func=data[d+8];
+            scale=(func&65536)!=0?2:1;
+            bool replace=(func&7)==3;
+            uvec4 modulated=(color+1)*tex;
+            color.rgb=min(uvec3(255),replace?tex.rgb*scale:((modulated.rgb*scale)>>8));
+            if((func&256)!=0)color.a=replace?tex.a:modulated.a>>8;
+        }
+        if((flags&8)!=0){
+            precise vec3 spec=smoothColor?vec3(interpolate(v+12,w).xyz):values(v+12).xyz;
+            color.rgb=min(uvec3(255),color.rgb+uvec3(clamp(spec,0.,255.))*scale);
+        }
+        counts.x++;
+        if(any(notEqual(color.rgb,uvec3(0))))counts.y++;
+        uint at=data[d+12],st=data[d+13],ops=data[d+14];
+        uint am=(at>>16)&255,sm=(st>>16)&255;
+        if((flags&32)!=0&&!compareGE(at,color.a&am,(at>>8)&am))continue;
+        bool useStencil=(flags&64)!=0;
+        if(useStencil&&!compareGE(st,(old>>24)&sm,(st>>8)&sm)){
+            old=stencil(d,ops&7,old);dirty|=65536;continue;
+        }
+        uint depth=uint(clamp(z,0.,65535.));
+        if((flags&128)!=0&&!compareGE(data[d+15],depth,zbuf)){
+            if(useStencil){old=stencil(d,(ops>>8)&7,old);dirty|=65536;}
+            continue;
+        }
+        if((flags&16)!=0){
+            uint fog=uint(clamp(interpolate(v+6,w).x,0.0lf,255.0lf));
+            color.rgb=(color.rgb*fog+unpackColor(data[d+11]).rgb*(255-fog))/255;
+        }
+        if((flags&512)!=0){
+            uint mode=data[d+16];
+            uvec4 dest=unpackColor(old);
+            uvec3 sf=factor(mode&15,dest.rgb,color.a,dest.a,data[d+17]);
+            uvec3 df=factor((mode>>4)&15,color.rgb,color.a,dest.a,data[d+18]);
+            color.rgb=min(uvec3(255),(color.rgb*sf+dest.rgb*df)/255);
+        }
+        uint mask=data[d+19];
+        old=(old&mask)|(packColor(color)&~mask);
+        if(useStencil)old=stencil(d,(ops>>16)&7,old);
+        dirty|=65536;
+        if((flags&384)==384){zbuf=depth;dirty|=131072;}
+        counts.z++;
+        if((old&0xffffff)!=0)counts.w++;
+    }
+    result[outBase+4+lane*2]=old;
+    result[outBase+5+lane*2]=dirty|zbuf;
+    for(int k=0;k<4;k++)atomicAdd(totals[k],counts[k]);
+    barrier();
+    if(lane<4)result[outBase+lane]=totals[lane];
+}

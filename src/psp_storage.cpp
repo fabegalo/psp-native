@@ -106,26 +106,14 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         const auto size=memory.load32(request);
         if((size!=1480&&size!=1500&&size!=1536)||!memory.contains(request,size)){kernel_.result(0x80110004);return;}
         const auto mode=memory.load32(request+48);
-        if(mode!=0)throw psprecomp::Error("Unsupported savedata mode "+std::to_string(mode));
+        if(mode!=0&&mode!=1&&mode!=4)throw psprecomp::Error("Unsupported savedata mode "+std::to_string(mode));
+        savedata_size_=size;savedata_mode_=mode;
         savedata_request_=request;savedata_status_=1;kernel_.result(0);
     });
     kernel.bind("sceUtility",0xD4B95FFB,"sceUtilitySavedataUpdate",[this]{
         if(savedata_status_!=2){kernel_.result(0x80110001);return;}
-        auto& memory=kernel_.memory;
-        const auto game=memory.read_c_string(savedata_request_+60,13);
-        const auto slot=memory.read_c_string(savedata_request_+76,20);
-        unsigned result=0x80110308;
-        if(!game.empty()&&(game+slot).find_first_of("/\\:")==std::string::npos) {
-            if(slot=="<>"||memory.load32(savedata_request_+96)) {
-                const auto root=memory_stick_path("ms0:/PSP/SAVEDATA");
-                if(std::filesystem::is_directory(root))for(const auto& entry:std::filesystem::directory_iterator(root))
-                    if(fold(entry.path().filename().string()).starts_with(fold(game)))
-                        throw psprecomp::Error("Existing savedata requires slot selection and verified loading");
-            } else if(std::filesystem::exists(memory_stick_path("ms0:/PSP/SAVEDATA/"+game+slot)))
-                throw psprecomp::Error("Existing savedata requires verified metadata and data loading");
-            result=0x80110307; // SCE_UTILITY_SAVEDATA_ERROR_LOAD_NO_DATA
-        }
-        memory.store32(savedata_request_+28,result);savedata_status_=3;kernel_.result(0);
+        const auto result=update_savedata();
+        kernel_.memory.store32(savedata_request_+28,result);savedata_status_=3;kernel_.result(0);
     });
     kernel.bind("sceUtility",0x9790B33C,"sceUtilitySavedataShutdownStart",[this]{
         if(savedata_status_!=3){kernel_.result(0x80110001);return;}

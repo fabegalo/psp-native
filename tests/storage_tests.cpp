@@ -111,6 +111,29 @@ int main(){try{
         path("ms0:/../disc.iso");require(call(0xB29DDF9C,{name})==0x80010002);
         path("ms0:");m.store32(result,data);require(call(0x54F5FB11,{name,0x02425818,result,4,0,0})==0&&m.load32(data+4)<=m.load32(data)&&m.load32(data+12)==512&&m.load32(data+16)==64);
         require(std::filesystem::file_size(root/"disc.iso")==iso.size());
+        auto utility=[&](unsigned mode,bool mutate=false){
+            m.store32(data+48,mode);
+            require(savedata(0x50C4CD57)==0&&status()==1&&status()==2);
+            if(mutate)m.store32(data+48,1);
+            require(savedata(0xD4B95FFB)==0&&status()==3);
+            require(savedata(0x9790B33C)==0&&status()==4&&status()==0);
+            return m.load32(data+28);
+        };
+        m.zero(data,1536);m.store32(data,1536);m.store32(data+60,0x54534554);
+        require(utility(4)==0x80110307);
+        m.store32(data+76,0x3130);m.store32(data+100,0x41544144);
+        m.store32(data+116,result);m.store32(data+120,64);m.store32(data+124,4);
+        m.store32(data+128,0x74736554);m.store32(result,0x12345678);
+        require(utility(0,true)==0x80110308);
+        require(utility(1)==0);
+        const auto slot=root/"ms0"/"PSP"/"SAVEDATA"/"TEST01";
+        require(std::filesystem::file_size(slot/"DATA")==4);
+        m.store32(result,0);require(utility(1)==0x80110385);
+        m.store32(data+124,0);m.store32(data+128,0);
+        require(utility(0)==0&&m.load32(result)==0x12345678&&m.load32(data+124)==4&&m.load32(data+128)==0x74736554);
+        {std::ofstream malformed(slot/"PARAM.SFO",std::ios::binary);malformed<<"truncated";}
+        m.store32(result,123);require(utility(0)==0x80110306&&m.load32(result)==123);
+        m.store32(data+76,0x2f2e2e);require(utility(1)==0x80110388);
     }
     require(std::filesystem::equivalent(root.parent_path(),std::filesystem::temp_directory_path())&&root.filename().string().starts_with("psp-native-storage-"));
     std::filesystem::remove_all(root);

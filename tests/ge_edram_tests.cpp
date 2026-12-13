@@ -99,7 +99,14 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
         command(0x23,0);command(0x1e,1);command(0x12,0x800100);command(0xd3,0x501);
         command(1,vertices&0xffffff);command(4,(4<<16)|4);submit();
         require(ge.parallel_jobs==before);
-        command(0x9c,0);command(1,vertices&0xffffff);command(4,(4<<16)|4);submit();
+        // Only the widest translation maps depth back into this color buffer.
+        command(0x9c,0x10000);
+        command(1,vertices&0xffffff);command(4,(4<<16)|4);submit();
+        require((ge.parallel_jobs>before)==(direct&&lanes>1&&width!=0x1000));
+        before=ge.parallel_jobs;
+        command(0x9c,0);
+        for(unsigned pass=0;pass<4;++pass){command(1,vertices&0xffffff);command(4,(4<<16)|4);}
+        submit();
         require((ge.parallel_jobs>before)==(direct&&lanes>1));
         require(memory.device_load16(0x04000000+mapped)==0x4567);
         command(0xd3,0);command(0x1e,0);command(0x16,63|(7<<10));command(0xd5,63|(7<<10));submit();
@@ -127,11 +134,30 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
     command(0xa0,0);command(0xa8,0x040040);command(0xb8,0x0606);command(0xc3,3);
     command(4,(3<<16)|3);submit();
     require(memory.device_load32(0x04000000+4*pixel)==0xaa123456);
+    // Overlapping shaded strips blend in order with depth and stencil writes.
+    constexpr unsigned image_base=0x08902000;
+    for(unsigned i=0;i<4096;++i)memory.device_store32(image_base+i*4,0x80000000u+i*4111u);
+    for(unsigned i=0;i<4;++i){
+        const unsigned p=vertices+16*i,x=i/2*64,y=i%2*64;
+        memory.store32(p,x|(y<<16));memory.store32(p+4,0xa0a06040u+i*0x10101);
+        memory.store32(p+8,x|(y<<16));memory.store32(p+12,0x2222);
+    }
+    memory.dcache_range(vertices,64,true,false);
+    command(0x16,63|(63<<10));command(0xd5,63|(63<<10));command(0x12,0x80011e);
+    command(0xa0,image_base&0xffffff);command(0xa8,0x080040);command(0xc6,0x101);
+    command(0xc9,0x10100);command(0x50,1);command(0x22,0);command(0x21,1);command(0xdf,0x32);
+    command(0x23,1);command(0xde,5);command(0xe7,0);command(0x24,1);command(0xdc,0xff5501);command(0xdd,0x20000);
+    for(unsigned pass=0;pass<4;++pass){command(1,vertices&0xffffff);command(4,(4<<16)|4);}
+    submit();
+    require((memory.device_load32(0x04000000+4*pixel)>>24)==0x55);
+#ifdef PSP_NATIVE_VULKAN
+    if(const char* v=std::getenv("PSP_NATIVE_VULKAN");v&&std::string_view(v)=="1")require(ge.vulkan_batches()>=6);
+#endif
     // A stalled list must not prevent the controller register from changing.
     call(0xAB49E76A,{list,list,UINT32_MAX,0});require(call(0xB77905EA,{0x800})==0x1000);
     return memory.vram_bytes();
 }
-int main(){try{
+int main(int argc,char** argv){try{
 #ifdef _WIN32
     _putenv_s("PSP_NATIVE_GE_READS","checked");
 #else
@@ -145,5 +171,15 @@ int main(){try{
     setenv("PSP_NATIVE_GE_READS","direct",1);
 #endif
     require(render(true,4,true)==reference);
+#ifdef PSP_NATIVE_VULKAN
+    if(argc>1&&std::string_view(argv[1])=="--vulkan"){
+#ifdef _WIN32
+        _putenv_s("PSP_NATIVE_VULKAN","1");
+#else
+        setenv("PSP_NATIVE_VULKAN","1",1);
+#endif
+        require(render(true,4,true)==reference);
+    }
+#endif
     std::cout<<"PASS: GE eDRAM clear/depth, HLE and checked/direct/threaded equivalence\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

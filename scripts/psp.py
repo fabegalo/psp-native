@@ -287,7 +287,8 @@ def configure(cmake, aot='', reuse=False, optimization='release', source_module_
             raise ValueError(f'{BUILD} was configured by another generator; choose an empty build folder')
     else:
         args += ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_COMPILER=cl', '-DPSP_NATIVE_LAUNCHER=OFF']
-    args += ['-DPSP_NATIVE_AOT_DIR=' + (Path(aot).as_posix() if aot else ''), '-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=' + ('ON' if reuse else 'OFF'),
+    args += ['-DPSP_NATIVE_VULKAN=' + ('ON' if os.environ.get('PSP_NATIVE_VULKAN') == '1' else 'OFF'),
+             '-DPSP_NATIVE_AOT_DIR=' + (Path(aot).as_posix() if aot else ''), '-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=' + ('ON' if reuse else 'OFF'),
              '-DPSP_NATIVE_AOT_OPTIMIZATION=' + optimization, '-DPSP_NATIVE_SOURCE_MODULE_SHA256=' + source_module_sha]
     run(args)
 
@@ -404,6 +405,8 @@ def install_session(cmake, library, jobs, fresh, source_module_sha=''):
     identity = dict(schema=1, library=receipt['artifact_sha256'], module=receipt['source_module_sha256'],
                     base=receipt['load_base'], sources=runtime_sources(), compiler=compiler, version=VERSION,
                     source_module_sha256=source_module_sha)
+    if os.environ.get('PSP_NATIVE_VULKAN') == '1':
+        identity['vulkan'] = True
     key = sha_text(identity)
     directory = LOCAL / 'sessions' / key[:32]
     ledger = directory / 'session.json'

@@ -104,6 +104,15 @@ GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads
     });
     // A threaded read sees the register as the GE thread last wrote it, as the PSP reads its live GE registers.
     bind(0xDC93CFEF,"sceGeGetCmd",[this]{const auto command=kernel_.arg(0);kernel_.result(command<256?registers_[command]:0x80000107);});
+    if(const char* v=std::getenv("PSP_NATIVE_VULKAN");v&&std::string_view(v)=="1"){
+#ifdef PSP_NATIVE_VULKAN
+        if(!reads_.direct()||!direct_memory_||raster_threads_<2)
+            throw psprecomp::Error("Vulkan requires PSP_NATIVE_GE_READS=direct, direct raster memory and multiple lanes");
+        init_compute();
+#else
+        throw psprecomp::Error("Vulkan was requested but this build has no Vulkan backend");
+#endif
+    }
     if(threaded_)thread_=std::thread([this]{run();});
 }
 GeServices::~GeServices() {
