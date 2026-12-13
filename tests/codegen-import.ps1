@@ -55,19 +55,20 @@ try {
     U32 0x100 0x460C6002
     $generated = Generate 'mul-s'
     $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
-    if (-not $unit.Contains('const float product = fs * ft; if (product != product && fs == fs && ft == ft) ctx.fpr[0] = std::bit_cast<float>(0x7FC00000u); else ctx.fpr[0] = product;') -or $unit.Contains('std::isinf')) { throw 'Unexpected MUL.S lowering' }
+    if (-not $unit.Contains('ctx_fpr = ctx.fpr.data();') -or -not $unit.Contains('ctx_gpr = ctx.gpr.data();') -or $unit.Contains('ctx.fpr[') -or $unit.Contains('ctx.gpr[')) { throw 'AOT register views must alias the live context' }
+    if (-not $unit.Contains('const float product = fs * ft; if (product != product && fs == fs && ft == ft) ctx_fpr[0] = std::bit_cast<float>(0x7FC00000u); else ctx_fpr[0] = product;') -or $unit.Contains('std::isinf')) { throw 'Unexpected MUL.S lowering' }
     # C.EQ.S tests NaN operands by self-comparison instead of an out-of-line classification call.
     U32 0x100 0x46020832
     $generated = Generate 'c-eq-s'
     $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
-    if (-not $unit.Contains('ctx.set_fpu_condition((!(ctx.fpr[1] != ctx.fpr[1] || ctx.fpr[2] != ctx.fpr[2]) && ctx.fpr[1] == ctx.fpr[2]));') -or $unit.Contains('std::isnan')) { throw 'Unexpected C.EQ.S lowering' }
+    if (-not $unit.Contains('ctx.set_fpu_condition((!(ctx_fpr[1] != ctx_fpr[1] || ctx_fpr[2] != ctx_fpr[2]) && ctx_fpr[1] == ctx_fpr[2]));') -or $unit.Contains('std::isnan')) { throw 'Unexpected C.EQ.S lowering' }
     foreach ($opcode in @(0x08000000,0x0C000000)) {
         U32 0x100 ($opcode -bor ((0x0880C000 -shr 2) -band 0x03FFFFFF))
         $generated = Generate "unprepared-$opcode"
         $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
         if (-not $unit.Contains('ctx.pc = 0x0880C000u') -or $unit.Contains('&recomp_unit_0002')) { throw 'Unprepared target must use exact native lookup with its real PC' }
     }
-    foreach ($item in @(@(0xBE5B0000L,'cache_operation(27u, ctx.gpr[18]'),@(0xF8000002L,'rt.memory().copy_in(vfpu_address, vfpu_bytes)'))) {
+    foreach ($item in @(@(0xBE5B0000L,'cache_operation(27u, ctx_gpr[18]'),@(0xF8000002L,'rt.memory().copy_in(vfpu_address, vfpu_bytes)'))) {
         U32 0x100 $item[0]
         $generated = Generate "cache-$($item[0])"
         $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw

@@ -428,6 +428,17 @@
               "after_sha256": "066a97b50c237e2707eaf7d23e474bd0eda0b2879e5bce87ebfdb6bc28ec6a5c"
             }
           ]
+        },
+        {
+          "path": "patches/psprecomp/0026-register-views.patch",
+          "sha256": "5212b0b1b0f7cdf9ab2ed9fc91a15a40f6bc8f1eafa223e572a707f443b6798e",
+          "files": [
+            {
+              "path": "tools/codegen_main.cpp",
+              "before_sha256": "ed29bce395dd2a7246b8f7d5e10181445d4a5a7e74b9491688ba6ee49b89e2d8",
+              "after_sha256": "cd71216bf6ae2b4b60985242732448aa53d4ec7dea0bf2d182e05669198244f3"
+            }
+          ]
         }
       ],
       "source_sha256": {
@@ -454,7 +465,7 @@
         "src/sha256.cpp": "9e6a495ecdd79cc380b9a028b0b5b35445a055351d535cde0155d274f49e5d27",
         "tests/test_main.cpp": "1d9d0fd3e89e365ac4957e131f2827c3081f764c18e24d15995670142c48053f",
         "tools/analyzer_main.cpp": "389b7a13f1c62784c0e8c12a4aed213e6446cb70861098e1b9ef0fd36c6da516",
-        "tools/codegen_main.cpp": "ed29bce395dd2a7246b8f7d5e10181445d4a5a7e74b9491688ba6ee49b89e2d8",
+        "tools/codegen_main.cpp": "cd71216bf6ae2b4b60985242732448aa53d4ec7dea0bf2d182e05669198244f3",
         "tools/dump_function.cpp": "fe444745472037ad61dec2e4924822b8028168dd87b4c2210afe495fbb5c2eda"
       },
       "source_hash_mode": "UTF-8 text with CRLF normalized to LF; patch file hashes remain raw SHA-256"

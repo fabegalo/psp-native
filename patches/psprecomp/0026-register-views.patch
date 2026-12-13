@@ -1,0 +1,43 @@
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -956,5 +956,6 @@
+ std::string emit_function_source(const GeneratedFunctionInput &function,
+                                  const psprecomp::GuestMemory &memory,
+-                                 const std::string &cpp_name) {
++                                 const std::string &cpp_name,
++                                 const char* prologue = "") {
+     std::ostringstream body;
+ 
+@@ -990,4 +991,5 @@
+ 
+         body << "void " << cpp_name << "_entry(Runtime &rt, AllegrexContext &ctx, std::uint16_t direct_entry_id, GuestMemory::AotFastView &aot_mem) {\n"
++             << prologue
+              << "    std::uint32_t jump_target = 0u;\n"
+              << "    std::uint32_t local_transfers = 0u;\n"
+@@ -1022,4 +1024,5 @@
+         body << "void " << cpp_name << "_entry(Runtime &rt, AllegrexContext &ctx, std::uint16_t direct_entry_id, GuestMemory::AotFastView &aot_mem) {\n"
+              << "    (void)direct_entry_id;\n"
++             << prologue
+              << "    std::uint32_t jump_target = 0u;\n"
+              << "    std::uint32_t local_transfers = 0u;\n"
+@@ -1600,8 +1603,18 @@
+         // This pipeline matches the last configuration observed booting on
+         // hardware.
+-        out << lower_constant_vfpu_accesses(
++        auto source = lower_constant_vfpu_accesses(
+                 lower_aot_memory_accesses(
+                     lower_constant_fpr_accesses(
+-                        lower_constant_gpr_writes(emit_function_source(generated_unit, memory, generated_unit.name)))));
++                        lower_constant_gpr_writes(emit_function_source(generated_unit, memory, generated_unit.name,
++                            "    [[maybe_unused]] auto* const ctx_gpr = ctx.gpr.data();\n"
++                            "    [[maybe_unused]] auto* const ctx_fpr = ctx.fpr.data();\n")))));
++        // Without inlining, std::array::operator[] costs a call per register
++        // operand. Keep live pointers into the same context across imports
++        // and chained calls. Only rewrite constant register subscripts.
++        for (const char* operand : {"ctx.gpr[", "ctx.fpr["}) {
++            for (std::size_t pos = 0; (pos = source.find(operand, pos)) != std::string::npos; pos += 8)
++                source[pos + 3] = '_';
++        }
++        out << source;
+         out << "void register_generated_unit_" << unit.bucket << "(Runtime &runtime) {\n";
+         out << "    runtime.register_generated_unit(" << unit.bucket << "u, "
