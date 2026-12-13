@@ -2,7 +2,7 @@
 
 These seventeen source/header files retain their individual LGPL-2.1-or-later
 notices, including the original FFmpeg authors. They were obtained from
-[PPSSPP ext/at3_standalone at f724f8626abc2885891fb7e373f70a0e41577be0](https://github.com/hrydgard/ppsspp/tree/f724f8626abc2885891fb7e373f70a0e41577be0/ext/at3_standalone).
+[PPSSPP ext/at3_standalone at e90418af38e7be520103a5abcd5ceb38f8d37e49](https://github.com/hrydgard/ppsspp/tree/e90418af38e7be520103a5abcd5ceb38f8d37e49/ext/at3_standalone).
 Exact imported file names and normalized source SHA-256 values are recorded in
 [deps.lock.json](../../deps.lock.json). No decoder source changes are applied.
 This README is project documentation and is outside that imported file list.

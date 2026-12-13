@@ -26,9 +26,9 @@ games, firmware, saves, captures, caches and AOT translations.
 | PSPRecomp core (sparse source cone at the pinned revision, with the locked patches) | MIT; its `LICENSE` stays in `external/psprecomp`, and `external/psprecomp-source.json` records each file's SHA-256. Title profiles are excluded. |
 | ATRAC3/ATRAC3+ decoder | LGPL-2.1-or-later. Shipped as complete source (`third_party/atrac`) and built on the user's computer into the separate, replaceable `psp_atrac.dll`; no binary of it is in the package. |
 | Qt 6.8.3 (Core, Gui, Qml, Quick, Svg, image formats, platform plugins) | LGPL-3.0, dynamically linked DLLs the user can replace. `licenses/Qt` holds the license texts and third-party attributions of each module and `SOURCES.txt` the exact source archives and their SHA-256. |
-| Python 3.15.2 (embeddable) | PSF-2.0; `licenses/Python/LICENSE.txt`. |
-| CMake 3.31.6 | BSD-3-Clause; `licenses/CMake`. |
-| Ninja 1.12.1 | Apache-2.0; `licenses/Ninja/LICENSE.txt`. |
+| Python 3.15.3 (embeddable) | PSF-2.0; `licenses/Python/LICENSE.txt`. |
+| CMake 3.31.12 | BSD-3-Clause; `licenses/CMake`. |
+| Ninja 1.13.2 | Apache-2.0; `licenses/Ninja/LICENSE.txt`. |
 | Microsoft C/C++ runtime DLLs | Distributable code under the Visual Studio license terms; `licenses/Microsoft/Redist.txt`. The Microsoft C++ compiler itself is not redistributable and is installed by the user. |
 
 ## Sources and references
