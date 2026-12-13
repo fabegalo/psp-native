@@ -191,6 +191,9 @@ private:
     float zero_normal_sign_{1};
     unsigned relative(unsigned value) const;
     void prepare_raster_memory();
+    // Clear mode overrides the regular depth and texture enables.
+    bool uses_depth()const{return (registers_[0xd3]&1)?(registers_[0xd3]&0x400):(registers_[0x23]&1);}
+    bool uses_texture()const{return !(registers_[0xd3]&1)&&(registers_[0x1e]&1);}
     bool independent_rows(int first,int last,int left,int right)const;
     // Row-independent draws rasterize together when the GE next touches overlapping memory or pump() returns.
     struct Span {std::uintptr_t first{},last{};};

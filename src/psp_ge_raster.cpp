@@ -9,6 +9,9 @@
 #include <iostream>
 #include <utility>
 #include <vector>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
 
 namespace pspnative {
 void GeServices::prepare_raster_memory() {
@@ -30,9 +33,9 @@ void GeServices::prepare_raster_memory() {
     // Lanes may run beside the decoder, so draws whose pixels could stop at an unsupported operation stay serial.
     const auto stencil_ops=registers_[0xdd];
     const bool stoppable=((registers_[0x21]&1)&&((registers_[0xdf]>>8)&7)>5)||((registers_[0x24]&1)&&((stencil_ops&7)>5||((stencil_ops>>8)&7)>5||((stencil_ops>>16)&7)>5));
-    const bool independent=!stoppable&&color_memory_.bytes&&(!(registers_[0x23]&1)||depth_memory_.size);
+    const bool independent=!stoppable&&color_memory_.bytes&&(!uses_depth()||depth_memory_.size);
     parallel_raster_=independent;
-    if((registers_[0xd3]&1)||!(registers_[0x1e]&1))return;
+    if(!uses_texture())return;
     parallel_raster_=false;
     const auto texture_width=1u<<(registers_[0xb8]&15),texture_height=1u<<((registers_[0xb8]>>8)&15),stride=registers_[0xa8]&0x7ff,format=registers_[0xc3]&15;
     if(texture_width>512||texture_height>512||!stride||format>7||(registers_[0xc2]&0xff0000)||(registers_[0xc9]&7)>4)return;
@@ -76,17 +79,17 @@ bool GeServices::independent_rows(int first,int last,int left,int right)const{
     auto rows=[&](const WriteView& view,unsigned stride,unsigned bytes){const auto base=reinterpret_cast<std::uintptr_t>(view.bytes);return Span{base+(std::size_t(first)*stride+left)*bytes,base+(std::size_t(last-1)*stride+right)*bytes};};
     const auto color=rows(color_memory_,width,(registers_[0xd2]&3)==3?4:2);
     Span depth{};
-    if(registers_[0x23]&1){if(unsigned(right)>depth_width)return false;depth=depth_span(first,last,left,right);if(overlaps(color,depth))return false;}
-    if(registers_[0x1e]&1){const auto base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);const Span texture{base,base+texture_memory_.size};if(overlaps(texture,color)||((registers_[0x23]&1)&&overlaps(texture,depth)))return false;}
+    if(uses_depth()){if(unsigned(right)>depth_width)return false;depth=depth_span(first,last,left,right);if(overlaps(color,depth))return false;}
+    if(uses_texture()){const auto base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);const Span texture{base,base+texture_memory_.size};if(overlaps(texture,color)||(uses_depth()&&overlaps(texture,depth)))return false;}
     return true;
 }
 void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,RasterJob job,bool deferred){
     const unsigned width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff,bytes=(registers_[0xd2]&3)==3?4:2;
-    const bool depth=registers_[0x23]&1;
+    const bool depth=uses_depth();
     auto rows=[&](const WriteView& view,unsigned stride,unsigned size){const auto base=reinterpret_cast<std::uintptr_t>(view.bytes);return Span{base+(std::size_t(first)*stride+left)*size,base+(std::size_t(last-1)*stride+right)*size};};
     const Span color=rows(color_memory_,width,bytes),depth_rows=depth?depth_span(first,last,left,right):Span{};
     const auto texture_base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);
-    const Span texture=(registers_[0x1e]&1)?Span{texture_base,texture_base+texture_memory_.size}:Span{};
+    const Span texture=uses_texture()?Span{texture_base,texture_base+texture_memory_.size}:Span{};
     // Equal layouts map a row to the same bytes in every job, so the lane owning a row makes all its writes in order.
     const std::array<std::uintptr_t,5> layout{reinterpret_cast<std::uintptr_t>(color_memory_.bytes),width,bytes,depth?depth_memory_.address:0,depth?depth_width:0};
     // Rows of different jobs may also meet through color/depth aliasing or a texture another job writes or reads.
@@ -203,7 +206,22 @@ unsigned GeServices::texture(const TextureState& s,float u,float v,bool linear) 
     const auto split_u=bilinear_split(u),split_v=bilinear_split(v);
     const int x=split_u.first,y=split_v.first;const unsigned fx=split_u.second,fy=split_v.second;
     const unsigned x0=wrap(x,s.width,s.clamp_u),x1=wrap(x+1,s.width,s.clamp_u),r0=row(wrap(y,s.height,s.clamp_v)),r1=row(wrap(y+1,s.height,s.clamp_v));
-    const unsigned t0=texel(s,r0,x0),t1=texel(s,r0,x1),t2=texel(s,r1,x0),t3=texel(s,r1,x1);
+    unsigned t0,t1,t2,t3;
+    // Resolve layout once for the four samples. Only bypass CLUT bounds
+    // checks when the entire index domain is already decoded.
+    if(s.direct&&s.format==5&&(s.mode&0x1ffffc)==0xff00&&s.palette_size>=256){
+        auto column=[&](unsigned i){return s.swizzle?(i/16)*128+(i&15):i;};
+        const unsigned a=column(x0),b=column(x1);
+        t0=s.palette[s.direct[r0+a]];t1=s.palette[s.direct[r0+b]];
+        t2=s.palette[s.direct[r1+a]];t3=s.palette[s.direct[r1+b]];
+    }else if(s.direct&&s.format==3){
+        auto column=[&](unsigned i){return s.swizzle?(i/4)*128+(i&3)*4:i*4;};
+        const unsigned a=column(x0),b=column(x1);
+        std::memcpy(&t0,s.direct+r0+a,4);std::memcpy(&t1,s.direct+r0+b,4);
+        std::memcpy(&t2,s.direct+r1+a,4);std::memcpy(&t3,s.direct+r1+b,4);
+    }else{
+        t0=texel(s,r0,x0);t1=texel(s,r0,x1);t2=texel(s,r1,x0);t3=texel(s,r1,x1);
+    }
     // Two channels per word in 16-bit lanes: a lane peaks at 255*16 < 4096, so per-channel results are unchanged.
     auto lerp=[](unsigned a,unsigned b,unsigned f){return ((a*(16-f)+b*f)>>4)&0x00ff00ffu;};
     auto channels=[&](unsigned shift){constexpr unsigned lanes=0x00ff00ffu;return lerp(lerp((t0>>shift)&lanes,(t1>>shift)&lanes,fx),lerp((t2>>shift)&lanes,(t3>>shift)&lanes,fx),fy);};
@@ -213,6 +231,21 @@ unsigned GeServices::shade(const TextureState& s,unsigned color,float u,float v,
     const auto tex=texture(s,u,v,linear),function=s.function;
     if(function>4)unsupported("Unsupported GE texture function");
     unsigned output=0;const bool rgba=s.rgba;
+    if(function==3&&s.scale==1)return rgba?tex:(tex&0xffffff)|(color&0xff000000);
+#if defined(_M_X64) || defined(__x86_64__)
+    if(function==0){
+        // (channel+1)*texel fits unsigned 16 bits. Double RGB before
+        // truncation by shifting one bit less, leaving alpha unscaled.
+        const auto zero=_mm_setzero_si128();
+        const auto p=_mm_unpacklo_epi8(_mm_cvtsi32_si128(color),zero);
+        const auto t=_mm_unpacklo_epi8(_mm_cvtsi32_si128(tex),zero);
+        const auto product=_mm_mullo_epi16(_mm_add_epi16(p,_mm_set1_epi16(1)),t);
+        const auto rgb=s.scale==2?_mm_srli_epi16(product,7):_mm_srli_epi16(product,8);
+        const unsigned packed=_mm_cvtsi128_si32(_mm_packus_epi16(rgb,zero));
+        const unsigned alpha=rgba?unsigned(_mm_extract_epi16(product,3))>>8:color>>24;
+        return (packed&0xffffff)|(alpha<<24);
+    }
+#endif
     for(unsigned shift=0;shift<32;shift+=8) {
         const unsigned p=(color>>shift)&255,t=(tex>>shift)&255;
         unsigned component=p;

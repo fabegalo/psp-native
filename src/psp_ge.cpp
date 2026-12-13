@@ -324,7 +324,6 @@ void GeServices::primitive(unsigned value) {
     }
     if(registers_[0xe8]||registers_[0xe9])throw psprecomp::Error("GE masked-clear contract requires implementation");
     if(type>=3&&type<=5&&(registers_[0x12]&(1u<<23))){
-        flush_raster();parallel_raster_=false;
         geometry(type,count);++clears;return;
     }
     if(type!=6||(count&1)||!(registers_[0x12]&(1u<<23))||((registers_[0x12]>>11)&3))throw psprecomp::Error("Unsupported GE clear geometry");

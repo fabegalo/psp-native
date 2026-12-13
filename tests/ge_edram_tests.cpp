@@ -91,7 +91,18 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
         command(0x9c,depth^(width?(width<<3)|64:0x600));
         command(1,vertices&0xffffff);command(4,(6<<16)|2);submit();
         require(ge.parallel_jobs==before);
-        command(0x9c,0);command(0x16,63|(7<<10));command(0xd5,63|(7<<10));command(0x23,0);submit();
+        // Clear strips use their own depth enable even with the normal test off.
+        for(unsigned i=0;i<4;++i){
+            memory.store16(vertices+i*6,(i/2)*64);memory.store16(vertices+i*6+2,(i%2)*64);
+            memory.store16(vertices+i*6+4,0x4567);
+        }
+        command(0x23,0);command(0x1e,1);command(0x12,0x800100);command(0xd3,0x501);
+        command(1,vertices&0xffffff);command(4,(4<<16)|4);submit();
+        require(ge.parallel_jobs==before);
+        command(0x9c,0);command(1,vertices&0xffffff);command(4,(4<<16)|4);submit();
+        require((ge.parallel_jobs>before)==(direct&&lanes>1));
+        require(memory.device_load16(0x04000000+mapped)==0x4567);
+        command(0xd3,0);command(0x1e,0);command(0x16,63|(7<<10));command(0xd5,63|(7<<10));submit();
     }
     // A through-mode strip clears RGB and depth, preserving destination stencil.
     for(unsigned i=0;i<4;++i){

@@ -6,9 +6,39 @@
 #include <cmath>
 #include <iostream>
 #include <span>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
 
 namespace pspnative {
 namespace {
+using Channels=std::array<float,4>;
+inline unsigned vertex_color(const Channels& c){
+    unsigned result=0;
+    for(unsigned i=0;i<4;++i)result|=unsigned(std::min(std::max(c[i],0.0f),255.0f))<<(8*i);
+    return result;
+}
+inline unsigned interpolate_color(const Channels& a,const Channels& b,const Channels& c,double w0,double w1,double w2){
+#if defined(_M_X64) || defined(__x86_64__)
+    // Two channels per double-precision operation, with the same order of
+    // additions and the same rounding to float before clamping as scalar.
+    const auto av=_mm_loadu_ps(a.data()),bv=_mm_loadu_ps(b.data()),cv=_mm_loadu_ps(c.data());
+    auto pair=[&](__m128 x,__m128 y,__m128 z){
+        const auto p=_mm_mul_pd(_mm_set1_pd(w0),_mm_cvtps_pd(x));
+        const auto q=_mm_mul_pd(_mm_set1_pd(w1),_mm_cvtps_pd(y));
+        const auto r=_mm_mul_pd(_mm_set1_pd(w2),_mm_cvtps_pd(z));
+        return _mm_cvtpd_ps(_mm_add_pd(_mm_add_pd(p,q),r));
+    };
+    const auto lo=pair(av,bv,cv),hi=pair(_mm_movehl_ps(av,av),_mm_movehl_ps(bv,bv),_mm_movehl_ps(cv,cv));
+    const auto rgba=_mm_min_ps(_mm_max_ps(_mm_movelh_ps(lo,hi),_mm_setzero_ps()),_mm_set1_ps(255.0f));
+    const auto words=_mm_packs_epi32(_mm_cvttps_epi32(rgba),_mm_setzero_si128());
+    return _mm_cvtsi128_si32(_mm_packus_epi16(words,words));
+#else
+    Channels values;
+    for(unsigned i=0;i<4;++i)values[i]=float(w0*a[i]+w1*b[i]+w2*c[i]);
+    return vertex_color(values);
+#endif
+}
 template<class Screen>std::int64_t edge(const Screen& a,const Screen& b,std::int64_t x,std::int64_t y){return (b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x);}
 template<class Screen>bool inclusive(const Screen& a,const Screen& b){return b.y<a.y||(b.y==a.y&&b.x>a.x);}
 // Pixel rectangle the scissor and drawing region leave writable: min x, min y, max x, max y (exclusive).
@@ -255,6 +285,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
             const auto& a=item.a;const auto& b=item.b;const auto& c=item.c;const auto area=item.area;
             const auto [x0,y0,x1,y1]=item.bounds;
             const int row_first=std::max(first,y0),row_last=std::min(last,y1);if(row_first>=row_last)continue;
+            const auto flat=gouraud?0u:vertex_color(item.flat_color);
             auto uv=[&](double w0,double w1,double w2){const auto q=w0*a.q+w1*b.q+w2*c.q;if(q<=0)return behind_q;return std::pair{float((w0*a.u+w1*b.u+w2*c.u)/q),float((w0*a.v+w1*b.v+w2*c.v)/q)};};
             // One-pixel barycentric steps, needed only to choose between differing min/mag filters.
             double ux0{},ux1{},ux2{},uy0{},uy1{},uy2{};
@@ -277,8 +308,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
                     const double w0=double(e0)/area,w1=double(e1)/area,w2=double(e2)/area;
                     const auto z=float(w0*a.z+w1*b.z+w2*c.z);
                     if(!through&&(z<near_z||z>far_z))continue;
-                    unsigned color=0;
-                    for(unsigned channel=0;channel<4;++channel){const auto component=gouraud?float(w0*a.color[channel]+w1*b.color[channel]+w2*c.color[channel]):item.flat_color[channel];color|=unsigned(std::min(std::max(component,0.0f),255.0f))<<(8*channel);}
+                    unsigned color=gouraud?interpolate_color(a.color,b.color,c.color,w0,w1,w2):flat;
                     if(textured) {
                         const auto [u,v]=uv(w0,w1,w2);
                         bool linear=(filter&1)!=0;

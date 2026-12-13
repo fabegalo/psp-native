@@ -103,7 +103,14 @@ void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,in
         const auto destination=rgba_from_pixel(old,format),blend=s.blend_register,operation=(blend>>8)&7;
         if(operation>5)unsupported("Unsupported GE blend equation");
         output=alpha<<24;
-        for(unsigned shift=0;shift<24;shift+=8) {
+        if((blend&0x7ff)==0x32){
+            // Complementary factors keep each weighted sum <= 65025.
+            // Red and blue therefore fit in independent 16-bit lanes.
+            constexpr unsigned rb=0xff00ff;
+            const unsigned sum=(color&rb)*alpha+(destination&rb)*(255-alpha);
+            const unsigned green=((color>>8)&255)*alpha+((destination>>8)&255)*(255-alpha);
+            output|=((sum&0xffff)/255)|((green/255)<<8)|(((sum>>16)/255)<<16);
+        }else for(unsigned shift=0;shift<24;shift+=8) {
             const int source=(color>>shift)&255,target=(destination>>shift)&255;
             const auto sf=blend_factor(blend&15,(destination>>shift)&255,alpha,destination>>24,(s.fixed_source>>shift)&255);
             const auto df=blend_factor((blend>>4)&15,(color>>shift)&255,alpha,destination>>24,(s.fixed_destination>>shift)&255);
