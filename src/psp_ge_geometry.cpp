@@ -74,6 +74,13 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
         }
         unsigned stride{};const auto input=vertex(c,carry,vertex_address,stride,index,run?run+std::size_t(indices?index-lowest:i)*run_stride:nullptr);if(!indices)vertex_address+=stride;
         Transformed v;v.position={input.x,input.y,input.z,1};v.u=input.u;v.v=input.v;
+        // Keep the index and strip parity, but never interpolate or project a
+        // nonfinite endpoint. Attribute carry was already updated by vertex().
+        if(!through&&(!finite(input.x)||!finite(input.y)||!finite(input.z))){
+            v.outside=Transformed::invalid_position;
+            vertices.push_back(v);
+            continue;
+        }
         for(unsigned channel=0;channel<4;++channel)v.color[channel]=float((input.color>>(8*channel))&255);
         if(!through) {
             v.position=affine(108,affine(96,v.position));
@@ -128,6 +135,7 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
         if(!through){out.x-=r[0x4c]&0xffff;out.y-=r[0x4d]&0xffff;}return out;
     };
     auto raster=[&](const Transformed& v0,const Transformed& v1,const Transformed& v2){
+        if((v0.outside|v1.outside|v2.outside)&Transformed::invalid_position)return;
         // A triangle clipped against one plane has at most four vertices.
         std::array<Transformed,4> polygon{v0,v1,v2};unsigned polygon_size=3;
         if(!through) {
@@ -187,6 +195,7 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
     if(type<3){
         // Lines clip only at the near plane and are dropped whole when either end leaves the screen range.
         auto segment=[&](const Transformed& v0,const Transformed& v1){
+            if((v0.outside|v1.outside)&Transformed::invalid_position)return;
             Transformed p=v0,q=v1;
             if(!through){
                 if(v0.outside&v1.outside)return;

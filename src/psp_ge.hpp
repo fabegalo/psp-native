@@ -151,7 +151,8 @@ private:
         std::array<float,4> position{},color{};
         std::array<float,3> secondary{};
         float u{},v{},q{1},fog{255};
-        unsigned outside{};  // bits for x, y and z beyond +w or below -w
+        static constexpr unsigned invalid_position=1u<<6;
+        unsigned outside{};  // six clip-plane bits plus invalid_position
     };
     struct Screen {
         std::int64_t x{},y{};

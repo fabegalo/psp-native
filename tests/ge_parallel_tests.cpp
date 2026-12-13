@@ -86,6 +86,23 @@ RenderResult render(bool direct_memory,unsigned raster_threads,bool threaded=fal
     for(unsigned y=0;y<2;++y)for(unsigned x=0;x<2;++x)memory.device_store32(0x04000000+(y*512+x)*4,0);
     cursor=list;command(1,vertices&0xffffff);command(0x12,0x19c);command(0x1e,0);fp(0x42,0.25f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
     require(memory.device_load32(0x04000000)==0x000000ff&&memory.device_load32(0x04000004)==0&&memory.device_load32(0x04000000+512*4)==0x000000ff);
+    // A NaN strip endpoint invalidates only its own triangle. Keep the next
+    // quad, including when the GE transforms multiple queued draws together.
+    const unsigned strip=vertices+512;
+    memory.zero(strip,100);
+    for(unsigned axis=0;axis<3;++axis)memory.store32(strip+8+axis*4,0x7fc00000);
+    for(unsigned i=0;i<4;++i){
+        memory.store32(strip+20*(i+1)+8,std::bit_cast<unsigned>(i&1?1.0f:-1.0f));
+        memory.store32(strip+20*(i+1)+12,std::bit_cast<unsigned>(i&2?1.0f:-1.0f));
+    }
+    memory.dcache_range(strip,100,true,false);
+    const auto before_strip=ge.fragment_inputs;
+    cursor=list;command(0x12,0x183);command(0x55,0x00ff00);fp(0x42,1);
+    for(unsigned i=0;i<4;++i){command(1,strip&0xffffff);command(4,(4<<16)|5);}
+    command(0x12,0x19c);fp(0x42,0.25f);command(15,0);command(12,0);submit();
+    require(ge.fragment_inputs==before_strip+16);
+    for(unsigned y=0;y<2;++y)for(unsigned x=0;x<2;++x)
+        require((memory.device_load32(0x04000000+(y*512+x)*4)&0xffffff)==0x00ff00);
     const auto fragments_before_cull=ge.fragment_inputs;
     for(unsigned i=0;i<4;++i)memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?3.0f:2.0f));
     cursor=list;command(1,vertices&0xffffff);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require(ge.fragment_inputs==fragments_before_cull);

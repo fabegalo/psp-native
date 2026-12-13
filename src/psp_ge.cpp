@@ -307,7 +307,14 @@ GeServices::Vertex GeServices::vertex(const DrawContext& c,Carry& carry,unsigned
     if(carry_only)return v;
     if(color_kind==7)v.color=read_u32(address+color_offset);
     else if(color_kind){if(color_kind<4||color_kind>6)throw psprecomp::Error("Invalid GE vertex color format");v.color=rgba_from_pixel(read_u16(address+color_offset),color_kind-4);}
-    float values[3]{};for(unsigned i=0;i<3;++i){const auto p=address+position+i*(position_kind==3?4:position_kind);if(position_kind==3)values[i]=std::bit_cast<float>(read_u32(p));else if(position_kind==2)values[i]=(i==2&&(type&(1u<<23)))?read_u16(p):static_cast<std::int16_t>(read_u16(p));else values[i]=(i==2&&(type&(1u<<23)))?read_u8(p):static_cast<std::int8_t>(read_u8(p));if(!finite(values[i]))throw psprecomp::Error("Nonfinite GE vertex position");}
+    float values[3]{};
+    for(unsigned i=0;i<3;++i){
+        const auto p=address+position+i*(position_kind==3?4:position_kind);
+        if(position_kind==3)values[i]=std::bit_cast<float>(read_u32(p));
+        else if(position_kind==2)values[i]=(i==2&&(type&(1u<<23)))?read_u16(p):static_cast<std::int16_t>(read_u16(p));
+        else values[i]=(i==2&&(type&(1u<<23)))?read_u8(p):static_cast<std::int8_t>(read_u8(p));
+        if((type&(1u<<23))&&!finite(values[i]))fail(c,"Nonfinite GE through vertex position");
+    }
     if(!(type&(1u<<23))&&position_kind!=3){const auto scale=position_kind==1?128.0f:32768.0f;for(auto& value:values)value/=scale;}
     v.x=values[0];v.y=values[1];v.z=values[2];
     if(weight_kind&&!(type&(1u<<23))) {
