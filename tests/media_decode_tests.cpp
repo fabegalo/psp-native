@@ -106,7 +106,15 @@ int wmain(int argc,wchar_t** argv) {
         require(rejected,"Empty RIFF accepted");
         std::vector<std::uint8_t> riff;auto word=[&](unsigned value){for(unsigned i=0;i<4;++i)riff.push_back(static_cast<std::uint8_t>(value>>(8*i)));};auto tag=[&](const char* text){riff.insert(riff.end(),text,text+4);};
         tag("RIFF");word(0);tag("WAVE");tag("fmt ");word(18);riff.insert(riff.end(),{0x70,2,2,0,0x44,0xac,0,0,0,0,0,0,192,0,0,0,0,0});tag("fact");word(12);word(4096);word(69);word(81);tag("smpl");word(60);const auto smpl=riff.size();for(unsigned i=0;i<15;++i)word(i==7?1:i==11?81:i==12?4176:0);tag("data");word(192*8);riff.resize(riff.size()+192*8);for(unsigned i=0;i<4;++i)riff[4+i]=static_cast<std::uint8_t>((riff.size()-8)>>(8*i));
-        const auto loop_format=pspnative::atrac_format(riff);require(loop_format.delay==81&&loop_format.loop&&loop_format.loop->start==0&&loop_format.loop->end==4095,"RIFF loop sample coordinates/fact extension failed");
+        const auto loop_format=pspnative::atrac_format(riff);require(loop_format.delay==69&&loop_format.loop&&loop_format.loop->start==0&&loop_format.loop->end==4095,"RIFF loop sample coordinates/fact extension failed");
+        // Eight ATRAC3 frames minus codec and encoder delay. The loop origin
+        // does not reduce the number of samples available to the decoder.
+        const auto samples_at=smpl-20;
+        riff[samples_at]=0x76;riff[samples_at+1]=0x1f;
+        require(pspnative::atrac_format(riff).samples==8054,"Extended fact lost the final samples");
+        ++riff[samples_at];rejected=false;try{(void)pspnative::atrac_format(riff);}catch(const std::exception&){rejected=true;}
+        require(rejected,"ATRAC accepted more samples than encoded");
+        riff[samples_at]=0;riff[samples_at+1]=0x10;
         riff[smpl+28]=2;rejected=false;try{(void)pspnative::atrac_format(riff);}catch(const std::exception&){rejected=true;}require(rejected,"Truncated RIFF loop array accepted");riff[smpl+28]=1;riff[smpl+40]=1;rejected=false;try{(void)pspnative::atrac_format(riff);}catch(const std::exception&){rejected=true;}require(rejected,"Alternating loop silently treated as forward");
         pspnative::MpegDemux demux;
         const std::array<std::uint8_t,15> pes{0,0,1,0xe0,0,9,0x80,0x80,5,0x21,0,1,0,1,0xff};

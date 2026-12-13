@@ -23,6 +23,7 @@ AtracFormat atrac_format(std::span<const std::uint8_t> bytes) {
     if(bytes.size()<12||!magic(bytes,"RIFF")||!magic(bytes.subspan(8),"WAVE"))throw psprecomp::Error("ATRAC requires a RIFF WAVE header");
     const std::uint64_t length=std::uint64_t(le32(bytes,4))+8;
     AtracFormat format;bool found=false;std::optional<AtracFormat::Loop> raw_loop;
+    unsigned loop_origin=0;
     for(std::uint64_t at=12;at+8<=bytes.size()&&at+8<=length;) {
         const auto tag=bytes.subspan(static_cast<std::size_t>(at),4);const auto size=le32(bytes,static_cast<unsigned>(at+4));
         const auto start=at+8,end=start+size;
@@ -35,7 +36,11 @@ AtracFormat atrac_format(std::span<const std::uint8_t> bytes) {
             if(decoded<=skip||decoded-skip>UINT32_MAX)throw psprecomp::Error("ATRAC sample range is invalid");
             if(!format.samples)format.samples=static_cast<unsigned>(decoded-skip);
             if(format.samples>decoded-skip)throw psprecomp::Error("ATRAC fact samples exceed encoded frames");
-            if(raw_loop){if(raw_loop->start<format.delay||raw_loop->end<raw_loop->start)throw psprecomp::Error("Invalid ATRAC loop range");format.loop=AtracFormat::Loop{raw_loop->start-format.delay,raw_loop->end-format.delay};if(format.loop->end>=format.samples)throw psprecomp::Error("ATRAC loop exceeds sample count");}
+            if(raw_loop){
+                if(raw_loop->start<loop_origin||raw_loop->end<raw_loop->start)throw psprecomp::Error("Invalid ATRAC loop range");
+                format.loop=AtracFormat::Loop{raw_loop->start-loop_origin,raw_loop->end-loop_origin};
+                if(format.loop->end>=format.samples)throw psprecomp::Error("ATRAC loop exceeds sample count");
+            }
             return format;
         }
         if(end>bytes.size())throw psprecomp::Error("Incomplete ATRAC stream header");
@@ -54,7 +59,10 @@ AtracFormat atrac_format(std::span<const std::uint8_t> bytes) {
             } else throw psprecomp::Error("RIFF stream is not ATRAC3/ATRAC3+");
             format.extra.assign(data.begin()+18,data.begin()+18+extra);found=true;
         } else if(magic(tag,"fact")&&size>=4) {
-            format.samples=le32(data,0);if(size>=8)format.delay=le32(data,size>=12?8:4);
+            format.samples=le32(data,0);
+            // Extended fact separates the encoder delay from the origin of smpl coordinates.
+            format.delay=size>=8?le32(data,4):0;
+            loop_origin=size>=12?le32(data,8):format.delay;
         } else if(magic(tag,"smpl")) {
             if(size<36)throw psprecomp::Error("Truncated ATRAC sample-loop header");
             const auto count=le32(data,28);if(std::uint64_t(count)*24>size-36)throw psprecomp::Error("Truncated ATRAC loop entries");
