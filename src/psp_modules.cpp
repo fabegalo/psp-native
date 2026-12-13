@@ -2,8 +2,40 @@
 #include "psprecomp/common.hpp"
 #include <iostream>
 #include <memory>
+#include <algorithm>
 
 namespace pspnative {
+std::vector<PrxFunction> prx_functions(const psprecomp::GuestMemory& memory,
+                                       const psprecomp::PspModuleInfo& module) {
+    std::vector<PrxFunction> functions;
+    const auto end=module.ent_end;
+    if(module.ent_top==end)return functions;
+    if((module.ent_top&3)||module.ent_top>end||!memory.contains(module.ent_top,end-module.ent_top))
+        throw psprecomp::Error("Invalid PRX export range");
+    for(auto entry=module.ent_top;entry<end;){
+        if(end-entry<16)throw psprecomp::Error("Truncated PRX export descriptor");
+        const auto words=memory.load8(entry+8);
+        if((words!=4&&words!=5)||words*4u>end-entry)throw psprecomp::Error("Invalid PRX export descriptor size");
+        const auto name=memory.load32(entry);
+        const auto library=name?memory.read_c_string(name,128):std::string{};
+        const auto count=memory.load16(entry+10);
+        unsigned variables=memory.load8(entry+9);
+        if(words==5)variables=std::max<unsigned>(variables,memory.load16(entry+16));
+        // The function addresses follow both sets of NIDs, including variable NIDs.
+        const auto table=memory.load32(entry+12),total=count+variables;
+        if(total&&((table&3)||!memory.contains(table,total*8)))
+            throw psprecomp::Error("Invalid PRX export table");
+        for(unsigned i=0;i<count;++i){
+            const auto address=memory.load32(table+4*(total+i));
+            if((address&3)||!memory.contains(address,4))throw psprecomp::Error("Invalid PRX function export");
+            functions.push_back({library,memory.load16(entry+4),memory.load16(entry+6),
+                                 memory.load32(table+4*i),address});
+        }
+        entry+=words*4;
+    }
+    return functions;
+}
+
 UtilityModules::UtilityModules(Kernel& kernel):kernel_(kernel) {
     struct License {
         std::array<std::uint8_t,16> bytes{};

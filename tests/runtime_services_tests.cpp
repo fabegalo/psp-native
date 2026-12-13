@@ -5,6 +5,8 @@
 #include <initializer_list>
 #include <iostream>
 #include <stdexcept>
+#include <filesystem>
+#include <set>
 
 void require(bool value) {if(!value)throw std::runtime_error("PSP media service regression");}
 void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&) {}
@@ -25,15 +27,56 @@ static void firmware_relocations(psprecomp::GuestMemory& memory) {
     require(stats.total==1&&stats.r_mips_32==1&&memory.load32(base+0x24)==base+0x40);
     const auto sites=image.relocation_sites(base);
     require(sites.size()==1&&sites[0].patch_address==base+0x24&&sites[0].type==2);
-    require(image.find_module_info(memory,base).has_value());
+    auto module=image.find_module_info(memory,base);require(module.has_value());
+    module->ent_top=base+0x100;module->ent_end=module->ent_top+20;
+    memory.store32(module->ent_top+8,0x10005);
+    memory.store32(module->ent_top+12,base+0x140);
+    memory.store32(module->ent_top+16,1);
+    memory.store32(base+0x140,0x12345678);memory.store32(base+0x148,base+0x20);
+    const auto exports=pspnative::prx_functions(memory,*module);
+    require(exports.size()==1&&exports.front().nid==0x12345678&&exports.front().address==base+0x20);
+    memory.store32(module->ent_top+12,0xfffffffc);
+    bool bad_table=false;
+    try{(void)pspnative::prx_functions(memory,*module);}catch(const std::exception&){bad_table=true;}
+    require(bad_table);
     fixture32(bytes,100,sizeof(stream)-1);
     bool rejected=false;
     try{(void)psprecomp::Elf32Image::from_bytes(bytes).relocation_sites(base);}
     catch(const std::exception&){rejected=true;}
     require(rejected);
 }
-int main() {
+static void savedata_dependencies(const std::filesystem::path& flash) {
+    // Link check only. Each PRX is relocated in isolation at the analysis base.
+    psprecomp::Runtime runtime;
+    auto& memory=runtime.memory();
+    constexpr unsigned base=0x08804000;
+    using Symbol=std::pair<std::string,unsigned>;
+    std::set<Symbol> functions;
+    std::vector<Symbol> references;
+    for(const auto* path:{"kd/utility.prx","kd/chnnlsv.prx","vsh/module/pafmini.prx",
+                          "vsh/module/common_gui.prx","vsh/module/common_util.prx",
+                          "vsh/module/dialogmain.prx","vsh/module/savedata_utility.prx"}){
+        const auto image=psprecomp::Elf32Image::from_file(flash/path);
+        const auto stats=image.load_and_relocate(memory,base);
+        require(!stats.invalid&&!stats.unsupported);
+        const auto info=image.find_module_info(memory,base);require(info.has_value());
+        for(const auto& fn:pspnative::prx_functions(memory,*info))
+            if(!fn.library.empty())functions.emplace(fn.library,fn.nid);
+        for(const auto& imp:image.scan_imports(memory,*info))
+            references.emplace_back(imp.library,imp.nid);
+    }
+    for(const char* lib:{"scePaf","sceVshCommonGui","sceVshCommonUtil","sceChnnlsv","sceUtility_private"}){
+        unsigned count=0;
+        for(const auto& ref:references)if(ref.first==lib){
+            if(!functions.contains(ref))throw std::runtime_error("Missing firmware export "+ref.first+" "+std::to_string(ref.second));
+            ++count;
+        }
+        require(count!=0);std::cout<<lib<<" matched imports: "<<count<<'\n';
+    }
+}
+int main(int argc,char** argv) {
     try {
+        if(argc==2)savedata_dependencies(argv[1]);
         psprecomp::Runtime runtime;firmware_relocations(runtime.memory());
         auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
         runtime.register_function(0x08804000,&entry,"entry");

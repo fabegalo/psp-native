@@ -3,6 +3,13 @@
 #include <map>
 
 namespace pspnative {
+struct PrxFunction {
+    std::string library;
+    unsigned version,attributes,nid,address;
+};
+std::vector<PrxFunction> prx_functions(const psprecomp::GuestMemory& memory,
+                                       const psprecomp::PspModuleInfo& module);
+
 class UtilityModules {
 public:
     explicit UtilityModules(Kernel& kernel);
