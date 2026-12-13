@@ -22,6 +22,8 @@ class Containers(unittest.TestCase):
             for reason in ('Host requested session close', 'Unsupported savedata mode 5'):
                 self.assertEqual(psp.session_ending([reason + '\n', stats, '\n']), reason)
             self.assertEqual(psp.session_ending([stats, 'psp-session: failure\n']), 'psp-session: failure')
+            self.assertEqual(psp.session_ending([stats, 'psp-session: GE failure\n', '  gpr:\n',
+                                                 '  (registers may be stale)\n']), 'psp-session: GE failure')
 
     def test_automatic_library_selection(self):
         with tempfile.TemporaryDirectory(prefix='psp-library-') as tmp, \

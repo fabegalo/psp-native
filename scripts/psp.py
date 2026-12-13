@@ -459,12 +459,16 @@ def lanes(value):
 
 def session_ending(lines):
     ending = ''
+    failure = ''
     for line in lines:
         print(line, end='', flush=True)
+        # Native exceptions may be followed by a multiline register dump.
+        if line.startswith('psp-session: '):
+            failure = line
         # The Vulkan destructor prints counters after the guest stop reason.
         if line.strip() and not line.startswith('Vulkan GE: batches='):
             ending = line
-    return ending.strip()
+    return (failure or ending).strip()
 
 
 def play(args):
