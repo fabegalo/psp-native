@@ -16,7 +16,7 @@ private:
         unsigned fraction{},startup{};
         int current{},following{};
         int previous{},older{},phase{},noise{-1},simple1{},simple2{};
-        bool active{},loop{},pcm{},block_end{},repeat{},simple{};
+        bool active{},loop{},pcm{},simple{};
         bool source_ended{},primed{},following_valid{};
     };
     struct Core {

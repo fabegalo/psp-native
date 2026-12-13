@@ -20,23 +20,26 @@ int SasServices::next_sample(Voice& v) {
         const auto value=static_cast<std::int16_t>(kernel_.memory.load16(v.source+v.offset));v.offset+=2;return value;
     }
     if(v.sample==28) {
-        if(v.block_end) {
-            if(v.repeat&&v.loop)v.offset=v.loop_offset;
-            else{v.source_ended=true;return 0;}
-        }
         if(v.offset>=v.size){v.source_ended=true;return 0;}
         const auto address=v.source+v.offset;
         const auto control=kernel_.memory.load8(address),flags=kernel_.memory.load8(address+1);
         const unsigned predictor=control>>4,shift=control&15;
-        constexpr int coefficients[5][2]={{0,0},{60,0},{115,-52},{98,-55},{122,-60}};
-        if(predictor>4||shift>12)throw psprecomp::Error("Unsupported PSP VAG predictor/shift");
-        if(flags&4)v.loop_offset=v.offset;
+        if(flags==7){v.source_ended=true;return 0;}
+        if(flags==6)v.loop_offset=v.offset;
+        // Signed Q6 taps. Indices beyond the five standard filters reflect
+        // PSP hardware reads documented in PPSSPP's Core/HW/SasAudio.cpp.
+        constexpr int coefficients[16][2]={
+            {0,0},{60,0},{115,-52},{98,-55},{122,-60},{0,0},{0,0},{52,0},
+            {55,-2},{60,-125},{0,0},{0,-91},{0,0},{2,-216},{125,-6},{0,-151}
+        };
+        const auto& taps=coefficients[predictor];
         for(unsigned i=0;i<28;++i) {
             int nibble=(kernel_.memory.load8(address+2+i/2)>>(4*(i&1)))&15;if(nibble&8)nibble-=16;
-            const int value=(nibble*4096>>shift)+((v.previous*coefficients[predictor][0]+v.older*coefficients[predictor][1]+32)>>6);
+            const int value=(nibble*4096>>shift)+((v.previous*taps[0]+v.older*taps[1])>>6);
             v.decoded[i]=std::clamp(value,-32768,32767);v.older=v.previous;v.previous=v.decoded[i];
         }
-        v.block_end=(flags&1)!=0;v.repeat=(flags&2)!=0;v.offset+=16;v.sample=0;
+        v.offset=(flags==3&&v.loop)?v.loop_offset:v.offset+16;
+        v.sample=0;
     }
     return v.decoded[v.sample++];
 }
@@ -120,6 +123,10 @@ SasServices::SasServices(Kernel& kernel,UtilityModules& modules):kernel_(kernel)
         auto* v=voice();if(!v)return;const auto source=kernel_.arg(2),size=kernel_.arg(3),loop=kernel_.arg(4);
         if(!size||(size&15)){kernel_.result(0x80420014);return;}if(loop>1){kernel_.result(0x80420015);return;}
         if((source&15)||!kernel_.memory.contains(source,size)){kernel_.result(0x80420005);return;}
+        if(v->pcm||v->source!=source||v->size!=size||v->loop!=(loop!=0)){
+            v->offset=v->loop_offset=0;v->sample=28;v->previous=v->older=0;
+            v->source_ended=false;
+        }
         v->source=source;v->size=size;v->loop=loop!=0;v->pcm=false;v->noise=-1;kernel_.result(0);
     });
     bind(0xE1CD9561,"__sceSasSetVoicePCM",[this]{
@@ -130,7 +137,7 @@ SasServices::SasServices(Kernel& kernel,UtilityModules& modules):kernel_(kernel)
     });
     bind(0x76F01ACA,"__sceSasSetKeyOn",[this]{
         auto* v=voice();if(!v)return;if(!v->source&&v->noise<0){kernel_.result(0x80420016);return;}
-        v->offset=0;if(!v->pcm)v->loop_offset=0;v->sample=28;v->previous=0;v->older=0;v->active=true;v->envelope=0;v->phase=0;v->block_end=false;v->repeat=false;
+        v->offset=0;if(!v->pcm)v->loop_offset=0;v->sample=28;v->previous=0;v->older=0;v->active=true;v->envelope=0;v->phase=0;
         v->source_ended=false;v->primed=false;v->following_valid=false;v->fraction=0;
         auto* state=core();state->ended&=~(1u<<kernel_.arg(1));kernel_.result(0);
     });

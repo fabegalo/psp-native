@@ -82,6 +82,56 @@ int main() {
         require(sas_call(0xA3589D81,{core,output})==0);
         for(unsigned i=0;i<64;++i)require(memory.load16(output+4*i)==(i>=33&&i<61?1:0));
         require(sas_call(0x68A46B95,{core})==1);
+        // Both VAG header nibbles span 0..15. The low nibble of the payload comes first.
+        for(unsigned control=0;control<256;++control) {
+            memory.store8(source,control);memory.store8(source+2,0x08);
+            require(sas_call(0x99944089,{core,0,source,16,0})==0);
+            require(sas_call(0x76F01ACA,{core,0})==0&&sas_call(0xA3589D81,{core,output})==0);
+            require(static_cast<std::int16_t>(memory.load16(output+4*33))==(-32768>>(control&15)));
+            if(control==0xE4) {
+                require(static_cast<std::int16_t>(memory.load16(output+4*34))==-4000);
+                require(static_cast<std::int16_t>(memory.load16(output+4*35))==-7365);
+            }
+            require(sas_call(0x68A46B95,{core})==1);
+        }
+        // A terminator has no samples even when looping is enabled.
+        memory.store8(source+1,7);
+        require(sas_call(0x99944089,{core,0,source,16,1})==0);
+        require(sas_call(0x76F01ACA,{core,0})==0&&sas_call(0xA3589D81,{core,output})==0);
+        for(unsigned i=0;i<64;++i)require(memory.load32(output+4*i)==0);
+        require(sas_call(0x68A46B95,{core})==1);
+        // A loop returns to the marked block, excluding the intro. Without
+        // looping, playback continues through the tail past the loop boundary.
+        constexpr unsigned markers[]={0,6,3,0};
+        for(unsigned block=0;block<4;++block) {
+            const auto addr=source+16*block;
+            memory.store8(addr,12);memory.store8(addr+1,markers[block]);
+            for(unsigned i=2;i<16;++i)memory.store8(addr+i,0x11*(block+1));
+        }
+        for(unsigned loop=0;loop<2;++loop) {
+            require(sas_call(0x99944089,{core,0,source,64,loop})==0);
+            require(sas_call(0x76F01ACA,{core,0})==0);
+            for(unsigned grain=0;grain<3;++grain) {
+                require(sas_call(0xA3589D81,{core,output})==0);
+                for(unsigned i=0;i<64;++i) {
+                    const int t=int(64*grain+i)-33;
+                    int expected=0;
+                    if(t>=0&&t<84)expected=1+t/28;
+                    if(t>=84&&loop)expected=2+(t/28-3)%2;
+                    if(t>=84&&t<112&&!loop)expected=4;
+                    require(memory.load16(output+4*i)==expected);
+                }
+            }
+            require(sas_call(0x68A46B95,{core})==1-loop);
+        }
+        // Replacing a playing VAG resets its decoder, keeping the two samples
+        // already buffered by the resampler. Reassigning it preserves position.
+        require(sas_call(0x99944089,{core,0,source+16,48,0})==0);
+        require(sas_call(0xA3589D81,{core,output})==0);
+        require(memory.load16(output+4*2)==2&&memory.load16(output+4*30)==3);
+        require(sas_call(0x99944089,{core,0,source+16,48,0})==0);
+        require(sas_call(0xA3589D81,{core,output})==0);
+        require(memory.load16(output+4*2)==4&&sas_call(0x68A46B95,{core})==1);
         // Fractional phase survives grains, pause and pitch changes; loop interpolation wraps.
         for(unsigned i=0;i<128;++i)memory.store16(source+2*i,static_cast<std::uint16_t>(int(i)*257-16000));
         require(sas_call(0xE1CD9561,{core,0,source,128,0})==0);
@@ -109,7 +159,7 @@ int main() {
         }
         require(sas_call(0x68A46B95,{core})==0);
         // Maximum-rate VAG startup spans grains, and a repeating block remains live.
-        memory.store8(source,12);memory.store8(source+1,7);for(unsigned i=2;i<16;++i)memory.store8(source+i,0x11);
+        memory.store8(source,12);memory.store8(source+1,3);for(unsigned i=2;i<16;++i)memory.store8(source+i,0x11);
         require(sas_call(0x99944089,{core,0,source,16,1})==0);
         require(sas_call(0xAD84D37F,{core,0,16384})==0);require(sas_call(0x76F01ACA,{core,0})==0);
         for(unsigned grain=0;grain<3;++grain) {
