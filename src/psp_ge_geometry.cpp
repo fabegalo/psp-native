@@ -83,9 +83,17 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
             }
             const auto view=v.position;v.position={};
             for(unsigned row=0;row<4;++row)for(unsigned col=0;col<4;++col)v.position[row]+=c.m[120+col*4+row]*view[col];
+            const bool shade=textured&&mapping==2;
+            if(lighting||shade) {
+                const auto [primary,secondary]=light(c,input,light_cache,shade?&v:nullptr);
+                if(lighting){
+                    for(unsigned k=0;k<4;++k)v.color[k]=float((primary>>(8*k))&255);
+                    for(unsigned k=0;k<3;++k)v.secondary[k]=float((secondary>>(8*k))&255);
+                }
+            }
             if(textured){
                 if(mapping==0){v.u=v.u*value(0x48)+value(0x4a);v.v=v.v*value(0x49)+value(0x4b);}
-                else {
+                else if(mapping==1){
                     std::array<float,4> coordinate{input.x,input.y,input.z,1};
                     if(source==1)coordinate={input.u,input.v,0,1};
                     if(source>=2){coordinate={input.nx,input.ny,input.nz,1};if(source==2){const auto length=std::sqrt(coordinate[0]*coordinate[0]+coordinate[1]*coordinate[1]+coordinate[2]*coordinate[2]);if(length)for(unsigned k=0;k<3;++k)coordinate[k]/=length;}}
@@ -93,11 +101,6 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
                 }
                 if(!finite(v.q))fail(c,"Nonfinite GE texture projection divisor");
                 v.u*=float(1u<<(r[0xb8]&15));v.v*=float(1u<<((r[0xb8]>>8)&15));
-            }
-            if(lighting) {
-                const auto [primary,secondary]=light(c,input,light_cache);
-                for(unsigned k=0;k<4;++k)v.color[k]=float((primary>>(8*k))&255);
-                for(unsigned k=0;k<3;++k)v.secondary[k]=float((secondary>>(8*k))&255);
             }
         }
         for(float component:v.position)if(!finite(component))fail(c,"Nonfinite GE transformed position");
@@ -246,7 +249,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
     if(!clear&&(registers_[0x25]&1))unsupported("GE antialiased geometry requires implementation");
     const bool fogged=!through&&(registers_[0x1f]&1);
     const auto mapping=registers_[0xc0]&3;
-    if(!through&&textured&&mapping>1)unsupported("GE shade-mapped texture coordinates require implementation");
+    if(!through&&textured&&mapping==3)unsupported("Unsupported GE texture mapping mode 3");
     const bool lighting=!through&&(registers_[0x17]&1);
     // Direct mode checks a draw's vertices as one run and decodes them from one live pointer.
     const std::uint8_t* run=nullptr;unsigned run_stride=0;

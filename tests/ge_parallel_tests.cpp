@@ -112,6 +112,13 @@ RenderResult render(bool direct_memory,unsigned raster_threads,bool threaded=fal
     cursor=list;command(1,vertices&0xffffff);command(0xc0,1);command(0x40,0);for(unsigned i=0;i<12;++i)fp(0x41,i==0||i==4||i==9||i==10?0.5f:i==11?1.0f:0.0f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff&&(memory.device_load32(0x04000004)&0xffffff)==0xff00);
     cursor=list;command(1,vertices&0xffffff);command(0xc0,0x201);command(0x40,0);for(unsigned i=0;i<12;++i)fp(0x41,i==0||i==11?1.0f:0.0f);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff00);
     cursor=list;command(1,vertices&0xffffff);command(0xc0,0x301);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff);
+    // Carried normal points towards +X. Select opposite axes with lighting off.
+    for(auto axes:{0x100u,0x001u}){
+        cursor=list;command(1,vertices&0xffffff);command(0xc0,2);command(0xc1,axes);
+        command(0x60,0);fp(0x66,-1);fp(0x67,0);fp(0x68,0);
+        command(4,(4<<16)|4);command(15,0);command(12,0);submit();
+        require((memory.device_load32(0x04000000)&0xffffff)==(axes==0x100?0xff00:0xff0000));
+    }
     constexpr unsigned indices=0x08904000;const unsigned order[8]={3,2,1,0,0,1,2,3};
     for(unsigned i=0;i<8;++i)memory.store8(indices+i,order[i]);memory.dcache_range(indices,8,true,false);
     const auto indexed_before=ge.fragment_inputs;

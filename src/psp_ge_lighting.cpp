@@ -30,7 +30,7 @@ PSP_NATIVE_FORCEINLINE float power(float base,float exponent){
     return std::bit_cast<float>(static_cast<unsigned>(bits));
 }
 }
-std::pair<unsigned,unsigned> GeServices::light(const DrawContext& draw,const Vertex& input,LightCache& cache) const {
+std::pair<unsigned,unsigned> GeServices::light(const DrawContext& draw,const Vertex& input,LightCache& cache,Transformed* shade) const {
     auto reg=[&](unsigned index){return std::bit_cast<float>(draw.r[index]<<8);};
     auto channel=[](unsigned color,unsigned c){return (color>>(8*c))&255;};
     Vector model_normal{input.nx,input.ny,input.nz};
@@ -46,7 +46,11 @@ std::pair<unsigned,unsigned> GeServices::light(const DrawContext& draw,const Ver
     const unsigned ambient=(flags&1)?input.color:draw.r[0x55],diffuse=(flags&2)?input.color:draw.r[0x56],specular=(flags&4)?input.color:draw.r[0x57];
     std::array<unsigned,3> primary{},secondary{};
     for(unsigned c=0;c<3;++c)primary[c]=channel(draw.r[0x54],c)+product(channel(ambient,c),channel(draw.r[0x5c],c));
-    for(unsigned id=0;id<4;++id)if(draw.r[0x18+id]&1) {
+    const unsigned u_light=draw.r[0xc1]&3,v_light=(draw.r[0xc1]>>8)&3;
+    for(unsigned id=0;id<4;++id) {
+        const bool enabled=(draw.r[0x17]&draw.r[0x18+id]&1)!=0;
+        const bool selected=shade&&(id==u_light||id==v_light);
+        if(!enabled&&!selected)continue;
         const auto mode=draw.r[0x5f+id],type=(mode>>8)&3,computation=mode&3;
         if(type>2||computation>2)fail(draw,"Unimplemented GE light type/computation");
         // Directional lights (type 0) point the same way for every vertex.
@@ -59,6 +63,15 @@ std::pair<unsigned,unsigned> GeServices::light(const DrawContext& draw,const Ver
             if(!(cache.ready&directional)){cache.direction[id]=normalized({reg(0x63+id*3),reg(0x64+id*3),reg(0x65+id*3)});cache.ready|=directional;}
             l=cache.direction[id];
         }
+        // Environment mapping uses both selected vectors even with lighting disabled.
+        if(selected){
+            Vector axis=l;
+            if(computation==1)axis=normalized({f24(l[0]+view[0]),f24(l[1]+view[1]),f24(l[2]+view[2])});
+            const auto uv=f24(1.0f+f24(dot(normal,axis)*inverse_normal))*0.5f;
+            if(id==u_light)shade->u=uv;
+            if(id==v_light)shade->v=uv;
+        }
+        if(!enabled)continue;
         float attenuation=1,spot=1;
         if(type) {
             const auto length=length_squared?std::sqrt(length_squared):0.0f;

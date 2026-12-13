@@ -307,7 +307,7 @@ private:
     // Lighting vectors that depend only on registers and matrices, normalized at their first use in a draw (where
     // they may throw) and reused for its later vertices.
     struct LightCache {std::array<float,3> view{};std::array<std::array<float,3>,4> direction{},halfway{},spot{};unsigned ready{};};
-    std::pair<unsigned,unsigned> light(const DrawContext& draw,const Vertex& vertex,LightCache& cache) const;
+    std::pair<unsigned,unsigned> light(const DrawContext& draw,const Vertex& vertex,LightCache& cache,Transformed* shade) const;
     FragmentState fragment_state() const;
     TextureState texture_state() const;
     void fragment(const FragmentState& state,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog=255);
