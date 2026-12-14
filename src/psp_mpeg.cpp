@@ -1,5 +1,6 @@
 #include "pcm_trace.hpp"
 #include "psp_mpeg.hpp"
+#include "psp_pixels.hpp"
 #include "psprecomp/common.hpp"
 #include "atrac_decoder.h"
 #include <array>
@@ -93,13 +94,10 @@ void MpegServices::write_picture(Context& ctx,unsigned output,unsigned stride,un
     // One physical view for the whole picture, as the GE uses for its targets; per-pixel device stores re-resolved each byte.
     auto* view=kernel_.memory.raw_pointer(psprecomp::GuestMemory::canonical(output)|0x40000000u,extent);
     const auto chroma=std::size_t(picture.stride)*picture.height;
-    auto clip=[](int value){return static_cast<unsigned>(std::clamp(value,0,255));};
     for(unsigned y=0;y<picture.height;++y)for(unsigned x=0;x<picture.width;++x){
-        const int luma=int(picture.nv12[y*picture.stride+x])-16,u=int(picture.nv12[chroma+(y/2)*picture.stride+(x&~1u)])-128,v=int(picture.nv12[chroma+(y/2)*picture.stride+(x&~1u)+1])-128;
-        const bool bt709=picture.matrix==1;
-        const auto r=clip((298*luma+(bt709?459:409)*v+128)>>8),g=clip((298*luma-(bt709?55:100)*u-(bt709?136:208)*v+128)>>8),b=clip((298*luma+(bt709?541:516)*u+128)>>8);
+        const auto rgb=rgb_from_ycbcr(picture.nv12[y*picture.stride+x],picture.nv12[chroma+(y/2)*picture.stride+(x&~1u)],picture.nv12[chroma+(y/2)*picture.stride+(x&~1u)+1],picture.matrix==1);
         const auto offset=(y*stride+x)*bytes;
-        const unsigned packed=ctx.pixel_format==3?r|(g<<8)|(b<<16)|0xff000000:ctx.pixel_format==0?(r>>3)|((g>>2)<<5)|((b>>3)<<11):ctx.pixel_format==1?(r>>3)|((g>>3)<<5)|((b>>3)<<10)|0x8000:(r>>4)|((g>>4)<<4)|((b>>4)<<8)|0xf000;
+        const unsigned packed=pixel_from_rgb(rgb,ctx.pixel_format,true);
         if(view)for(unsigned i=0;i<bytes;++i)view[offset+i]=static_cast<std::uint8_t>(packed>>(8*i));
         else if(bytes==4)kernel_.memory.device_store32(output+offset,packed);else kernel_.memory.device_store16(output+offset,packed);
     }

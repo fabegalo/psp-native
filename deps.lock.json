@@ -562,6 +562,17 @@
               "after_sha256": "5f218311708e3c9bf9ec161b7b3b4a7e3e41c59d59402cf7325970ed62b04991"
             }
           ]
+        },
+        {
+          "path": "patches/psprecomp/0035-register-view-codegen-test.patch",
+          "sha256": "cfed38d88238a471240b22a3b76db39dad10290598d8fd314198b33896eb4fde",
+          "files": [
+            {
+              "path": "tests/test_main.cpp",
+              "before_sha256": "1d9d0fd3e89e365ac4957e131f2827c3081f764c18e24d15995670142c48053f",
+              "after_sha256": "eabb3a0236959b169175133ceaf25c4b63448cf0b26bfc591c8325a99f696c09"
+            }
+          ]
         }
       ],
       "source_sha256": {
@@ -586,7 +597,7 @@
         "src/program_analysis.cpp": "797e5db7fcc07c30d5d98fcce0c983d22277a756b82c13b7e5638e4353b2708c",
         "src/runtime.cpp": "8a3efc70f5afdbb2fd7b262916d535cf12b8040d27b0f291cc67468706fb2e6a",
         "src/sha256.cpp": "9e6a495ecdd79cc380b9a028b0b5b35445a055351d535cde0155d274f49e5d27",
-        "tests/test_main.cpp": "1d9d0fd3e89e365ac4957e131f2827c3081f764c18e24d15995670142c48053f",
+        "tests/test_main.cpp": "eabb3a0236959b169175133ceaf25c4b63448cf0b26bfc591c8325a99f696c09",
         "tools/analyzer_main.cpp": "389b7a13f1c62784c0e8c12a4aed213e6446cb70861098e1b9ef0fd36c6da516",
         "tools/codegen_main.cpp": "b8e5aa79fbc74fe36394da5de6b7225fb379508109ef2a57859b874c16dc73f3",
         "tools/dump_function.cpp": "fe444745472037ad61dec2e4924822b8028168dd87b4c2210afe495fbb5c2eda"

@@ -165,7 +165,7 @@ int main(int argc,char** argv){
             storage->mount_flash1(flash.parent_path()/"F1",state/"flash1");
             devices.load_font_registry(psprecomp::Elf32Image::from_file(main));
             devices.bind_vsh_boot();
-            devices.bind_media_engine(flash);
+            media.bind_media_engine(flash);
             // VSH-mode pspbtcnf entries /kd/avcodec.prx and /kd/libatrac3plus.prx are HLE providers.
             services.boot_resident(0x300);services.boot_resident(0x302);
         }

@@ -1,0 +1,12 @@
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -682,6 +682,9 @@
+     auto delay_slot = text.find("ctx.gpr[8] = (ctx.gpr[8] + static_cast<std::uint32_t>(1))");
+     if (condition == std::string::npos) condition = text.find("const bool branch_taken = g8 == 0u");
+     if (delay_slot == std::string::npos) delay_slot = text.find("g8 = (g8 + static_cast<std::uint32_t>(1))");
++    // Generated units address registers through live ctx_gpr views.
++    if (condition == std::string::npos) condition = text.find("const bool branch_taken = ctx_gpr[8] == 0u");
++    if (delay_slot == std::string::npos) delay_slot = text.find("ctx_gpr[8] = (ctx_gpr[8] + static_cast<std::uint32_t>(1))");
+     require(condition != std::string::npos && delay_slot != std::string::npos && condition < delay_slot,
+             "Automatic codegen lost branch-before-delay-slot semantics");
+     if (text.find("std::uint32_t g8 = ctx.gpr[8]") != std::string::npos) {

@@ -333,6 +333,18 @@ unsupported at the first access unit. This does not authorize PPSSPP's GPL core,
 CPU execution, HLE or renderer code. Own code remains BSD-3-Clause. Codec buffers,
 guest memory, timing, audio and display remain owned by the one console runtime.
 
+A4 extended on 2026-12-14: the avcodec.prx boundary (sceVideocodec, sceAudiocodec,
+sceMpegbase) is low-level HLE in MediaServices, so original callers such as
+mpeg_vsh.prx run via AOT above it. The CPU half follows the 6.61 avcodec and
+me_wrapper code: argument and k1 checks, cache maintenance, the busy-type mask
+and error tables. ME memory comes from one shared model of the meimg heap
+(first fit from 0x18EA80, 16-byte headers), reset only by a non-shared
+sceMeBootStart and on AVCODEC load/unload. Values the ME firmware computes and
+that are not derived (decoder eDRAM need, version, CheckNeedMem sizes, timings,
+plane layout) are observed hardware results from the PPSSPP behaviour reference;
+unmodelled codecs, modes and services stop. The ME program itself does not run:
+physical Media Engine execution via AOT remains a separate goal.
+
 `src/content.cpp` and the C++20 CLI perform bounded read-only ISO9660/PBP inspection
 and extraction. `scripts/psp.py` is the automation the launcher and packages use; the
 PowerShell scripts below remain for development. `scripts/import.ps1` holds originals read-only while hashing and

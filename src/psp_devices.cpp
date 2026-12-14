@@ -33,6 +33,20 @@ DriverServices::DriverServices(Kernel& kernel):kernel_(kernel){
     // hpremote_01g+0x16B4 records one accessory-change handler (entry, gp, argument).
     // The host console never attaches or removes an accessory, so it never runs.
     hprm(0x8AEC8EE9,"sceHprm_driver_8AEC8EE9",[this]{kernel_.result(0);});
+    // hpremote_01g+0x1370 (sceHprmPeekLatch) and +0x144C (sceHprmReadLatch): copy the latch words, which
+    // user callers see limited to keys 0x8D, and return the sample count; Read then clears both.
+    auto latch=[this](bool clear){
+        const auto out=kernel_.arg(0);
+        if(kernel_.user_level()!=8&&(out&0x80000000u)){kernel_.result(0x80000023);return;}
+        if(!kernel_.memory.contains(out,16))throw psprecomp::Error("Invalid sceHprm latch output");
+        for(unsigned i=0;i<4;++i)kernel_.memory.store32(out+4*i,kernel_.user_level()==8?hprm_latch_[i]:hprm_latch_[i]&0x8d);
+        const auto samples=hprm_samples_;
+        if(clear){hprm_latch_={};hprm_samples_=0;}
+        kernel_.result(samples);
+    };
+    for(const auto* library:{"sceHprm","sceHprm_driver"})
+        kernel.bind(library,library[7]?0xE9B776BEu:0x40D2F9F0u,"sceHprmReadLatch",[latch]{latch(true);});
+    kernel.bind("sceHprm",0x2BCEC83E,"sceHprmPeekLatch",[latch]{latch(false);});
     auto codec=[&](unsigned nid,const char* name,std::function<void()> f){kernel.bind("sceCodec_driver",nid,name,std::move(f));};
     codec(0x261C6EE8,"sceCodecSetOutputVolume",[this]{
         const auto volume=kernel_.arg(0);
@@ -46,23 +60,6 @@ DriverServices::DriverServices(Kernel& kernel):kernel_(kernel){
     });
     codec(0x856E7487,"sceCodecOutputEnable",[this]{
         codec_muted_=!(kernel_.arg(0)|kernel_.arg(1));kernel_.result(0);
-    });
-}
-void DeviceServices::bind_media_engine(const std::filesystem::path& flash0){
-    // me_wrapper sceMeBootStart: modes 1-4 select me_sdimg, meimg (2 and 3 share it and switch
-    // without a reload), meimg and me_blimg. The 01g Tachyon keeps mode 2 (newer ones map it to 3
-    // and boot me_t2img). The original's 0x64000-byte limit applies to the encrypted image;
-    // flash0 here holds the decrypted one, so only its presence is checked.
-    kernel_.bind("sceMeCore_driver",0x5DFF5C50,"sceMeBootStart",[this,flash0]{
-        const auto mode=kernel_.arg(0);
-        if(mode-1>=4){kernel_.result(0x80000102);return;}
-        if(mode==me_mode_){kernel_.result(0);return;}
-        const bool shared=(mode==3&&me_mode_==2)||(mode==2&&me_mode_==3);
-        if(!shared){
-            const char* image=mode==1?"me_sdimg.img":mode==4?"me_blimg.img":"meimg.img";
-            if(!std::filesystem::is_regular_file(flash0/"kd"/"resource"/image)){kernel_.result(0x80010002);return;}
-        }
-        me_mode_=mode;kernel_.result(0);
     });
 }
 void DeviceServices::bind_vsh_boot(){

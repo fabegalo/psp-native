@@ -342,13 +342,63 @@ int main(int argc,char** argv) {
             const auto flash=std::filesystem::temp_directory_path()/("psp-native-me-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
             std::filesystem::create_directories(flash/"kd"/"resource");
             std::ofstream(flash/"kd"/"resource"/"meimg.img")<<'x';
-            devices.bind_media_engine(flash);
+            media.bind_media_engine(flash);
             const auto me="sceMeCore_driver";
             require(call(me,0x5DFF5C50,{0})==0x80000102&&call(me,0x5DFF5C50,{5})==0x80000102);
             require(call(me,0x5DFF5C50,{1})==0x80010002&&call(me,0x5DFF5C50,{3})==0);
             std::filesystem::remove(flash/"kd"/"resource"/"meimg.img");
             require(call(me,0x5DFF5C50,{2})==0&&call(me,0x5DFF5C50,{3})==0&&call(me,0x5DFF5C50,{4})==0x80010002);
             std::filesystem::remove_all(flash);
+        }
+        {
+            // avcodec boundary over the meimg heap: first-fit blocks with 16-byte headers from 0x18EA80.
+            kernel.interrupts_enabled=false;  // complete ME jobs without waiting on the timeline
+            constexpr unsigned v=0x089A0000,info=0x089A0100,au=0x089A0200,ac=0x089A0400,nodes=0x089A0600,picture=0x089A0800,planes=0x089A1000,rgb=0x089B0000;
+            memory.zero(v,0x2000);memory.store32(v+0x10,info);
+            const auto video="sceVideocodec",audio="sceAudiocodec",base="sceMpegbase";
+            require(call(video,0xC01EC829,{v,3})==0x806201fe);
+            require(call(video,0xC01EC829,{v,0})==0&&memory.load32(v)==0x05100601&&memory.load32(v+0x18)==0x3c2c&&memory.load32(v+8)==1);
+            require(call(video,0x2D31F5B1,{v,0})==0&&memory.load32(v+0x5c)==0x18ea90&&memory.load32(v+0x14)==0x18eac0);
+            require(call(video,0x2D31F5B1,{v,0})==0x806201fe);
+            memory.store8(ac+0x28,0x28);memory.store8(ac+0x29,0x5c);memory.store32(ac+0x14,1);memory.store32(ac+0x30,1);
+            memory.store32(ac+0x18,au);memory.store32(ac+0x20,rgb);
+            require(call(audio,0x9D3F790C,{0x00010000,0x1000})==0x807f0002&&call(audio,0x9D3F790C,{ac,0x1006})==0x80000004);
+            require(call(audio,0x9D3F790C,{ac,0x1000})==0&&memory.load32(ac+0x10)==0x7bc0);
+            // The video block (0x3C80 bytes plus its header) precedes the audio one.
+            require(call(audio,0x3A20A200,{ac,0x1000})==0&&memory.load32(ac+0x68)==0x192720&&memory.load32(ac+0x0c)==0x192740);
+            require(call(audio,0x5B37EB1D,{ac,0x1000})==0&&memory.load32(ac+0x3c)==2&&memory.load32(ac+0x34)==44100&&memory.load32(ac+0x40)==0x2e8&&memory.load32(ac+0x48)==2);
+            require(call(audio,0x70A703F8,{ac,0x1000})==0x807f00fd&&memory.load32(ac+8)==0x211&&memory.load32(ac+0x1c)==0);
+            require(call(audio,0x29681260,{ac})==0&&memory.load32(ac+0x0c)==0&&call(audio,0x29681260,{ac})==0x807f0004);
+            require(call(video,0x17099F0A,{v,0})==0&&memory.load32(v+0x0c)==0x18eac8&&call(video,0x17099F0A,{v,0})==0x80628002);
+            require(call(video,0x26927D19,{v,0})==0&&memory.load32(v+4)==0x78);
+            require(call(video,0x307E6E1C,{v,0})==0&&call(video,0x307E6E1C,{v,0})==0x80628002);
+            require(call(video,0x4F160BF4,{v})==0&&call(video,0x4F160BF4,{v})==0x806201fe);
+            require(call(video,0x2D31F5B1,{v,0})==0&&memory.load32(v+0x5c)==0x18ea90&&call(video,0x4F160BF4,{v})==0);
+            // 32x16 picture: the left half of even luma rows white, the rest black, neutral chroma.
+            for(unsigned i=0;i<8;++i){
+                const unsigned size=i<4?128:64,from=planes+i*0x100;
+                for(unsigned b=0;b<size;++b)memory.store8(from+b,i>=4?128:i==0?235:16);
+                memory.store32(nodes+i*16,from);memory.store32(nodes+i*16+4,0x1000+i*0x100);memory.store32(nodes+i*16+8,i<7?nodes+i*16+16:0);memory.store32(nodes+i*16+12,size);
+                memory.store32(picture+0x10+4*i,0x1000+i*0x100);
+            }
+            memory.dcache_range(planes,0x800,true,false);memory.dcache_range(nodes,0x80,true,false);
+            require(call(base,0xBEA18F91,{nodes})==0);
+            memory.store32(picture,1);memory.store32(picture+4,2);memory.store32(picture+8,0);memory.store32(picture+12,0);
+            require(call(base,0x492B5E4B,{32})==0&&call(base,0x91929A21,{rgb,0,0,picture})==0);
+            memory.dcache_range(rgb,32*16*4,false,true);
+            require(memory.load32(rgb)==0x00ffffff&&memory.load32(rgb+15*4)==0x00ffffff&&memory.load32(rgb+16*4)==0&&memory.load32(rgb+32*4)==0&&memory.load32(rgb+(2*32+3)*4)==0x00ffffff);
+            require(call(base,0x0530BE4E,{1})==0&&call(base,0x91929A21,{rgb,0,32,picture})==0);
+            memory.dcache_range(rgb,32*16*2,false,true);
+            require(memory.load16(rgb)==0xffff&&memory.load16(rgb+32)==0);
+            kernel.interrupts_enabled=true;
+        }
+        {
+            // hpremote latch: no remote attached, so no key edges and no samples; Read clears what Peek leaves.
+            pspnative::DriverServices drivers(kernel);
+            constexpr unsigned latch=0x089A3000;
+            for(unsigned i=0;i<4;++i)memory.store32(latch+4*i,0xffffffffu);
+            require(call("sceHprm",0x2BCEC83E,{latch})==0&&memory.load32(latch)==0&&memory.load32(latch+12)==0);
+            require(call("sceHprm_driver",0xE9B776BE,{latch})==0&&call("sceHprm",0x40D2F9F0,{latch})==0);
         }
         require(call("sceMpeg",0x682A619B,{})==0);
         require(call("sceMpeg",0xD7A29F46,{4})==4*2152);

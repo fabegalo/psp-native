@@ -2,7 +2,6 @@
 #include "psp_kernel.hpp"
 #include <array>
 #include <deque>
-#include <filesystem>
 #include <map>
 
 namespace pspnative {
@@ -20,6 +19,9 @@ public:
 private:
     Kernel& kernel_;
     unsigned codec_volume_{},codec_row_{};
+    // hpremote state+0x1EC..0x1FC: pressed and released edges, keys seen down and up, and remote samples
+    // since the last read. Only remote key packets write it; the host console never attaches a remote.
+    std::array<unsigned,4> hprm_latch_{};unsigned hprm_samples_{};
     bool codec_muted_{};
 };
 class DeviceServices {
@@ -29,7 +31,6 @@ public:
     void bind_vsh_boot();
     // Media Engine boot control of me_wrapper. Codec work stays in the HLE media services;
     // this tracks the booted ME image, which must exist in flash0.
-    void bind_media_engine(const std::filesystem::path& flash0);
     // Ends the init boot phase: callbacks from sceKernelSetInitCallback, ordered by
     // list (levels 0-3, then 4+) and level as init.prx runs them, as {entry, gp}.
     std::vector<std::pair<unsigned,unsigned>> finish_init();
@@ -40,7 +41,6 @@ private:
     std::array<unsigned,16> power_callbacks_{};
     unsigned power_locks_{},power_flags_{0x1000|0x80|100},umd_callback_{},umd_error_{};
     bool disc_present_{},disc_active_{};
-    unsigned me_mode_{};
     std::array<int,10> system_parameters_{0,0,0,1,2,0,0,0,1,1};
     // sceRtcSetConf words; original rtc local time is UTC plus words 2 and 3 in minutes.
     std::optional<std::array<unsigned,4>> rtc_conf_;
