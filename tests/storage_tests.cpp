@@ -130,6 +130,22 @@ int main(){try{
         m.store32(data,0);
         require(call(0x6A638D83,{reader,data,4})==4&&m.load32(data)==0x78563412);
         require(call(0x810C4BC3,{reader})==0);
+        auto rename_entry=[&](std::string source,std::string dest){
+            path(source);
+            m.copy_in(data,std::span(reinterpret_cast<const std::uint8_t*>(dest.c_str()),dest.size()+1));
+            return call(0x779103A0,{name,data});
+        };
+        path("ms0:/SLOT");require(call(0x06A70004,{name,0777})==0);
+        require(rename_entry("ms0:/new","ms0:/slot")==0x80010011);
+        require(rename_entry("ms0:/new","ms0:/NEW")==0x80010011);
+        require(rename_entry("ms0:/new","flash0:/slot")==0x80020322);
+        require(rename_entry("ms0:/new","*")==0x80010016);
+        require(rename_entry("ms0:/","moved")==0x80010016);
+        require(std::filesystem::is_empty(root/"ms0"/"SLOT"));
+        require(rename_entry("ms0:/new","ms0:/SLOT/FINAL")==0);
+        require(rename_entry("ms0:/new","another")==0x80010002);
+        require(std::filesystem::file_size(root/"ms0"/"FINAL"/"check.bin")==4);
+        require(rename_entry("ms0:/FINAL","NEW")==0);
         path("flash0:/NEW");require(call(0x06A70004,{name,0777})==0x8001001e);
         path("ms0:/../disc.iso");require(call(0xB29DDF9C,{name})==0x80010002);
         path("ms0:");m.store32(result,data);require(call(0x54F5FB11,{name,0x02425818,result,4,0,0})==0&&m.load32(data+4)<=m.load32(data)&&m.load32(data+12)==512&&m.load32(data+16)==64);

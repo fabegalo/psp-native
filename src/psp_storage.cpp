@@ -5,6 +5,7 @@
 #include <array>
 #include <charconv>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -328,6 +329,42 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         if(!ec||ec==std::errc::file_exists){kernel_.result(0x80010011);return;}
         if(ec==std::errc::no_such_file_or_directory){kernel_.result(not_found);return;}
         kernel_.result(ec==std::errc::no_space_on_device?0x8001001c:0x8001000d);
+    });
+    bind(0x779103A0,"sceIoRename",[this]{
+        const auto source=absolute_path(kernel_.memory.read_c_string(kernel_.arg(0),1024));
+        auto target=kernel_.memory.read_c_string(kernel_.arg(1),1024);
+        std::replace(target.begin(),target.end(),'\\','/');
+        const auto device=fold(source.substr(0,source.find(':')));
+        if(device!="MS0"&&device!="FATMS0"){kernel_.result(read_only);return;}
+        if(target.find(':')!=target.npos&&fold(target.substr(0,target.find(':')))!=device){
+            kernel_.result(0x80020322);return;
+        }
+        const auto leaf=target.substr(target.find_last_of("/:")+1);
+        if(leaf.empty()||leaf=="."||leaf==".."||source.find_first_of("*?")!=source.npos||
+           target.find_first_of("*?")!=target.npos){kernel_.result(invalid);return;}
+        const auto from=memory_stick_path(source);
+        if(from==memory_stick_){kernel_.result(invalid);return;}
+        // PSP FAT renames within the source directory, even with an absolute destination.
+        const auto to=memory_stick_path(source.substr(0,source.find_last_of("/:")+1)+leaf);
+        if(to.parent_path()!=from.parent_path()){kernel_.result(invalid);return;}
+        std::error_code ec;
+        if(!std::filesystem::exists(from,ec)){kernel_.result(ec?0x8001000d:not_found);return;}
+        if(std::filesystem::exists(to,ec)){kernel_.result(0x80010011);return;}
+        if(ec){kernel_.result(0x8001000d);return;}
+        // Never replace a slot that appears between lookup and publication.
+#ifdef _WIN32
+        if(MoveFileW(from.c_str(),to.c_str())){kernel_.result(0);return;}
+        const auto error=GetLastError();
+        kernel_.result(error==ERROR_ALREADY_EXISTS||error==ERROR_FILE_EXISTS?0x80010011:
+                       error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND?0x80010002:0x8001000d);
+#else
+#ifdef __APPLE__
+        const int rc=renamex_np(from.c_str(),to.c_str(),RENAME_EXCL);
+#else
+        const int rc=renameat2(AT_FDCWD,from.c_str(),AT_FDCWD,to.c_str(),RENAME_NOREPLACE);
+#endif
+        kernel_.result(!rc?0:errno==EEXIST?0x80010011:errno==ENOENT?0x80010002:0x8001000d);
+#endif
     });
     bind(0xB29DDF9C,"sceIoDopen",[this]{kernel_.result(directory_open(kernel_.memory.read_c_string(kernel_.arg(0),1024)));});
     bind(0xE3EB004C,"sceIoDread",[this]{kernel_.result(directory_read(kernel_.arg(0),kernel_.arg(1)));});
