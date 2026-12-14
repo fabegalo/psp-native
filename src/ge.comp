@@ -96,10 +96,17 @@ void main(){
             uvec4 tex=sampleColor(d,uv,(flags&1024)!=0);
             uint func=data[d+8];
             scale=(func&65536)!=0?2:1;
-            bool replace=(func&7)==3;
+            uint op=func&7;
+            bool rgba=(func&256)!=0;
             uvec4 modulated=(color+1)*tex;
-            color.rgb=min(uvec3(255),replace?tex.rgb*scale:((modulated.rgb*scale)>>8));
-            if((func&256)!=0)color.a=replace?tex.a:modulated.a>>8;
+            uvec3 rgb;
+            if(op==0)rgb=(modulated.rgb*scale)>>8;
+            else if(op==1)rgb=rgba?((color.rgb*(255-tex.a)+tex.rgb*tex.a+255)*scale)>>8:tex.rgb*scale;
+            else if(op==2)rgb=((color.rgb*(255-tex.rgb)+unpackColor(data[d+21]).rgb*tex.rgb+255)*scale)>>8;
+            else if(op==3)rgb=tex.rgb*scale;
+            else rgb=(color.rgb+tex.rgb)*scale;
+            color.rgb=min(uvec3(255),rgb);
+            if(rgba&&op!=1)color.a=op==3?tex.a:modulated.a>>8;
         }
         if((flags&8)!=0){
             precise vec3 spec=smoothColor?vec3(interpolate(v+12,w).xyz):values(v+12).xyz;

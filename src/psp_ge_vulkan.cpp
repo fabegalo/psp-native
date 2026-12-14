@@ -194,7 +194,7 @@ bool GeServices::compute_batch(std::vector<RasterJob>& jobs,RasterCounters& coun
         U tex=0,clut=0;
         if(textured){
             if(!texture.direct||texture.invalid||texture.format>5||
-                (texture.function!=0&&texture.function!=3)||((r[0xc6]^(r[0xc6]>>8))&1))return false;
+                texture.function>4||((r[0xc6]^(r[0xc6]>>8))&1))return false;
             tex=snapshot(texture.direct,draw.texture_bytes);
             if(!tex)return false;
             if(texture.format>=4){
@@ -210,7 +210,7 @@ bool GeServices::compute_batch(std::vector<RasterJob>& jobs,RasterCounters& coun
         const U mask=clear?((r[0xd3]&0x100?0u:0xffffffu)|(r[0xd3]&0x200?0u:0xff000000u)):(r[0xe8]|0xff000000u);
         const U state[]={flags,tex,clut,texture.width,texture.height,texture.row_bytes,texture.format,
             U(texture.swizzle)|U(texture.clamp_u)*2|U(texture.clamp_v)*4,r[0xc9],r[0xd6]&65535,r[0xd7]&65535,
-            r[0xcf],r[0xdb],r[0xdc],r[0xdd],clear?1u:r[0xde],r[0xdf],r[0xe0],r[0xe1],mask,r[0xe9]};
+            r[0xcf],r[0xdb],r[0xdc],r[0xdd],clear?1u:r[0xde],r[0xdf],r[0xe0],r[0xe1],mask,r[0xe9],r[0xca]};
         if(used+std::size(state)+draw.triangles.size()*56>Compute::capacity)return false;
         const U state_at=used;
         std::memcpy(data+used,state,sizeof(state));used+=std::size(state);

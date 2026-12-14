@@ -161,6 +161,16 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
 #ifdef PSP_NATIVE_VULKAN
     if(const char* v=std::getenv("PSP_NATIVE_VULKAN");v&&std::string_view(v)=="1")require(ge.vulkan_batches()>=12);
 #endif
+    // Exercise DECAL, BLEND and ADD in batches large enough to reach the GPU.
+    command(0xca,0x7139b4);command(0x21,0);command(0x24,0);command(0x23,0);
+    for(unsigned function:{1u,2u,4u})for(unsigned flags:{0u,0x100u,0x10000u,0x10100u}){
+        command(0xc9,function|flags);
+        for(unsigned pass=0;pass<4;++pass){command(1,vertices&0xffffff);command(4,(4<<16)|4);}
+        submit();
+    }
+#ifdef PSP_NATIVE_VULKAN
+    if(const char* v=std::getenv("PSP_NATIVE_VULKAN");v&&std::string_view(v)=="1")require(ge.vulkan_batches()>=24);
+#endif
     // A stalled list must not prevent the controller register from changing.
     call(0xAB49E76A,{list,list,UINT32_MAX,0});require(call(0xB77905EA,{0x800})==0x1000);
     return memory.vram_bytes();
