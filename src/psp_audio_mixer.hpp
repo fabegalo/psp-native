@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdint>
 #include <memory>
 
 namespace pspnative {
@@ -10,6 +11,23 @@ struct AudioChannel {
     unsigned samples{},format{},pending{},left{32768},right{32768},address{},stride{};
     // The kernel owns the parked request. Cancellation frees the slot too.
     std::weak_ptr<int> waiter;
+    static bool valid_length(unsigned count) {
+        return count>=64 && count<=0xffc0 && !(count&63);
+    }
+    unsigned reserve(unsigned count,unsigned mode) {
+        if(reserved)return 0x80260003;
+        if(!valid_length(count))return 0x80260006;
+        if(mode!=0&&mode!=0x10)return 0x80260007;
+        reserved=true;samples=count;format=mode;
+        return 0;
+    }
+    unsigned set_length(unsigned count) {
+        if(!valid_length(count))return 0x80260006;
+        if(!waiter.expired())return 0x80260002;
+        if(!reserved)return 0x80260001;
+        samples=count;
+        return 0;
+    }
     static bool valid_gain(unsigned gain) {
         return gain<=0xffff || static_cast<int>(gain)<0;
     }
@@ -32,6 +50,20 @@ struct AudioChannel {
 
 struct AudioGrain {
     static constexpr unsigned frames=64;
+    // A late poll can cover several DMA reads. Stop on the first channel
+    // completion so the kernel can run its waiting producer before the next read.
+    static unsigned due(std::uint64_t elapsed_us,std::uint64_t ticks,unsigned room,
+                        const std::array<AudioChannel,8>& channels) {
+        const auto elapsed_ticks=elapsed_us*44100/(frames*1000000ull);
+        if(elapsed_ticks<ticks||!room)return 0;
+        auto count=std::min<std::uint64_t>(elapsed_ticks-ticks+1,1+(room-1)/frames);
+        bool active=false;
+        for(const auto& channel:channels)if(channel.address){
+            active=true;
+            count=std::min<std::uint64_t>(count,channel.pending/frames);
+        }
+        return active?static_cast<unsigned>(count):1;
+    }
     std::array<int,frames*2> sum{};
     template<class Read>
     void add(AudioChannel& channel,Read read) {

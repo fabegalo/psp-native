@@ -205,13 +205,14 @@ AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_un
     auto bind=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("sceAudio",nid,name,std::move(function));};
     bind(0x5EC81C55,"sceAudioChReserve",[this]{
         int index=static_cast<int>(kernel_.arg(0));const auto samples=kernel_.arg(1),format=kernel_.arg(2);
-        if(samples<64||samples>65472||(samples&63)){kernel_.result(0x80260006);return;}
-        if(format!=0&&format!=0x10){kernel_.result(0x80260007);return;}
-        state_->open();std::lock_guard lock(state_->mutex);
+        std::unique_lock lock(state_->mutex);
         if(index==-1){index=7;while(index>=0&&!state_->channels[index].available())--index;if(index<0){kernel_.result(0x80260005);return;}}
         if(index<0||index>=8){kernel_.result(0x80260003);return;}
-        auto& channel=state_->channels[index];if(channel.reserved){kernel_.result(0x80260002);return;}
-        channel.reserved=true;channel.samples=samples;channel.format=format;kernel_.result(index);
+        auto& channel=state_->channels[index];
+        if(const auto error=channel.reserve(samples,format)){kernel_.result(error);return;}
+        lock.unlock();
+        state_->open();
+        kernel_.result(index);
     });
     bind(0x6FC46853,"sceAudioChRelease",[this]{
         const auto index=kernel_.arg(0);std::lock_guard lock(state_->mutex);
@@ -227,7 +228,7 @@ AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_un
     bind(0xCB2E439E,"sceAudioSetChannelDataLen",[this]{
         const auto index=kernel_.arg(0),samples=kernel_.arg(1);std::lock_guard lock(state_->mutex);
         if(index>=8){kernel_.result(0x80260003);return;}auto& channel=state_->channels[index];
-        if(!channel.reserved){kernel_.result(0x80260008);return;}if(samples<64||samples>65472||(samples&63)){kernel_.result(0x80260006);return;}if(!channel.waiter.expired()){kernel_.result(0x80260002);return;}channel.samples=samples;kernel_.result(0);
+        kernel_.result(channel.set_length(samples));
     });
     bind(0x95FD0C2D,"sceAudioChangeChannelConfig",[this]{
         const auto index=kernel_.arg(0),format=kernel_.arg(1);std::lock_guard lock(state_->mutex);
@@ -246,15 +247,20 @@ AudioServices::Statistics AudioServices::statistics() const {std::lock_guard loc
 void AudioServices::pump(){
     auto& s=*state_;
     if(!s.dma)return;
-    // One DMA completion per scheduler pass. Wake the parked producer
-    // before the next completion, even if the host reported a batch.
-    const auto elapsed=kernel_.now()-s.epoch;
+    const auto now=kernel_.now();
+    if(now<s.epoch)return;
+    const auto elapsed=now-s.epoch;
     if(elapsed*44100<s.ticks*64000000ull)return;
     std::lock_guard lock(s.mutex);
     if(!s.error.empty())throw psprecomp::Error(s.error);
-    if(s.queue.size()/2+s.stats.sent>=s.stats.device+State::lead)return;
-    s.render(kernel_);
-    ++s.ticks;
+    const auto queued=s.queue.size()/2+s.stats.sent;
+    const auto limit=s.stats.device+State::lead;
+    if(queued>=limit)return;
+    const auto count=AudioGrain::due(elapsed,s.ticks,static_cast<unsigned>(limit-queued),s.channels);
+    for(unsigned i=0;i<count;++i){
+        s.render(kernel_);
+        ++s.ticks;
+    }
 }
 void AudioServices::output(bool panned,bool blocking) {
     const auto index=kernel_.arg(0),left=kernel_.arg(1),right=panned?kernel_.arg(2):left,buffer=kernel_.arg(panned?3:2);
@@ -263,7 +269,7 @@ void AudioServices::output(bool panned,bool blocking) {
     auto enqueue=[this,index,left,right,buffer,blocking,slot=std::shared_ptr<int>{}]() mutable -> std::optional<unsigned> {
         std::lock_guard lock(state_->mutex);
         if(!state_->error.empty())throw psprecomp::Error(state_->error);
-        auto& channel=state_->channels[index];if(!channel.reserved)return 0x80260008;
+        auto& channel=state_->channels[index];if(!channel.reserved)return 0x80260001;
         if(!slot&&!channel.waiter.expired())return 0x80260002;
         if(channel.address){
             if(!blocking)return 0x80260002;
@@ -286,7 +292,9 @@ void AudioServices::output(bool panned,bool blocking) {
         }
         return channel.samples;
     };
-    if(blocking)kernel_.wait_device(std::move(enqueue),false,state_->event,1u<<index);
-    else{const auto result=enqueue();kernel_.result(result?*result:0x80260002);}
+    // Only a busy blocking call needs a kernel wait. An immediately
+    // accepted buffer also works while guest dispatch is suspended.
+    if(const auto result=enqueue())kernel_.result(*result);
+    else kernel_.wait_device(std::move(enqueue),false,state_->event,1u<<index);
 }
 }

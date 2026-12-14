@@ -9,7 +9,21 @@ void require(bool ok,const char* message){if(!ok)throw std::runtime_error(messag
 }
 int main(){try{
     using namespace pspnative;
+    std::array<AudioChannel,8> playing{};
+    playing[0].address=4;playing[0].pending=1024;
+    require(AudioGrain::due(1451,1,2048,playing)==0&&AudioGrain::due(1452,1,2048,playing)==1,"Early DMA");
+    require(AudioGrain::due(10000,1,2048,playing)==6,"Late poll lost due DMA blocks");
+    require(AudioGrain::due(10000,1,128,playing)==2&&AudioGrain::due(10000,1,0,playing)==0,"Queue bound");
+    playing[7].address=8;playing[7].pending=128;
+    require(AudioGrain::due(10000,1,2048,playing)==2,"Read past a channel completion");
+    playing[0].address=playing[7].address=0;
+    require(AudioGrain::due(10000,1,2048,playing)==1,"Idle transition repeated");
     AudioChannel ch;
+    require(ch.set_length(63)==0x80260006&&ch.set_length(64)==0x80260001,"Length validation order");
+    require(ch.reserve(0x10000,0)==0x80260006&&ch.reserve(64,1)==0x80260007&&!ch.reserved,"Invalid reserve");
+    require(ch.reserve(0xffc0,0x10)==0&&ch.reserve(1,0)==0x80260003,"Reserve error priority");
+    require(ch.set_length(64)==0&&ch.samples==64&&ch.format==0x10,"Valid resize");
+    ch={};
     require(ch.valid_gain(65535)&&!ch.valid_gain(65536)&&ch.valid_gain(0xfffffffe),"Signed gain bounds");
     ch.set_gain(65535,0xfffffffe);
     require(ch.left==65535&&ch.right==32768,"Negative gain changed the other side");
@@ -27,6 +41,7 @@ int main(){try{
     require(ch.rest(true)==960&&ch.rest(false)==960,"First DMA must consume 64");
     auto waiter=std::make_shared<int>();
     ch.waiter=waiter;
+    require(ch.set_length(128)==0x80260002&&ch.samples==1024,"Parked writer resized");
     require(ch.rest(true)==1984&&!ch.waiter.expired(),"One waiting block counts toward rest");
     waiter.reset();
     require(ch.rest(true)==960,"Cancelled output retained");
