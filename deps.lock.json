@@ -551,6 +551,17 @@
               "after_sha256": "b8e5aa79fbc74fe36394da5de6b7225fb379508109ef2a57859b874c16dc73f3"
             }
           ]
+        },
+        {
+          "path": "patches/psprecomp/0034-prx-variable-store.patch",
+          "sha256": "fcd0a79e6d10f7c5291339234b7d1fa3b3fdb7393280a84b28caef9b403b131d",
+          "files": [
+            {
+              "path": "src/elf32.cpp",
+              "before_sha256": "42113e76763b32ce94ece7da19afb94f9f500f1f19fc085a1b754370d665b738",
+              "after_sha256": "5f218311708e3c9bf9ec161b7b3b4a7e3e41c59d59402cf7325970ed62b04991"
+            }
+          ]
         }
       ],
       "source_sha256": {
@@ -569,7 +580,7 @@
         "include/psprecomp/sha256.hpp": "27091cd20f10377bba571a609588e8ffb1f7a58671ec1610119bf80567321755",
         "src/decoder.cpp": "e6a9322581f2487aa9fd551cb60e50f94e49ee91d3cc011df499897cad9d8a15",
         "src/deflate.cpp": "c95c569f0f56a339aca4ab18f80da1c3818c8745fb91f41be0368f1b60cba1a5",
-        "src/elf32.cpp": "42113e76763b32ce94ece7da19afb94f9f500f1f19fc085a1b754370d665b738",
+        "src/elf32.cpp": "5f218311708e3c9bf9ec161b7b3b4a7e3e41c59d59402cf7325970ed62b04991",
         "src/guest_memory.cpp": "98d1b53990959aec7be84dc43b79eec4528faa0bce708af6c445221836eac510",
         "src/nid_registry.cpp": "e2a46eb4b24c010e8d17ec64c3939396ea29a0d60feee2879322f2524956bcf6",
         "src/program_analysis.cpp": "797e5db7fcc07c30d5d98fcce0c983d22277a756b82c13b7e5638e4353b2708c",

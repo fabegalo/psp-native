@@ -1,0 +1,11 @@
+--- a/src/elf32.cpp
++++ b/src/elf32.cpp
+@@ -496,7 +496,7 @@
+                     const auto site = (word & 0x03ffffffu) * 4;
+                     check(site, 4);
+                     const auto op = memory.load32(site) >> 26;
+-                    if (!((kind == 5 && op == 15) || (kind == 6 && (op == 9 || op == 35))))
++                    if (!((kind == 5 && op == 15) || (kind == 6 && (op == 9 || op == 35 || op == 43))))
+                         throw Error("Unsupported variable relocation at " + hex32(site));
+                     if (!sites.insert(site).second) throw Error("Duplicate PRX variable operand");
+                     result.push_back({library, nid, site, kind});

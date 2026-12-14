@@ -1,4 +1,5 @@
 #include "fixture_elf.hpp"
+#include "psprecomp/common.hpp"
 #include "psp_media.hpp"
 #include "psp_mpeg.hpp"
 #include "psp_sas.hpp"
@@ -56,6 +57,15 @@ static void firmware_relocations(psprecomp::GuestMemory& memory) {
     const auto refs=image.variable_operands(memory,*module,base);
     require(refs.size()==2&&refs[0].library=="kernel_test"&&refs[0].nid==variables[0].nid);
     require(refs[0].site==base+0x40&&refs[1].site==base+0x44);
+    // VSH stores through imported variables using the signed SW offset.
+    memory.store32(base+0x44,0xac43fffcu);
+    const auto stores=image.variable_operands(memory,*module,base);
+    require(stores.size()==2&&stores[1].kind==6&&stores[1].site==base+0x44);
+    memory.store32(base+0x44,0x34430004u); // ORI does not sign-extend.
+    bool unsupported=false;
+    try{(void)image.variable_operands(memory,*module,base);}catch(const psprecomp::Error&){unsupported=true;}
+    require(unsupported);
+    memory.store32(base+0x44,0x24420008);
     memory.store32(base+0x234,memory.load32(base+0x230));
     bool duplicate=false;
     try{(void)image.variable_operands(memory,*module,base);}catch(const std::exception&){duplicate=true;}
@@ -197,6 +207,21 @@ int main(int argc,char** argv) {
         kirk_request(14,20,0,0,1);
         kirk_request(14,20,0x08900000,4);
         kirk_request(4,20,0,0);
+        {
+            psprecomp::Runtime machine;
+            auto fixture=psprecomp::Elf32Image::from_bytes(fixture_elf());
+            fixture.load_into(machine.memory());
+            machine.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel owner(machine,fixture,0x08804000);
+            owner.boot(0x08804000,"test");
+            pspnative::DeviceServices flash_devices(owner,false);
+            require(!machine.has_hle("InitForKernel",0x7233B5BC));
+            flash_devices.bind_vsh_boot();
+            machine.invoke_import("InitForKernel",0x7233B5BC,machine.cpu());
+            require(!machine.stopped()&&machine.cpu().gpr[2]==0x100);
+            machine.invoke_import("InitForKernel",0x27932388,machine.cpu());
+            require(!machine.stopped()&&machine.cpu().gpr[2]==0);
+        }
         if(argc==2)savedata_dependencies(argv[1]);
         psprecomp::Runtime runtime;firmware_relocations(runtime.memory());
         auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
@@ -256,6 +281,11 @@ int main(int argc,char** argv) {
             require(call("SysclibForKernel",0x52DF196C,{area})==1);
             require(call("SysclibForKernel",0x10F3BB61,{area+8,0xff,4})==area+8);
             require(call("SysclibForKernel",0xC0AB8932,{area,area+8})==unsigned(65-255));
+            require(call("SysclibForKernel",0x7AB35214,{0,0,0})==0);
+            require(call("SysclibForKernel",0x7AB35214,{area,area+8,1})==unsigned(65-255));
+            memory.store8(area+8,65);
+            require(call("SysclibForKernel",0x7AB35214,{area,area+8,1})==0);
+            require(call("SysclibForKernel",0x7AB35214,{area,area+8,2})==unsigned(-255));
             require(call("SysclibForKernel",0xB49A7697,{area+8,area,4})==area+8);
             require(memory.load32(area+8)==65&&call("SysclibForKernel",0xC0AB8932,{area,area+8})==0);
             kernel.release(area,256);

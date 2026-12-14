@@ -94,6 +94,11 @@ int main() {
         kernel.notify(callback,9);runtime.invoke_import("ThreadManForUser",0xEDBA5844,cpu);
         require(!runtime.stopped()&&cpu.gpr[2]==0&&!kernel.has_callback(callback)&&kernel.exit_callback==0);
         runtime.invoke_import("ThreadManForUser",0xEDBA5844,cpu);require(cpu.gpr[2]==0x800201a1);
+        runtime.invoke_import("SysMemUserForUser",0xACBD88CA,cpu);
+        const auto partition_size=cpu.gpr[2];
+        require(!runtime.stopped()&&partition_size==memory.size()-0x800000u);
+        runtime.invoke_import("SysMemUserForUser",0xF919F628,cpu);
+        require(!runtime.stopped()&&cpu.gpr[2]<partition_size);
         for(const auto version:{0x03070010u,0x0307ffffu}) {
             cpu.gpr[4]=version;runtime.invoke_import("SysMemUserForUser",0x342061E5,cpu);
             require(!runtime.stopped()&&cpu.gpr[2]==0&&kernel.compiled_sdk==version);

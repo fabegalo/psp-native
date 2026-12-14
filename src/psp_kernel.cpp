@@ -16,6 +16,7 @@
 namespace pspnative {
 namespace {
 Kernel* active;
+unsigned user_partition_size(const psprecomp::GuestMemory& memory){return memory.size()-0x00800000u;}
 constexpr unsigned no_memory=0x80020190, bad_priority=0x80020193, bad_stack=0x80020194;
 constexpr unsigned bad_thread=0x80020198, bad_sema=0x80020199, bad_event=0x8002019a;
 constexpr unsigned bad_mbx=0x8002019b, bad_fpl=0x8002019d, dormant=0x800201a2;
@@ -27,7 +28,7 @@ unsigned align_up(unsigned n,unsigned a) { return (n+a-1)&~(a-1); }
 Kernel::Kernel(psprecomp::Runtime& runtime,const psprecomp::Elf32Image& image,unsigned base)
     : machine(runtime),memory(runtime.memory()) {
     if(active) throw psprecomp::Error("Only one console kernel may own the session");
-    free_[0x08800000]=memory.size()-0x800000;
+    free_[0x08800000]=user_partition_size(memory);
     for(std::size_t i=0;i<image.segments().size();++i) {
         const auto& segment=image.segments()[i];
         if(segment.type==1 && segment.memory_size) reserve(image.segment_runtime_address(i,base),segment.memory_size);
@@ -407,6 +408,7 @@ void Kernel::register_services() {
     sm(0xF77D77CB,"sceKernelSetCompilerVersion",[this]{compiler_version=arg(0);result(0);});
     sm(0x3FC9AE6A,"sceKernelDevkitVersion",[this]{result(0x06060110);});
     sm(0xA291F107,"sceKernelMaxFreeMemSize",[this]{unsigned maximum=0;for(auto [base,size]:free_) maximum=std::max(maximum,size);result(maximum);});
+    sm(0xACBD88CA,"sceKernelTotalMemSize",[this]{result(user_partition_size(memory));});
     sm(0xF919F628,"sceKernelTotalFreeMemSize",[this]{unsigned total=0;for(auto [base,size]:free_) total+=size;result(total);});
     sm(0x237DBD4F,"sceKernelAllocPartitionMemory",[this]{
         if(arg(0)!=2) {result(0x800200d6);return;}
@@ -571,13 +573,16 @@ void Kernel::register_services() {
         }
         result(0);
     });
-    bind("SysclibForKernel",0xC0AB8932,"strcmp",[this]{
+    auto compare_strings=[this](unsigned limit){
         auto a=arg(0),b=arg(1);
-        for(;;){
+        while(limit--){
             const int left=memory.load8(a++),right=memory.load8(b++);
             if(left!=right||!left){result(unsigned(left-right));return;}
         }
-    });
+        result(0);
+    };
+    bind("SysclibForKernel",0xC0AB8932,"strcmp",[compare_strings]{compare_strings(UINT32_MAX);});
+    bind("SysclibForKernel",0x7AB35214,"strncmp",[this,compare_strings]{compare_strings(arg(2));});
     bind("SysclibForKernel",0x52DF196C,"strlen",[this]{
         const auto p=arg(0);
         unsigned n=0;

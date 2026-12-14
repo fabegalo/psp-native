@@ -592,7 +592,9 @@ def prepare_prxs(args):
                 os.replace(copy, root / (digest + extension))
             candidates[root] = (root / (digest + extension), digest)
     command = [BUILD / ('psp-aot-check' + EXE)]
-    if args.start_prxs or args.cycle_prxs:
+    if args.start_vsh:
+        command.extend(['--start-vsh', str(len(requests))])
+    elif args.start_prxs or args.cycle_prxs:
         command.extend(['--cycle' if args.cycle_prxs else '--start', str(len(requests))])
     if args.guest:
         receipt = read_json(args.guest / 'receipt.json')
@@ -639,6 +641,10 @@ def prepare_prxs(args):
                         print('Savedata roundtrip verified in a fresh process', flush=True)
             else:
                 run(command)
+    elif args.start_vsh:
+        with tempfile.TemporaryDirectory(dir=LOCAL) as stick:
+            command.insert(3, stick)
+            run(command)
     else:
         run(command)
     # Publish only after the host accepts the ABI, mappings and registration.
@@ -654,6 +660,7 @@ def main():
     lifecycle = parser.add_mutually_exclusive_group()
     parser.add_argument('--guest', type=Path, help='check-prx: map the ELF of a prepared game without starting it')
     lifecycle.add_argument('--start-prxs', action='store_true', help='check-prx: start in the supplied order')
+    lifecycle.add_argument('--start-vsh', action='store_true', help='check-prx: start original flash modules in VSH context with disposable storage')
     lifecycle.add_argument('--cycle-prxs', action='store_true', help='check-prx: start then stop in reverse order')
     lifecycle.add_argument('--savedata-catalog', type=Path,
                            help='check-prx: probe original LISTLOAD initialization with utility.prx first')
@@ -691,7 +698,9 @@ def main():
         raise ValueError('--savedata-roundtrip requires --savedata-catalog')
     if args.savedata_catalog and not args.guest:
         raise ValueError('--savedata-catalog requires --guest')
-    if (args.start_prxs or args.cycle_prxs or args.guest) and args.command != 'check-prx':
+    if args.start_vsh and args.guest:
+        raise ValueError('Direct VSH startup cannot map a game')
+    if (args.start_prxs or args.cycle_prxs or args.start_vsh or args.guest) and args.command != 'check-prx':
         raise ValueError('PRX lifecycle checks require check-prx')
     if args.command in ('prepare-prx', 'check-prx'):
         prepare_prxs(args)

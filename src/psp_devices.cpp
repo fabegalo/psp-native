@@ -21,6 +21,12 @@ constexpr SystemKey system_keys[]={
     {"/CONFIG/SYSTEM/XMB","language",8},{"/CONFIG/SYSTEM/XMB","button_assign",9}
 };
 }
+void DeviceServices::bind_vsh_boot(){
+    // Direct flash startup, independent of the game and homebrew probes.
+    if(disc_present_)throw psprecomp::Error("Cannot replace a disc boot with VSH startup");
+    kernel_.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(0x100);});
+    kernel_.bind("InitForKernel",0x27932388,"sceKernelBootFrom",[this]{kernel_.result(0);});
+}
 void DeviceServices::savedata_kirk(){
     constexpr unsigned bytes=20;
     const auto out=kernel_.arg(0),capacity=kernel_.arg(1),in=kernel_.arg(2);

@@ -69,8 +69,9 @@ int main(int argc,char** argv){
         const bool save=argc>1&&std::filesystem::path(argv[1])=="--list-save";
         const bool reload=argc>1&&std::filesystem::path(argv[1])=="--list-load";
         const bool savedata=save||reload||(argc>1&&std::filesystem::path(argv[1])=="--savedata");
-        const bool start=savedata||cycle||(argc>1&&std::filesystem::path(argv[1])=="--start");
-        int first_arg=start?3:1;
+        const bool vsh=argc>1&&std::filesystem::path(argv[1])=="--start-vsh";
+        const bool start=vsh||savedata||cycle||(argc>1&&std::filesystem::path(argv[1])=="--start");
+        int first_arg=vsh?4:start?3:1;
         std::filesystem::path guest;
         unsigned base=psprecomp::kDefaultPspUserLoadBase;
         if(argc>first_arg+3&&std::filesystem::path(argv[first_arg])=="--guest"){
@@ -103,6 +104,15 @@ int main(int argc,char** argv){
         std::optional<Content> disc;
         std::optional<StorageServices> storage;
         std::string title;
+        auto& memory=runtime.memory();
+        unsigned info=0;
+        if(vsh||savedata){
+            info=kernel.allocate(256,256,true);
+            require(info!=0,"No memory for GameInfo");
+            memory.zero(info,256);
+            memory.store32(info,220);
+            kernel.bind("SysMemForKernel",0xEF29061C,"sceKernelGetGameInfo",[&kernel,info]{kernel.result(info);});
+        }
         if(savedata){
             disc.emplace(std::filesystem::path(argv[sfo+8]));
             if(save)std::filesystem::create_directories(std::filesystem::path(argv[sfo+9])/"PSP"/"SAVEDATA");
@@ -110,15 +120,11 @@ int main(int argc,char** argv){
             auto text=[&](int offset){return std::filesystem::path(argv[sfo+offset]).string();};
             title=text(1);
             require(title.size()==9,"Unexpected disc ID length");
-            const auto info=kernel.allocate(256,256,true);
-            require(info!=0,"No memory for GameInfo");
             auto& mem=runtime.memory();
-            mem.zero(info,256);
             auto field=[&](unsigned offset,unsigned capacity,std::string value){
                 require(value.size()<capacity,"Invalid GameInfo field");
                 for(char ch:value)mem.store8(info+offset++,ch);
             };
-            mem.store32(info,220);
             mem.store32(info+4,0x100); // SFO fields present
             field(68,16,title);
             mem.store32(info+84,std::stoul(text(2)));
@@ -127,13 +133,27 @@ int main(int argc,char** argv){
             field(196,8,text(5));
             mem.store32(info+212,std::stoul(text(6)));
             mem.store32(info+216,std::stoul(text(7)));
-            kernel.bind("SysMemForKernel",0xEF29061C,"sceKernelGetGameInfo",[&kernel,info]{kernel.result(info);});
         }
         UtilityModules services(kernel);
         MediaServices media(kernel,services);
         SasServices sas(kernel,services);
         MpegServices mpeg(kernel,services);
         DeviceServices devices(kernel,disc.has_value());
+        if(vsh){
+            const auto main=std::filesystem::canonical(artifacts.back().image);
+            const auto flash=main.parent_path().parent_path().parent_path();
+            require(guest.empty()&&main==flash/"vsh"/"module"/"vshmain.prx","Expected original vshmain last");
+            for(const auto& a:artifacts){
+                const auto path=std::filesystem::canonical(a.image).lexically_relative(flash);
+                require(!path.empty()&&*path.begin()!="..","Mixed firmware roots");
+            }
+            const auto stick=std::filesystem::path(argv[3]);
+            require(std::filesystem::is_directory(stick)&&std::filesystem::is_empty(stick),"Expected disposable storage");
+            storage.emplace(kernel,nullptr,stick);
+            storage->mount_flash(flash);
+            devices.load_font_registry(psprecomp::Elf32Image::from_file(main));
+            devices.bind_vsh_boot();
+        }
 #ifdef _WIN32
         AudioServices audio(kernel);
         HostWindow window;
