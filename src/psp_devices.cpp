@@ -7,6 +7,86 @@
 #endif
 
 namespace pspnative {
+namespace {
+constexpr unsigned missing_registry=0x80082715,invalid_path=0x80082716,missing_category=0x80082718;
+constexpr unsigned invalid_name=0x80082738,permission_denied=0x8008273b;
+struct SystemKey {const char* category;const char* name;unsigned parameter;};
+constexpr SystemKey system_keys[]={
+    {"/CONFIG/DATE","date_format",4},{"/CONFIG/DATE","time_format",5},
+    {"/CONFIG/DATE","time_zone_offset",6},{"/CONFIG/DATE","summer_time",7},
+    {"/CONFIG/SYSTEM/XMB","language",8},{"/CONFIG/SYSTEM/XMB","button_assign",9}
+};
+}
+void DeviceServices::register_registry(){
+    // The firmware dialog reads the same settings as sceUtilityGetSystemParamInt.
+    auto word=[this](unsigned p){return !(p&3)&&kernel_.memory.contains(p,4);};
+    auto string_at=[this](unsigned p,unsigned limit)->std::optional<std::string>{
+        std::string value;
+        for(unsigned i=0;i<limit&&kernel_.memory.contains(p+i,1);++i){
+            const auto c=kernel_.memory.load8(p+i);
+            if(!c)return value;
+            value.push_back(static_cast<char>(c));
+        }
+        return {};
+    };
+    auto bind=[this](unsigned nid,const char* name,auto service){
+        kernel_.bind("sceReg",nid,name,[this,service]{kernel_.result(service());});
+    };
+    bind(0x92E41280,"sceRegOpenRegistry",[this,word,string_at]()->unsigned{
+        const auto p=kernel_.arg(0),out=kernel_.arg(2);
+        auto& m=kernel_.memory;
+        if((p&3)||!m.contains(p,272)||!word(out))return UINT32_MAX;
+        if(m.load32(p)!=1||m.load32(p+260)>256||string_at(p+4,256)!="/system")return missing_registry;
+        if(kernel_.arg(1)!=2)return permission_denied;
+        m.store32(out,0);++registry_users_;return 0;
+    });
+    bind(0xFA8A5739,"sceRegCloseRegistry",[this]()->unsigned{
+        if(kernel_.arg(0)||!registry_users_)return missing_registry;
+        if(!--registry_users_)categories_.clear();
+        return 0;
+    });
+    bind(0x1D8A762E,"sceRegOpenCategory",[this,word,string_at]()->unsigned{
+        const auto name=kernel_.arg(1),out=kernel_.arg(3);
+        if(!word(out))return UINT32_MAX;
+        if(kernel_.arg(0)||!registry_users_)return missing_registry;
+        if(kernel_.arg(2)!=2)return permission_denied;
+        const auto path=string_at(name,256);
+        if(!path)return invalid_name;
+        if(path->empty()||path=="/")return invalid_path;
+        if(std::none_of(std::begin(system_keys),std::end(system_keys),
+            [&](const auto& key){return path==key.category;}))return missing_category;
+        if(categories_.size()>=1024)return 0x80082712;
+        const auto handle=next_category_++;
+        categories_.emplace(handle,*path);kernel_.memory.store32(out,handle);return 0;
+    });
+    bind(0x0CAE832B,"sceRegCloseCategory",[this]()->unsigned{
+        return categories_.erase(kernel_.arg(0))?0:missing_category;
+    });
+    bind(0xD4475AA8,"sceRegGetKeyInfo",[this,word,string_at]()->unsigned{
+        const auto cat=categories_.find(kernel_.arg(0));
+        if(cat==categories_.end())return missing_category;
+        const auto name=kernel_.arg(1);
+        const auto text=string_at(name,27);
+        if(!text)return UINT32_MAX;
+        for(unsigned i=2;i<=4;++i)if(kernel_.arg(i)&&!word(kernel_.arg(i)))return UINT32_MAX;
+        for(const auto& key:system_keys)if(cat->second==key.category&&text==key.name){
+            const unsigned info[]={key.parameter,2,4};
+            for(unsigned i=0;i<3;++i)if(const auto out=kernel_.arg(i+2))kernel_.memory.store32(out,info[i]);
+            return 0;
+        }
+        return UINT32_MAX;
+    });
+    bind(0x28A8E98A,"sceRegGetKeyValue",[this,word]()->unsigned{
+        const auto cat=categories_.find(kernel_.arg(0));
+        if(cat==categories_.end())return missing_category;
+        const auto handle=kernel_.arg(1),out=kernel_.arg(2);
+        if(kernel_.arg(3)<4||!word(out))return UINT32_MAX;
+        for(const auto& key:system_keys)if(key.parameter==handle&&cat->second==key.category){
+            kernel_.memory.store32(out,static_cast<unsigned>(system_parameters_[key.parameter]));return 0;
+        }
+        return missing_category;
+    });
+}
 unsigned DeviceServices::umd_state() const {return disc_present_?(disc_active_?0x32:0x12):1;}
 DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel),disc_present_(disc_present),disc_active_(disc_present) {
 #ifdef _WIN32
@@ -16,6 +96,7 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     TIME_ZONE_INFORMATION timezone{};const auto zone=GetTimeZoneInformation(&timezone);system_parameters_[6]=-timezone.Bias;system_parameters_[7]=zone==TIME_ZONE_ID_DAYLIGHT?1:0;
 #endif
     impose_language_=system_parameters_[8];impose_buttons_=system_parameters_[9];
+    register_registry();
     kernel.bind("sceImpose",0x36AA6E91,"sceImposeSetLanguageMode",[this]{const auto language=kernel_.arg(0),buttons=kernel_.arg(1);if(language>11||buttons>1){kernel_.result(0x800200d2);return;}impose_language_=language;impose_buttons_=buttons;kernel_.result(0);});
     kernel.bind("sceImpose",0x24FD7BCF,"sceImposeGetLanguageMode",[this]{kernel_.memory.store32(kernel_.arg(0),impose_language_);kernel_.memory.store32(kernel_.arg(1),impose_buttons_);kernel_.result(0);});
     kernel.bind("sceUtility",0xA5DA2406,"sceUtilityGetSystemParamInt",[this]{const auto id=kernel_.arg(0),pointer=kernel_.arg(1);if(id<2||id>9||!kernel_.memory.contains(pointer,4)){kernel_.result(0x80110103);return;}kernel_.memory.store32(pointer,static_cast<unsigned>(system_parameters_[id]));kernel_.result(0);});

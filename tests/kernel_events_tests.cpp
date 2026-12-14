@@ -63,6 +63,29 @@ void umd_timeout() {
     psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
     runtime.register_function(0x08804000,&resume,"resume");pspnative::Kernel owner(runtime,image,0x08804000);owner.boot(0x08804000,"UMD timeout");
     pspnative::DeviceServices devices(owner,false);auto& cpu=runtime.cpu();cpu.gpr[31]=0x08804000;
+    auto reg=[&](unsigned nid,std::initializer_list<unsigned> args){
+        unsigned i=4;for(auto a:args)cpu.gpr[i++]=a;
+        runtime.invoke_import("sceReg",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];
+    };
+    auto& mem=runtime.memory();
+    constexpr unsigned param=0x08901000,path=param+300,key=path+64,out=key+32;
+    auto text=[&](unsigned p,const std::string& value){
+        mem.copy_in(p,std::span(reinterpret_cast<const std::uint8_t*>(value.c_str()),value.size()+1));
+    };
+    mem.zero(param,512);mem.store32(param,1);text(param+4,"/system");mem.store32(param+260,7);
+    require(reg(0x92E41280,{param,2,out})==0&&mem.load32(out)==0);
+    text(path,"/CONFIG/SYSTEM/XMB");text(key,"language");
+    require(reg(0x1D8A762E,{0,path,2,out})==0);
+    const auto category=mem.load32(out);
+    require(reg(0xD4475AA8,{category,key,out,out+4,out+8})==0);
+    const auto handle=mem.load32(out);
+    require(mem.load32(out+4)==2&&mem.load32(out+8)==4);
+    require(reg(0x28A8E98A,{category,handle,out,3})!=0&&mem.load32(out)==handle);
+    require(reg(0x28A8E98A,{category,handle,out,4})==0);
+    cpu.gpr[4]=8;cpu.gpr[5]=out+4;runtime.invoke_import("sceUtility",0xA5DA2406,cpu);
+    require(cpu.gpr[2]==0&&mem.load32(out)==mem.load32(out+4));
+    require(reg(0x0CAE832B,{category})==0&&reg(0x28A8E98A,{category,handle,out,4})==0x80082718);
+    require(reg(0xFA8A5739,{0})==0&&reg(0x1D8A762E,{0,path,2,out})==0x80082715);
     for(auto nid:{0xEBD177D6u,0x469989ADu}){
         cpu.gpr[4]=333;cpu.gpr[5]=333;cpu.gpr[6]=166;runtime.invoke_import("scePower",nid,cpu);
         require(!runtime.stopped()&&cpu.gpr[2]==0&&owner.pll_mhz==333&&owner.cpu_mhz==333&&owner.bus_mhz==166);

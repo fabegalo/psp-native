@@ -1,6 +1,7 @@
 #pragma once
 #include "psp_kernel.hpp"
 #include <array>
+#include <map>
 
 namespace pspnative {
 class DeviceServices {
@@ -13,6 +14,9 @@ private:
     bool volatile_locked_{},disc_present_{},disc_active_{};
     std::array<int,10> system_parameters_{0,0,0,1,2,0,0,0,1,1};
     unsigned impose_language_{1},impose_buttons_{1};
+    unsigned registry_users_{},next_category_{1};
+    std::map<unsigned,std::string> categories_;
+    void register_registry();
     unsigned umd_state() const;
 };
 }
