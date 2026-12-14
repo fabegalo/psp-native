@@ -7,6 +7,7 @@ namespace pspnative {
 class DeviceServices {
 public:
     DeviceServices(Kernel& kernel,bool disc_present);
+    void load_font_registry(const psprecomp::Elf32Image& vsh);
 private:
     Kernel& kernel_;
     std::array<unsigned,16> power_callbacks_{};
@@ -16,6 +17,8 @@ private:
     unsigned impose_language_{1},impose_buttons_{1};
     unsigned registry_users_{},next_category_{1};
     std::map<unsigned,std::string> categories_;
+    struct FontKey {std::string category,name;unsigned type,size,value;std::string text;};
+    std::vector<FontKey> font_keys_;
     void register_registry();
     unsigned umd_state() const;
 };

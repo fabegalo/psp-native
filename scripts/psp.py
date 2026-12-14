@@ -618,7 +618,11 @@ def prepare_prxs(args):
     if args.savedata_catalog:
         with tempfile.TemporaryDirectory(dir=LOCAL) as stick:
             command.insert(stick_index, stick)
-            run(command)
+            if args.savedata_roundtrip:
+                for operation in ('--list-save', '--list-load'):
+                    run([command[0], operation, *command[2:]])
+            else:
+                run(command)
     else:
         run(command)
     # Publish only after the host accepts the ABI, mappings and registration.
@@ -637,6 +641,8 @@ def main():
     lifecycle.add_argument('--cycle-prxs', action='store_true', help='check-prx: start then stop in reverse order')
     lifecycle.add_argument('--savedata-catalog', type=Path,
                            help='check-prx: probe original LISTLOAD initialization with utility.prx first')
+    parser.add_argument('--savedata-roundtrip', action='store_true',
+                        help='check-prx: verify original LISTSAVE then LISTLOAD on the same temporary stick')
     parser.add_argument('--prx', nargs=2, action='append', default=[], metavar=('BASE', 'PATH'),
                         help='additional image to validate together with prepare-prx')
     parser.add_argument('content', type=Path, help='ISO, PBP, ELF or PRX file')
@@ -665,6 +671,8 @@ def main():
         raise ValueError('--lanes must be from 1 to 8, or auto')
     if args.keymap and not re.fullmatch(r'[A-Za-z]+=\d{1,3}(,[A-Za-z]+=\d{1,3})*', args.keymap):
         raise ValueError('Invalid --keymap')
+    if args.savedata_roundtrip and not args.savedata_catalog:
+        raise ValueError('--savedata-roundtrip requires --savedata-catalog')
     if args.savedata_catalog and not args.guest:
         raise ValueError('--savedata-catalog requires --guest')
     if (args.start_prxs or args.cycle_prxs or args.guest) and args.command != 'check-prx':

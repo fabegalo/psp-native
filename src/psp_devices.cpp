@@ -18,6 +18,62 @@ constexpr SystemKey system_keys[]={
     {"/CONFIG/SYSTEM/XMB","language",8},{"/CONFIG/SYSTEM/XMB","button_assign",9}
 };
 }
+void DeviceServices::load_font_registry(const psprecomp::Elf32Image& vsh){
+    // Read the VSH factory defaults from this firmware's file-backed segment.
+    // Each category occupies 33 records of (name, type, capacity, value).
+    if(!vsh.is_psp_prx()||registry_users_)throw psprecomp::Error("Invalid registry source or active registry");
+    const auto& bytes=vsh.bytes();
+    const auto& seg=vsh.segments().at(0);
+    if(seg.type!=1||seg.vaddr||seg.file_size<528||seg.offset>bytes.size()||seg.file_size>bytes.size()-seg.offset)
+        throw psprecomp::Error("Invalid VSH registry segment");
+    const auto* data=bytes.data()+seg.offset;
+    auto word=[&](unsigned p){
+        if(p>seg.file_size-4)throw psprecomp::Error("Truncated VSH registry");
+        return unsigned(data[p])|(unsigned(data[p+1])<<8)|(unsigned(data[p+2])<<16)|(unsigned(data[p+3])<<24);
+    };
+    auto text=[&](unsigned p)->std::string_view{
+        if(!p||p>=seg.file_size)return {};
+        const auto* s=reinterpret_cast<const char*>(data+p);
+        const auto* end=s+std::min(64u,seg.file_size-p);
+        const auto* stop=std::find(s,end,'\0');
+        return stop==end?std::string_view{}:std::string_view(s,stop-s);
+    };
+    auto locate=[&](std::string_view first,std::string_view second){
+        unsigned found=0;
+        for(unsigned i=4;i<=seg.file_size-32;i+=4){
+            if(text(word(i))!=first||text(word(i+16))!=second)continue;
+            if(found)throw psprecomp::Error("Ambiguous VSH registry table");
+            found=i;
+        }
+        if(!found)throw psprecomp::Error("Missing VSH registry table");
+        return found;
+    };
+    std::vector<FontKey> keys;
+    auto read=[&](const std::string& category,unsigned p,std::string_view name){
+        const auto type=word(p+4),size=word(p+8),value=word(p+12);
+        if(text(word(p))!=name||!((type==2&&size==4)||(type==3&&size==64)))
+            throw psprecomp::Error("Unsupported VSH font registry record");
+        const auto str=type==3?text(value):std::string_view{};
+        if(type==3&&str.empty())throw psprecomp::Error("Missing VSH font string");
+        keys.push_back({category,std::string(name),type,size,value,std::string(str)});
+    };
+    const auto root=locate("path_name","num_fonts"),resolution=locate("horizontal","vertical");
+    read("/DATA/FONT",root,"path_name");read("/DATA/FONT",root+16,"num_fonts");
+    read("/SYSPROFILE/RESOLUTION",resolution,"horizontal");read("/SYSPROFILE/RESOLUTION",resolution+16,"vertical");
+    const auto count=keys[1].value;
+    if(keys[0].text!="flash0:/font"||!count||std::uint64_t(count)+2>(seg.file_size-root)/528)
+        throw psprecomp::Error("Invalid VSH font registry bounds");
+    for(unsigned i=0;i<count;++i){
+        const auto category="/DATA/FONT/PROPERTY/INFO"+std::to_string(i);
+        auto p=root+528*(i+2);
+        for(const auto name:{"h_size","v_size","h_resolution","v_resolution","extra_attributes","weight",
+             "family_code","style","sub_style","language_code","region_code","country_code","font_name",
+             "file_name","expire_date","shadow_option"}){
+            read(category,p,name);p+=16;
+        }
+    }
+    font_keys_=std::move(keys);
+}
 void DeviceServices::register_registry(){
     // The firmware dialog reads the same settings as sceUtilityGetSystemParamInt.
     auto word=[this](unsigned p){return !(p&3)&&kernel_.memory.contains(p,4);};
@@ -37,7 +93,11 @@ void DeviceServices::register_registry(){
         const auto p=kernel_.arg(0),out=kernel_.arg(2);
         auto& m=kernel_.memory;
         if((p&3)||!m.contains(p,272)||!word(out))return UINT32_MAX;
-        if(m.load32(p)!=1||m.load32(p+260)>256||string_at(p+4,256)!="/system")return missing_registry;
+        // VSH uses the unnamed type-1 system registry. SDK clients also
+        // supply the explicit /system path.
+        const auto length=m.load32(p+260);
+        const auto name=string_at(p+4,256);
+        if(m.load32(p)!=1||length>256||!(name=="/system"||(length==0&&name=="")))return missing_registry;
         if(kernel_.arg(1)!=2)return permission_denied;
         m.store32(out,0);++registry_users_;return 0;
     });
@@ -54,7 +114,8 @@ void DeviceServices::register_registry(){
         const auto path=string_at(name,256);
         if(!path)return invalid_name;
         if(path->empty()||path=="/")return invalid_path;
-        if(std::none_of(std::begin(system_keys),std::end(system_keys),
+        if(std::none_of(font_keys_.begin(),font_keys_.end(),[&](const auto& key){return path==key.category;})&&
+           std::none_of(std::begin(system_keys),std::end(system_keys),
             [&](const auto& key){return path==key.category;}))return missing_category;
         if(categories_.size()>=1024)return 0x80082712;
         const auto handle=next_category_++;
@@ -63,30 +124,51 @@ void DeviceServices::register_registry(){
     bind(0x0CAE832B,"sceRegCloseCategory",[this]()->unsigned{
         return categories_.erase(kernel_.arg(0))?0:missing_category;
     });
-    bind(0xD4475AA8,"sceRegGetKeyInfo",[this,word,string_at]()->unsigned{
+    auto lookup=[this,string_at](const std::string& category)->unsigned{
+        const auto name=string_at(kernel_.arg(1),27);
+        if(!name)return UINT32_MAX;
+        for(unsigned i=0;i<font_keys_.size();++i)
+            if(category==font_keys_[i].category&&name==font_keys_[i].name)return 0x100+i;
+        for(const auto& key:system_keys)if(category==key.category&&name==key.name)return key.parameter;
+        return UINT32_MAX;
+    };
+    auto info=[this,word,lookup](bool named)->unsigned{
         const auto cat=categories_.find(kernel_.arg(0));
         if(cat==categories_.end())return missing_category;
-        const auto name=kernel_.arg(1);
-        const auto text=string_at(name,27);
-        if(!text)return UINT32_MAX;
-        for(unsigned i=2;i<=4;++i)if(kernel_.arg(i)&&!word(kernel_.arg(i)))return UINT32_MAX;
-        for(const auto& key:system_keys)if(cat->second==key.category&&text==key.name){
-            const unsigned info[]={key.parameter,2,4};
-            for(unsigned i=0;i<3;++i)if(const auto out=kernel_.arg(i+2))kernel_.memory.store32(out,info[i]);
+        const unsigned handle=lookup(cat->second);
+        if(handle==UINT32_MAX)return UINT32_MAX;
+        const auto* key=handle>=0x100?&font_keys_[handle-0x100]:nullptr;
+        const unsigned fields[]={handle,key?key->type:2u,key?key->size:4u};
+        for(unsigned i=2;i<=4-named;++i)if(kernel_.arg(i)&&!word(kernel_.arg(i)))return UINT32_MAX;
+        for(unsigned i=2;i<=4-named;++i)if(const auto out=kernel_.arg(i))kernel_.memory.store32(out,fields[i-2+named]);
+        return 0;
+    };
+    bind(0xD4475AA8,"sceRegGetKeyInfo",[info]{return info(false);});
+    bind(0xC5768D02,"sceRegGetKeyInfoByName",[info]{return info(true);});
+    auto value=[this,word,lookup](bool named)->unsigned{
+        const auto cat=categories_.find(kernel_.arg(0));
+        if(cat==categories_.end())return missing_category;
+        const auto handle=named?lookup(cat->second):kernel_.arg(1),out=kernel_.arg(2);
+        if(named&&handle==UINT32_MAX)return UINT32_MAX;
+        if(handle-0x100u<font_keys_.size()){
+            const auto& key=font_keys_[handle-0x100u];
+            if(cat->second!=key.category)return missing_category;
+            if(kernel_.arg(3)<key.size||!kernel_.memory.contains(out,key.size))return UINT32_MAX;
+            if(key.type==2)kernel_.memory.store32(out,key.value);
+            else{
+                kernel_.memory.zero(out,key.size);
+                for(unsigned i=0;i<key.text.size();++i)kernel_.memory.store8(out+i,key.text[i]);
+            }
             return 0;
         }
-        return UINT32_MAX;
-    });
-    bind(0x28A8E98A,"sceRegGetKeyValue",[this,word]()->unsigned{
-        const auto cat=categories_.find(kernel_.arg(0));
-        if(cat==categories_.end())return missing_category;
-        const auto handle=kernel_.arg(1),out=kernel_.arg(2);
         if(kernel_.arg(3)<4||!word(out))return UINT32_MAX;
         for(const auto& key:system_keys)if(key.parameter==handle&&cat->second==key.category){
             kernel_.memory.store32(out,static_cast<unsigned>(system_parameters_[key.parameter]));return 0;
         }
         return missing_category;
-    });
+    };
+    bind(0x28A8E98A,"sceRegGetKeyValue",[value]{return value(false);});
+    bind(0x30BE0259,"sceRegGetKeyValueByName",[value]{return value(true);});
 }
 unsigned DeviceServices::umd_state() const {return disc_present_?(disc_active_?0x32:0x12):1;}
 DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel),disc_present_(disc_present),disc_active_(disc_present) {

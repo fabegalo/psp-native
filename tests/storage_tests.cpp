@@ -115,6 +115,22 @@ int main(){try{
         path("ms0:/save.DAT");require(call(0xACE946E8,{name,data})==0&&m.load32(data+8)==7&&m.load32(data+4)==0x20&&m.load32(data+64)==0x12345678);
         path("ms0:/missing");require(call(0xACE946E8,{name,data})==0x80010002);
         path("ms0:/");require(call(0xACE946E8,{name,data})==0&&m.load32(data+4)==0x10);
+        path("ms0:/absent/nested");require(call(0x06A70004,{name,0777})==0x80010002);
+        path("ms0:/NEW");require(call(0x06A70004,{name,0777})==0);
+        path("fatms0:/new");require(call(0x06A70004,{name,0777})==0x80010011);
+        path("ms0:/new/check.bin");
+        const auto writer=call(0x109F50BC,{name,0x602,0777});
+        require(writer<0x80000000);
+        m.store32(data,0x78563412);
+        require(call(0x42EC03AC,{writer,data,4})==4);
+        require(call(0x810C4BC3,{writer})==0);
+        path("fatms0:/NEW/CHECK.BIN");
+        require(call(0x109F50BC,{name,0x602,0777})==0x8001001e);
+        const auto reader=call(0x109F50BC,{name,1,0});
+        m.store32(data,0);
+        require(call(0x6A638D83,{reader,data,4})==4&&m.load32(data)==0x78563412);
+        require(call(0x810C4BC3,{reader})==0);
+        path("flash0:/NEW");require(call(0x06A70004,{name,0777})==0x8001001e);
         path("ms0:/../disc.iso");require(call(0xB29DDF9C,{name})==0x80010002);
         path("ms0:");m.store32(result,data);require(call(0x54F5FB11,{name,0x02425818,result,4,0,0})==0&&m.load32(data+4)<=m.load32(data)&&m.load32(data+12)==512&&m.load32(data+16)==64);
         path("msstor0p1:/");
@@ -123,13 +139,15 @@ int main(){try{
         for(unsigned cmd:{0x02125008u,0x02125009u}){
             m.store32(data,123);
             require(call(0x63632449,{partition,cmd,0,0,data,3})==0x80220183&&m.load32(data)==123);
-            require(call(0x63632449,{partition,cmd,0,0,data,4})==0&&m.load32(data)==0);
+            require(call(0x63632449,{partition,cmd,0,0,data,4})==0&&m.load32(data)==(cmd==0x02125008));
         }
         require(call(0x810C4BC3,{partition})==0);
         m.store32(data,123);
         require(call(0x54F5FB11,{name,0x02125802,0,0,data,3})==0x80220183);
         require(call(0x54F5FB11,{name,0x02125802,0,0,data,4})==0&&m.load32(data)==0);
         path("mscmhc0:");
+        require(call(0x54F5FB11,{name,0x02025806,0,0,data,3})==0x80220081);
+        require(call(0x54F5FB11,{name,0x02025806,0,0,data,4})==0&&m.load32(data)==1);
         m.store32(data+4,123);
         require(call(0x54F5FB11,{name,0x02015807,0,0,data,3})==0x80220081);
         require(call(0x54F5FB11,{name,0x02015807,result,4,data,4})==0x80220081);

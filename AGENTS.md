@@ -32,13 +32,14 @@ The common architecture above is already requested. Its unvalidated internal cho
 
 **Settled psp-native decisions** (recorded in `docs/architecture.md`; do not ask again): the initial request's C++20/CMake, Windows x64 first, BSD-3-Clause own code, generic offline AOT, all five classic models with PSP-1000 qualified first, original firmware/XMB and these boundaries; A1Ã¢â‚¬â€œA3 (2026-12-07): the pinned Jessica PSPRecomp MIT root core without title profiles, authentic firmware plus explicit faithful HLE, one machine process and software GE first; A4 (2026-12-07): a separate replaceable LGPL-2.1-or-later ATRAC3/ATRAC3+ DLL with corresponding source/notices and Windows Media Foundation for H.264, other hosts reporting H.264 unsupported; A6 (2026-12-09): display lists on a GE thread beside the guest. The experimental Direct3D renderer was rejected after testing: keep and optimize the software GE and never reintroduce Direct3D without a new explicit request. Checked GE reads stay the default until direct reads are qualified. On MSVC the PSPRecomp core, its tests and every prepared module build with `/fp:strict` (2026-12-11), recorded as `fp_model` in receipts.
 
-**Further approved decisions** (A7–A15 in `docs/architecture.md`)
+**Further approved decisions** (A7–A16 in `docs/architecture.md`)
 
 - A7 keeps supported executable containers in hash-verified offline preparation. A8, A10 and A13 extend shared kernel, startup and recognized disc-module HLE with the same allocator, scheduler and media providers. Unknown variants remain explicit.
 - A9 maps translated CPU and GE views onto one physical eDRAM image. A11 authorizes opt-in Vulkan evaluation on the RTX 4070 at native 480×272 Fidelity against the software GE. Keep Enhanced separate. Compare pixels, effects, synchronization and gameplay timing before changing defaults.
 - A12 uses the shared Memory Stick and isolated persistence tests. Prepare the original savedata dialog, PAF and dependencies by offline AOT in the same PSP with shared kernel/VSH HLE. Firmware owns slot selection. Protected writes require verification.
 - A14 permits a separate local, hash-pinned GPL tool for authenticated PGD reads with guest-supplied keys only. Never distribute it or persist keys.
 - A15 uses independent offline AOT DLLs on Windows and shared libraries on Linux/macOS. Verify source, mapping, version, ABI and binary before use. Reuse firmware across games with one runtime and retire PRX bindings on unload.
+- A16 keeps the original savedata dialog and chnnlsv on AOT. Use shared KIRK HLE only for savedata commands verified on a physical PSP. A14 does not authorize protected writes.
 - Audio uses live VAG memory. The bank-retention experiment failed. Per-core SAS reverb, SimpleADSR and comparing shared WASAPI against default waveOut on the same PCM queue are approved. Prefer physical PSP measurements over emulator behavior.
 
 ## 3. Repository implementation map (psp-native)

@@ -207,6 +207,18 @@ additional `--prx BASE PATH` pairs from the same F0, `--guest` with the
 prepared game directory and `--savedata-catalog` with its UMD catalog entry.
 This executes firmware against a mapped game ELF and isolated Memory Stick.
 It does not run the game's code or qualify the interactive session.
+The empty LISTLOAD probe expects dismissal and the no-data result. With
+`--savedata-roundtrip`, start LISTSAVE first, then reopen the same temporary
+stick in a fresh LISTLOAD session and compare the payload. A failed save
+must stop the test before reload.
+
+### A16: shared KIRK services for savedata
+
+Keep the original utility, PAF and chnnlsv modules on AOT. Implement only
+savedata commands verified against a physical PSP in the shared device HLE.
+The first unverified request is semaphore NID `0x4C537C72`, command `0x0E`,
+with no input and 20 bytes of output. Leave protected writes blocked until
+verified. The A14 authorization remains limited to authenticated PGD reads.
 
 ### A13: shared kernel startup services
 

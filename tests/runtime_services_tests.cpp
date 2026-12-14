@@ -77,6 +77,48 @@ static void savedata_dependencies(const std::filesystem::path& flash) {
     const auto game=psprecomp::Elf32Image::from_bytes(fixture_elf());
     game.load_into(memory);
     pspnative::Kernel kernel(runtime,game,psprecomp::kDefaultPspUserLoadBase);
+    pspnative::DeviceServices devices(kernel,false);
+    bool rejected=false;
+    try{devices.load_font_registry(game);}catch(const std::exception&){rejected=true;}
+    require(rejected);
+    devices.load_font_registry(psprecomp::Elf32Image::from_file(flash/"vsh/module/vshmain.prx"));
+    const auto param=kernel.allocate(512),path=param+272,key=path+64,out=key+32;
+    require(param!=0);
+    auto reg=[&](unsigned nid,std::initializer_list<unsigned> args){
+        auto& cpu=runtime.cpu();
+        unsigned i=4;for(auto value:args)cpu.gpr[i++]=value;
+        runtime.invoke_import("sceReg",nid,cpu);
+        return cpu.gpr[2];
+    };
+    auto put=[&](unsigned address,const std::string& value){
+        memory.copy_in(address,std::span(reinterpret_cast<const std::uint8_t*>(value.c_str()),value.size()+1));
+    };
+    memory.zero(param,512);memory.store32(param,1);
+    require(reg(0x92E41280,{param,2,out})==0);
+    auto read=[&](const std::string& category,const char* name,unsigned type,unsigned size){
+        put(path,category);put(key,name);
+        require(reg(0x1D8A762E,{0,path,2,out})==0);
+        const auto cat=memory.load32(out);
+        require(reg(0xD4475AA8,{cat,key,out,out+4,out+8})==0);
+        const auto handle=memory.load32(out);
+        require(memory.load32(out+4)==type&&memory.load32(out+8)==size);
+        require(reg(0x28A8E98A,{cat,handle,out,size-1})!=0&&memory.load32(out)==handle);
+        require(reg(0x28A8E98A,{cat,handle,out,size})==0);
+        require(reg(0xC5768D02,{cat,key,out+64,out+68})==0);
+        require(memory.load32(out+64)==type&&memory.load32(out+68)==size);
+        require(reg(0x30BE0259,{cat,key,out+72,size})==0);
+        for(unsigned i=0;i<size;++i)require(memory.load8(out+i)==memory.load8(out+72+i));
+        require(reg(0x0CAE832B,{cat})==0);
+    };
+    read("/DATA/FONT","num_fonts",2,4);
+    const auto fonts=memory.load32(out);require(fonts>0);
+    for(unsigned i=0;i<fonts;++i){
+        read("/DATA/FONT/PROPERTY/INFO"+std::to_string(i),"file_name",3,64);
+        const auto file=memory.read_c_string(out,64);
+        require(std::filesystem::path(file).filename()==file&&std::filesystem::is_regular_file(flash/"font"/file));
+    }
+    require(reg(0xFA8A5739,{0})==0);
+    kernel.release(param,512);
     std::vector<psprecomp::PspModuleInfo> modules;
     using Symbol=std::pair<std::string,unsigned>;
     std::set<Symbol> functions;

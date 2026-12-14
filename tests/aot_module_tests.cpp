@@ -10,6 +10,11 @@
 #include "psp_mpeg.hpp"
 #include "psp_sas.hpp"
 #ifdef _WIN32
+#ifdef _MSC_VER
+// Unoptimized AOT units have large native frames. Reserve the same order
+// of stack space as on Linux for the default 48 chained guest calls.
+#pragma comment(linker, "/STACK:8388608")
+#endif
 #include "psp_audio.hpp"
 #include "host_window.hpp"
 #include "psp_controls.hpp"
@@ -33,7 +38,9 @@ int main(int argc,char** argv){
     try{
         using namespace pspnative;
         const bool cycle=argc>1&&std::filesystem::path(argv[1])=="--cycle";
-        const bool savedata=argc>1&&std::filesystem::path(argv[1])=="--savedata";
+        const bool save=argc>1&&std::filesystem::path(argv[1])=="--list-save";
+        const bool reload=argc>1&&std::filesystem::path(argv[1])=="--list-load";
+        const bool savedata=save||reload||(argc>1&&std::filesystem::path(argv[1])=="--savedata");
         const bool start=savedata||cycle||(argc>1&&std::filesystem::path(argv[1])=="--start");
         int first_arg=start?3:1;
         std::filesystem::path guest;
@@ -70,6 +77,7 @@ int main(int argc,char** argv){
         std::string title;
         if(savedata){
             disc.emplace(std::filesystem::path(argv[sfo+8]));
+            if(save)std::filesystem::create_directories(std::filesystem::path(argv[sfo+9])/"PSP"/"SAVEDATA");
             storage.emplace(kernel,&*disc,std::filesystem::path(argv[sfo+9]));
             auto text=[&](int offset){return std::filesystem::path(argv[sfo+offset]).string();};
             title=text(1);
@@ -151,6 +159,7 @@ int main(int argc,char** argv){
             const auto flash=artifacts.front().image.parent_path().parent_path();
             require(flash.filename()=="F0","Expected a common firmware root");
             storage->mount_flash(flash);
+            devices.load_font_registry(psprecomp::Elf32Image::from_file(flash/"vsh/module/vshmain.prx"));
             for(const auto& a:artifacts){
                 const auto path=a.image.lexically_relative(flash);
                 require(!path.empty()&&*path.begin()!="..","Mixed firmware roots");
@@ -180,7 +189,7 @@ int main(int argc,char** argv){
             for(unsigned step=0;step<(cycle?2*count:count);++step){
                 const bool starting=step<count;
                 const auto i=starting?step:2*count-step-1;
-                const auto deadline=kernel.now()+5000000;
+                const auto deadline=kernel.now()+(save||reload?12000000:5000000);
                 kernel.pump=[&,deadline]{
 #ifdef _WIN32
                     window.pump();audio.pump();controller.pump();display.pump();
@@ -208,8 +217,14 @@ int main(int argc,char** argv){
                 auto& mem=runtime.memory();
                 mem.zero(request,2048);
                 mem.store32(request,1536);
+                for(unsigned id:{8u,9u}){
+                    auto& cpu=runtime.cpu();
+                    cpu.gpr[4]=id;cpu.gpr[5]=request+4*(id-7);
+                    runtime.invoke_import("sceUtility",0xA5DA2406,cpu);
+                    require(cpu.gpr[2]==0,"Missing shared utility settings");
+                }
                 for(unsigned i=0;i<4;++i)mem.store32(request+12+4*i,32);
-                mem.store32(request+48,4); // LISTLOAD, isolated diagnostic input.
+                mem.store32(request+48,save?5:4); // LISTSAVE / LISTLOAD
                 mem.store32(request+0x5ec,1); // Version 1 request has no title key.
                 auto field=[&](unsigned offset,std::string_view value){
                     for(char ch:value)mem.store8(request+offset++,ch);
@@ -217,6 +232,13 @@ int main(int argc,char** argv){
                 field(60,title);field(76,"00");field(1536,"00");field(100,"DATA.BIN");
                 mem.store32(request+96,request+1536);
                 mem.store32(request+116,request+1600);mem.store32(request+120,448);
+                constexpr std::string_view payload="PSP native persistence check";
+                if(save){
+                    mem.store32(request+1476,request+1576);
+                    mem.store32(request+1592,request+256);
+                    field(128,"PSP");field(256,"Memory Stick");field(384,"Persistence check");
+                    field(1600,payload);mem.store32(request+124,unsigned(payload.size()));
+                }
                 // Act as the application's caller. All status, drawing,
                 // selection and shutdown logic remain in the original PRXs.
                 const auto caller=kernel.allocate(256);
@@ -286,6 +308,13 @@ int main(int argc,char** argv){
                 runtime.cpu().gpr[28]=modules.global_pointer(ids.front());
                 std::cout<<"Original sceUtilitySavedataInitStart at "<<psprecomp::hex32(pc)<<std::endl;
                 do{runtime.run(runtime.cpu().pc,1000000);}while(modules.service_request());
+                // Record only the command and buffer lengths. Do not bind
+                // unverified KIRK operations or capture guest key material.
+                if(runtime.stop_reason()=="Missing HLE import semaphore::0x4C537C72"){
+                    const auto& regs=runtime.cpu().gpr;
+                    std::cout<<"Unverified KIRK command "<<psprecomp::hex32(regs[8])
+                             <<" input bytes="<<regs[7]<<" output bytes="<<regs[5]<<std::endl;
+                }
                 std::cout<<"GE lists="<<ge.completed_lists<<" draws="<<ge.draws<<" triangles="<<ge.triangles
                          <<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<std::endl;
                 std::cout<<"Last storage request: "<<storage->last_open<<'\n';
@@ -297,7 +326,15 @@ int main(int argc,char** argv){
 #endif
                 std::cout<<runtime.stop_reason()<<" pc="<<psprecomp::hex32(runtime.cpu().pc)<<std::endl;
                 std::cout<<"Savedata result "<<psprecomp::hex32(mem.load32(request+28))<<std::endl;
-                return completed&&mem.load32(request+28)==0x80110307?0:1;
+                if(!completed)return 1;
+                if(!save&&!reload)return mem.load32(request+28)==0x80110307?0:1;
+                if(mem.load32(request+28)!=0)return 1;
+                if(reload){
+                    require(mem.load32(request+124)==payload.size(),"Unexpected savedata length");
+                    for(unsigned i=0;i<payload.size();++i)
+                        require(mem.load8(request+1600+i)==payload[i],"Savedata payload mismatch");
+                }
+                return 0;
             }
             if(!cycle)return 0;
         }

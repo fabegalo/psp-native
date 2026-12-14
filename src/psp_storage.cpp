@@ -121,31 +121,42 @@ std::int64_t StorageServices::open(const std::string& original,unsigned flags,un
         if(!reserved)file.priority=default_async_priority_;
         return fd;
     }
-    if(device=="FLASH0"){
+    if(device=="FLASH0"||device=="MS0"||device=="FATMS0"){
         last_open=absolute;
-        if((flags&3)!=1||(flags&0x700))return read_only;
-        if(flash_root_.empty()||absolute.size()<9||absolute[7]!='/')return not_found;
+        const bool flash=device=="FLASH0";
+        if(flash&&(flash_root_.empty()||absolute.size()<9||absolute[7]!='/'))return not_found;
+        if(!reserved&&files_.size()+directories_.size()>=1024)return std::int32_t(0x80010018);
         const auto resolved=mounted_path(absolute);
+        if(!flash&&flags==0x602){
+            // New files only. Never truncate an existing save or a linked file.
+#ifdef _WIN32
+            auto* stream=_wfopen(resolved.c_str(),L"wbx");
+#else
+            auto* stream=std::fopen(resolved.c_str(),"wbx");
+#endif
+            if(!stream){
+                if(errno==ENOENT)return not_found;
+                if(errno==EEXIST)return read_only;
+                return std::int32_t(errno==ENOSPC?0x8001001c:0x8001000d);
+            }
+            const auto fd=reserved?reserved:next_fd_++;
+            auto& file=files_[fd];
+            file.host_write.reset(stream);
+            if(!reserved)file.priority=default_async_priority_;
+            return fd;
+        }
+        if((flags&3)!=1||(flags&0x700))return read_only;
         std::error_code ec;
         if(!std::filesystem::is_regular_file(resolved,ec))return not_found;
-        if(!reserved&&files_.size()+directories_.size()>=1024)return std::int32_t(0x80010018);
         std::ifstream stream(resolved,std::ios::binary|std::ios::ate);
         const auto length=stream.tellg();
         if(length<0)return not_found;
         const auto fd=reserved?reserved:next_fd_++;
         auto& file=files_[fd];
         file.source=Entry{absolute,0,static_cast<std::uint64_t>(length)};
-        file.flash.emplace(std::move(stream));
+        file.host_read.emplace(std::move(stream));
         if(!reserved)file.priority=default_async_priority_;
         return fd;
-    }
-    if(device=="MS0"||device=="FATMS0"){
-        if(!(flags&0x200)){
-            std::error_code error;
-            const auto status=std::filesystem::status(memory_stick_path(absolute),error);
-            if(status.type()==std::filesystem::file_type::not_found)return not_found;
-        }
-        throw psprecomp::Error("Memory Stick file I/O contract requires implementation");
     }
     if(!content_)return std::int32_t(0x80010013);
     const auto normalized=path(absolute);
@@ -178,10 +189,10 @@ std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned siz
         const auto chunk=std::span(bytes).first(std::min<unsigned>(bytes.size(),count-total));
         auto got=chunk.size();
         if(file.authenticated)std::memcpy(chunk.data(),file.authenticated->data()+file.position,got);
-        else if(file.flash){
-            file.flash->seekg(static_cast<std::streamoff>(file.position));
-            file.flash->read(reinterpret_cast<char*>(chunk.data()),static_cast<std::streamsize>(chunk.size()));
-            if(!*file.flash)throw psprecomp::Error("Flash resource changed during guest I/O");
+        else if(file.host_read){
+            file.host_read->seekg(static_cast<std::streamoff>(file.position));
+            file.host_read->read(reinterpret_cast<char*>(chunk.data()),static_cast<std::streamsize>(chunk.size()));
+            if(!*file.host_read)throw psprecomp::Error("Mounted file changed during guest I/O");
         }else got=content_->read_entry(*file.source,file.position,chunk);
         if(got!=chunk.size())throw psprecomp::Error("Mounted disc changed during guest I/O");
         kernel_.memory.device_copy_in(destination+total,chunk);file.position+=got;total+=static_cast<unsigned>(got);
@@ -206,17 +217,17 @@ std::int64_t StorageServices::ioctl(unsigned fd,unsigned command,unsigned input,
             throw psprecomp::Error("Unsupported Memory Stick ioctl "+psprecomp::hex32(command));
         const auto output=kernel_.arg(4);
         if(!output||kernel_.arg(5)<4||!kernel_.memory.contains(output,4))return std::int32_t(0x80220183);
-        // The folder-backed stick has no physical write-protect switch.
-        // Report a read-only mount independently from that switch.
+        // msstor reports write capability (08) and protection (09)
+        // separately. A mounted, unlocked folder is writable media.
         using P=std::filesystem::perms;
         const auto perms=std::filesystem::status(memory_stick_).permissions();
         const bool locked=(perms&(P::owner_write|P::group_write|P::others_write))==P::none;
-        kernel_.memory.store32(output,command==0x02125009&&locked);
+        kernel_.memory.store32(output,command==0x02125009?locked:!locked);
         return 0;
     }
     if(!file.source)return bad_fd;
     if(command==0x04100010)return file.length();
-    if(file.flash)throw psprecomp::Error("Unsupported flash ioctl "+psprecomp::hex32(command));
+    if(file.host_read)throw psprecomp::Error("Unsupported mounted file ioctl "+psprecomp::hex32(command));
     if(command!=0x04100001)throw psprecomp::Error("Unsupported sceIoIoctl command "+psprecomp::hex32(command));
     std::array<std::uint8_t,4> magic{};
     const auto count=content_->read_entry(*file.source,0,magic);
@@ -307,6 +318,17 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
     bind(0xE23EEC33,"sceIoWaitAsync",[this]{wait_async(kernel_.arg(0),kernel_.arg(1),false,false);});
     bind(0x35DBD746,"sceIoWaitAsyncCB",[this]{wait_async(kernel_.arg(0),kernel_.arg(1),false,true);});
     bind(0x3251EA56,"sceIoPollAsync",[this]{wait_async(kernel_.arg(0),kernel_.arg(1),true,false);});
+    bind(0x06A70004,"sceIoMkdir",[this]{
+        const auto name=absolute_path(kernel_.memory.read_c_string(kernel_.arg(0),1024));
+        const auto device=fold(name.substr(0,name.find(':')));
+        if(device!="MS0"&&device!="FATMS0"){kernel_.result(read_only);return;}
+        const auto path=memory_stick_path(name);
+        std::error_code ec;
+        if(std::filesystem::create_directory(path,ec)){kernel_.result(0);return;}
+        if(!ec||ec==std::errc::file_exists){kernel_.result(0x80010011);return;}
+        if(ec==std::errc::no_such_file_or_directory){kernel_.result(not_found);return;}
+        kernel_.result(ec==std::errc::no_space_on_device?0x8001001c:0x8001000d);
+    });
     bind(0xB29DDF9C,"sceIoDopen",[this]{kernel_.result(directory_open(kernel_.memory.read_c_string(kernel_.arg(0),1024)));});
     bind(0xE3EB004C,"sceIoDread",[this]{kernel_.result(directory_read(kernel_.arg(0),kernel_.arg(1)));});
     bind(0xEB092469,"sceIoDclose",[this]{kernel_.result(directories_.erase(kernel_.arg(0))?0:bad_fd);});
@@ -320,7 +342,29 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
     bind(0x68963324,"sceIoLseek32",[this]{kernel_.result(seek(kernel_.arg(0),static_cast<std::int32_t>(kernel_.arg(1)),kernel_.arg(2)));});
     bind(0x42EC03AC,"sceIoWrite",[this]{
         const auto fd=kernel_.arg(0),size=kernel_.arg(2);
-        if(fd!=1&&fd!=2){kernel_.result(files_.contains(fd)?read_only:bad_fd);return;}
+        if(fd!=1&&fd!=2){
+            auto it=files_.find(fd);
+            if(it==files_.end()){kernel_.result(bad_fd);return;}
+            auto& file=it->second;
+            if(file.busy()){kernel_.result(async_busy);return;}
+            if(!file.host_write){kernel_.result(read_only);return;}
+            const auto address=kernel_.arg(1);
+            if(size&&!kernel_.memory.contains(address,size)){kernel_.result(0x8001000e);return;}
+            std::array<std::uint8_t,16384> bytes{};
+            unsigned written=0;
+            while(written<size){
+                const auto chunk=std::span(bytes).first(std::min<unsigned>(bytes.size(),size-written));
+                kernel_.memory.copy_out(address+written,chunk);
+                const auto n=std::fwrite(chunk.data(),1,chunk.size(),file.host_write.get());
+                written+=unsigned(n);
+                if(n!=chunk.size())break;
+            }
+            file.position+=written;
+            if(std::fflush(file.host_write.get())||(size&&!written)){
+                kernel_.result(errno==ENOSPC?0x8001001c:0x80010005);return;
+            }
+            kernel_.result(written);return;
+        }
         if(size>4096)throw psprecomp::Error("Guest console write exceeds diagnostic budget");
         std::array<std::uint8_t,4096> bytes{};kernel_.memory.copy_out(kernel_.arg(1),std::span(bytes).first(size));
         (fd==1?std::cout:std::cerr).write(reinterpret_cast<const char*>(bytes.data()),size);kernel_.result(size);
@@ -514,6 +558,13 @@ void StorageServices::control() {
         // msstor exposes only exceptional media states (0x10/11/40/41).
         if(!std::filesystem::is_directory(memory_stick_)){kernel_.result(not_found);return;}
         kernel_.memory.store32(out,0);kernel_.result(0);return;
+    }
+    if(device=="MSCMHC0:"&&command==0x02025806){
+        const auto out=kernel_.arg(4);
+        if(!out||kernel_.arg(5)<4||!kernel_.memory.contains(out,4)){kernel_.result(0x80220081);return;}
+        std::error_code ec;
+        kernel_.memory.store32(out,std::filesystem::is_directory(memory_stick_,ec)?1:2);
+        kernel_.result(0);return;
     }
     // MSCMHC initializes this selector to 1.
     if(device=="MSCMHC0:"&&command==0x02015807){

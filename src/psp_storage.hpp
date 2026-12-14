@@ -2,6 +2,8 @@
 #include "content.hpp"
 #include "psp_kernel.hpp"
 #include <map>
+#include <cstdio>
+#include <memory>
 
 namespace pspnative {
 class StorageServices {
@@ -15,7 +17,8 @@ public:
 private:
     struct File {
         std::optional<Entry> source;std::uint64_t position{},order{};
-        std::optional<std::ifstream> flash;
+        std::optional<std::ifstream> host_read;
+        std::unique_ptr<std::FILE,decltype(&std::fclose)> host_write{nullptr,&std::fclose};
         std::optional<std::vector<std::uint8_t>> authenticated;
         std::uint64_t length()const{return authenticated?authenticated->size():source->size;}
         int priority{-1};std::optional<unsigned> inherited_priority;unsigned request_priority{};
