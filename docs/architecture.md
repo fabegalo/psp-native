@@ -216,9 +216,14 @@ must stop the test before reload.
 
 Keep the original utility, PAF and chnnlsv modules on AOT. Implement only
 savedata commands verified against a physical PSP in the shared device HLE.
-The first unverified request is semaphore NID `0x4C537C72`, command `0x0E`,
-with no input and 20 bytes of output. Leave protected writes blocked until
-verified. The A14 authorization remains limited to authenticated PGD reads.
+For semaphore NID `0x4C537C72` only the live chnnlsv import can request
+`0x0E` (no input, 20 bytes out). [Skiff on PSP-1000](https://github.com/chiva/skiff/blob/6563f3d73edb1dda60e091e75230e3f8f6743b49/docs/development/hardware-findings.md#entropy)
+observed the first word through [ARK-5](https://github.com/PSP-Arkfive/ARK-5/blob/996db1e7a8561f75afec42cd499464798957f305/SystemControl/src/sctrl.c#L240-L275).
+Host entropy follows the [documented scalar range](https://www.psdevwiki.com/psp/Kirk).
+Full output, timing and return status lack direct hardware measurements.
+LISTSAVE stops at `0x04` (mode 4, slot 4, 36 bytes in place including a
+16-byte payload). Keep protected writes blocked pending hardware validation.
+A14 remains limited to authenticated PGD reads.
 
 ### A13: shared kernel startup services
 

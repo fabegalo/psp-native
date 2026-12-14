@@ -7,6 +7,7 @@ namespace pspnative {
 class DeviceServices {
 public:
     DeviceServices(Kernel& kernel,bool disc_present);
+    void savedata_kirk();
     void load_font_registry(const psprecomp::Elf32Image& vsh);
 private:
     Kernel& kernel_;

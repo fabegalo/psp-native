@@ -156,8 +156,47 @@ static void savedata_dependencies(const std::filesystem::path& flash) {
         require(count!=0);std::cout<<lib<<" matched imports: "<<count<<'\n';
     }
 }
+static void kirk_request(unsigned command,unsigned capacity,unsigned input,unsigned size,unsigned offset=0){
+    psprecomp::Runtime runtime;
+    auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());
+    auto& memory=runtime.memory();
+    image.load_into(memory);
+    memory.enable_data_cache();
+    pspnative::Kernel kernel(runtime,image,psprecomp::kDefaultPspUserLoadBase);
+    pspnative::DeviceServices devices(kernel,false);
+    // Cross a cache line with dirty bytes on both sides of the DMA range.
+    constexpr unsigned address=0x08900038;
+    auto& regs=runtime.cpu().gpr;
+    regs[4]=address+offset;regs[5]=capacity;regs[6]=input;regs[7]=size;regs[8]=command;
+    memory.store32(address-4,0x12345678);memory.store32(address+20,0x76543210);
+    memory.zero(address,20);
+    if(command!=14||capacity!=20||input||size||offset){
+        devices.savedata_kirk();
+        require(runtime.stopped()&&runtime.stop_reason().starts_with("Unverified KIRK"));
+        for(unsigned i=0;i<20;++i)require(memory.load8(address+i)==0&&memory.device_load8(address+i)==0);
+    }else{
+        std::array<std::uint8_t,20> previous{};
+        for(unsigned attempt=0;attempt<16;++attempt){
+            regs[2]=UINT32_MAX;
+            devices.savedata_kirk();
+            require(!runtime.stopped()&&regs[2]==0);
+            std::array<std::uint8_t,20> data{};
+            memory.copy_out(address,data);
+            require(data!=previous&&std::any_of(data.begin(),data.end(),[](auto b){return b!=0;}));
+            for(unsigned i=0;i<20;++i)require(memory.device_load8(address+i)==data[i]);
+            previous=data;
+        }
+    }
+    require(memory.load32(address-4)==0x12345678&&memory.load32(address+20)==0x76543210);
+}
 int main(int argc,char** argv) {
     try {
+        kirk_request(14,20,0,0);
+        kirk_request(14,19,0,0);
+        kirk_request(14,21,0,0);
+        kirk_request(14,20,0,0,1);
+        kirk_request(14,20,0x08900000,4);
+        kirk_request(4,20,0,0);
         if(argc==2)savedata_dependencies(argv[1]);
         psprecomp::Runtime runtime;firmware_relocations(runtime.memory());
         auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());

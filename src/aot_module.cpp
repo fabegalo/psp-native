@@ -1,4 +1,5 @@
 #include "aot_module.hpp"
+#include "psp_devices.hpp"
 #include "aot_abi.h"
 #include "psprecomp/common.hpp"
 #include "psprecomp/program_analysis.hpp"
@@ -150,9 +151,21 @@ unsigned partition(unsigned address){
     return address<0x08400000?1:address<0x08800000?5:2;
 }
 }
-void AotModules::bind_firmware(UtilityModules& services,std::map<std::string,AotArtifact> files,
+void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,std::map<std::string,AotArtifact> files,
                                std::function<std::string(std::string_view)> disc_digest){
     firmware=std::move(files);
+    kernel.bind("semaphore",0x4C537C72,"sceUtilsBufferCopyWithRange",[this,&devices]{
+        // Resolve against the live generation, never a cached guest address.
+        const auto pc=kernel.memory.canonical(kernel.machine.cpu().pc);
+        for(const auto& [id,image]:images){
+            if(!image.savedata_crypto||pc-image.base>=image.size)continue;
+            for(const auto& imp:image.imports)
+                if(imp.stub_address==pc&&imp.library=="semaphore"&&imp.nid==0x4C537C72){
+                    devices.savedata_kirk();return;
+                }
+        }
+        kernel.machine.stop("KIRK caller outside savedata firmware");
+    });
     kernel.bind("ModuleMgrForKernel",0xD86DD11B,"sceKernelSearchModuleByName",[this]{
         const auto name=kernel.memory.read_c_string(kernel.arg(0),32);
         for(const auto& [uid,image]:images)if(image.name==name){kernel.result(uid);return;}
@@ -170,9 +183,11 @@ void AotModules::bind_firmware(UtilityModules& services,std::map<std::string,Aot
            kernel.memory.load8(option+16)!=0||kernel.memory.load8(option+17)!=1)
             throw Error("Unsupported firmware load options for "+path);
         if(part==5&&!kernel.volatile_locked)throw Error("Volatile PRX without memory lock");
-        pending=[this,artifact]{
+        pending=[this,artifact,path]{
             const auto id=load(artifact);
             try{link();}catch(...){retire(id);throw;}
+            auto& image=images.at(id);
+            image.savedata_crypto=path=="flash0:/kd/chnnlsv.prx"&&image.name=="sceChnnlsv";
             std::cout<<"Loaded PRX "<<images.at(id).name<<" base="<<psprecomp::hex32(artifact.base)<<'\n';
             return id;
         };

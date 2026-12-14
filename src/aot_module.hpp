@@ -3,6 +3,7 @@
 #include <filesystem>
 
 namespace pspnative {
+class DeviceServices;
 struct AotArtifact {
     std::filesystem::path image,library;
     std::string source_hash,library_hash;
@@ -21,7 +22,7 @@ public:
     void unload(unsigned handle);
     unsigned resolve(std::string_view library,unsigned nid) const;
     unsigned link();
-    void bind_firmware(UtilityModules& services,std::map<std::string,AotArtifact> files,
+    void bind_firmware(UtilityModules& services,DeviceServices& devices,std::map<std::string,AotArtifact> files,
                        std::function<std::string(std::string_view)> disc_digest={});
     bool service_request();
     std::set<std::pair<std::string,unsigned>> unresolved() const;
@@ -37,7 +38,7 @@ private:
         void* native{};
         std::string name;
         unsigned base{},size{},entry{},gp{},thread{},block{};
-        bool started{};
+        bool started{},savedata_crypto{};
         std::vector<std::pair<unsigned,unsigned>> guards;
         std::vector<PrxFunction> exports,variables;
         std::set<unsigned> providers;

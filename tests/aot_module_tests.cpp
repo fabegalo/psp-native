@@ -165,7 +165,7 @@ int main(int argc,char** argv){
                 require(!path.empty()&&*path.begin()!="..","Mixed firmware roots");
                 require(files.emplace("flash0:/"+path.generic_string(),a).second,"Duplicate firmware path");
             }
-            modules.bind_firmware(services,std::move(files));
+            modules.bind_firmware(services,devices,std::move(files));
             artifacts.resize(1); // The firmware requests its own dependencies.
         }
         std::vector<unsigned> ids;
@@ -308,13 +308,6 @@ int main(int argc,char** argv){
                 runtime.cpu().gpr[28]=modules.global_pointer(ids.front());
                 std::cout<<"Original sceUtilitySavedataInitStart at "<<psprecomp::hex32(pc)<<std::endl;
                 do{runtime.run(runtime.cpu().pc,1000000);}while(modules.service_request());
-                // Record only the command and buffer lengths. Do not bind
-                // unverified KIRK operations or capture guest key material.
-                if(runtime.stop_reason()=="Missing HLE import semaphore::0x4C537C72"){
-                    const auto& regs=runtime.cpu().gpr;
-                    std::cout<<"Unverified KIRK command "<<psprecomp::hex32(regs[8])
-                             <<" input bytes="<<regs[7]<<" output bytes="<<regs[5]<<std::endl;
-                }
                 std::cout<<"GE lists="<<ge.completed_lists<<" draws="<<ge.draws<<" triangles="<<ge.triangles
                          <<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<std::endl;
                 std::cout<<"Last storage request: "<<storage->last_open<<'\n';
@@ -325,8 +318,8 @@ int main(int argc,char** argv){
                     window.capture(path);
 #endif
                 std::cout<<runtime.stop_reason()<<" pc="<<psprecomp::hex32(runtime.cpu().pc)<<std::endl;
+                if(!completed){std::cout<<"Savedata incomplete, no final result\n";return 1;}
                 std::cout<<"Savedata result "<<psprecomp::hex32(mem.load32(request+28))<<std::endl;
-                if(!completed)return 1;
                 if(!save&&!reload)return mem.load32(request+28)==0x80110307?0:1;
                 if(mem.load32(request+28)!=0)return 1;
                 if(reload){

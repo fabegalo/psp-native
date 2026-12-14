@@ -5,6 +5,9 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#include <bcrypt.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace pspnative {
@@ -17,6 +20,48 @@ constexpr SystemKey system_keys[]={
     {"/CONFIG/DATE","time_zone_offset",6},{"/CONFIG/DATE","summer_time",7},
     {"/CONFIG/SYSTEM/XMB","language",8},{"/CONFIG/SYSTEM/XMB","button_assign",9}
 };
+}
+void DeviceServices::savedata_kirk(){
+    constexpr unsigned bytes=20;
+    const auto out=kernel_.arg(0),capacity=kernel_.arg(1),in=kernel_.arg(2);
+    const auto length=kernel_.arg(3),command=kernel_.arg(4);
+    auto& memory=kernel_.memory;
+    // Only the nominal chnnlsv request observed on the firmware and via
+    // sctrlKernelRand on hardware. Unknown forms have no verified error ABI.
+    if(command!=0x0e||capacity!=bytes||in||length||(out&3)||
+       memory.canonical(out)<0x08000000||!memory.contains(out,bytes)){
+        auto reason="Unverified KIRK command "+psprecomp::hex32(command)+
+            " input bytes="+std::to_string(length)+" output bytes="+std::to_string(capacity);
+        // Record only header metadata for the next hardware comparison.
+        if(command==4&&length>=20&&!(in&3)&&memory.canonical(in)>=0x08000000&&memory.contains(in,20)){
+            reason+=" mode="+std::to_string(memory.load32(in))+
+                " slot="+psprecomp::hex32(memory.load32(in+12))+
+                " payload bytes="+std::to_string(memory.load32(in+16))+
+                " in-place="+(out==in?"yes":"no");
+        }
+        kernel_.machine.stop(reason);
+        return;
+    }
+    // KIRK 0x0E samples a nonzero big-endian scalar for the 0x0C-0x11
+    // curve. Use host entropy and rejection sampling, never a timer seed.
+    // https://www.psdevwiki.com/psp/Kirk
+    constexpr std::array<std::uint8_t,bytes> order{
+        0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xfe,0xff,0xff,
+        0xb5,0xae,0x3c,0x52,0x3e,0x63,0x94,0x4f,0x21,0x27};
+    std::array<std::uint8_t,bytes> sample{};
+    for(unsigned attempt=0;attempt<8;++attempt){
+#ifdef _WIN32
+        if(BCryptGenRandom(nullptr,sample.data(),bytes,BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)break;
+#else
+        if(getentropy(sample.data(),bytes)!=0)break;
+#endif
+        if(sample>=order||std::all_of(sample.begin(),sample.end(),[](auto b){return b==0;}))continue;
+        memory.dcache_range(out,bytes,true,true);
+        memory.device_copy_in(out,sample);
+        kernel_.result(0);
+        return;
+    }
+    kernel_.machine.stop("No valid host entropy for savedata KIRK");
 }
 void DeviceServices::load_font_registry(const psprecomp::Elf32Image& vsh){
     // Read the VSH factory defaults from this firmware's file-backed segment.
