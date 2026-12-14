@@ -189,7 +189,7 @@ bool GeServices::compute_batch(std::vector<RasterJob>& jobs,RasterCounters& coun
         const auto& r=draw.registers;
         const bool clear=r[0xd3]&1,through=r[0x12]&(1<<23),textured=!clear&&(r[0x1e]&1);
         const bool blend=!clear&&(r[0x21]&1),test=clear?(r[0xd3]&0x400):(r[0x23]&1);
-        if(!clear&&((r[0x27]&1)||(r[0x28]&1)||(blend&&((r[0xdf]>>8)&7))))return false;
+        if(!clear&&((r[0x27]&1)||(r[0x28]&1)||(blend&&((r[0xdf]>>8)&7)>5)))return false;
         const auto& texture=draw.texture;
         U tex=0,clut=0;
         if(textured){

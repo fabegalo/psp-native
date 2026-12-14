@@ -137,6 +137,8 @@ if(PSP_NATIVE_VULKAN)
         COMMAND Vulkan::glslc --target-env=vulkan1.2 -O -mfmt=c
             "${CMAKE_CURRENT_SOURCE_DIR}/src/ge.comp" -o "${CMAKE_CURRENT_BINARY_DIR}/ge_compute.inc"
         DEPENDS src/ge.comp VERBATIM)
+    set_property(SOURCE src/psp_ge_vulkan.cpp APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_BINARY_DIR}/ge_compute.inc")
     target_sources(psp_runtime PRIVATE src/psp_ge_vulkan.cpp "${CMAKE_CURRENT_BINARY_DIR}/ge_compute.inc")
     target_compile_definitions(psp_runtime PUBLIC PSP_NATIVE_VULKAN=1)
     target_include_directories(psp_runtime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

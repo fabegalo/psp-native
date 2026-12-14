@@ -17,7 +17,7 @@ PSP_NATIVE_FORCEINLINE bool compare(unsigned function,unsigned a,unsigned b) {
 PSP_NATIVE_FORCEINLINE int blend_factor(unsigned kind,unsigned other,unsigned source_alpha,unsigned destination_alpha,unsigned fixed) {
     switch(kind){case 0:return int(other);case 1:return 255-int(other);
     case 2:return int(source_alpha);case 3:return 255-int(source_alpha);case 4:return int(destination_alpha);case 5:return 255-int(destination_alpha);
-    case 6:return int(2*source_alpha);case 7:return std::max(0,255-int(2*source_alpha));case 8:return int(2*destination_alpha);case 9:return std::max(0,255-int(2*destination_alpha));
+    case 6:return int(2*source_alpha);case 7:return 255-int(2*source_alpha);case 8:return int(2*destination_alpha);case 9:return 255-int(2*destination_alpha);
     default:return int(fixed);}
 }
 PSP_NATIVE_FORCEINLINE unsigned pack(unsigned color,unsigned format) {
@@ -79,7 +79,7 @@ void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,in
         switch(operation&7){case 0:break;case 1:next=0;break;case 2:next=s.stencil_ref;break;case 3:next=stencil^stencil_max;break;case 4:next=std::min(stencil+1,stencil_max);break;case 5:next=stencil?stencil-1:0;break;default:unsupported("Unsupported GE stencil operation");}
         return ((next&~s.stencil_protected)|(stencil&s.stencil_protected))&stencil_max;
     };
-    if(s.stencil_test&&!compare(s.stencil_test_register,stencil&s.stencil_mask,s.stencil_ref&s.stencil_mask)) {
+    if(s.stencil_test&&!compare(s.stencil_test_register,s.stencil_ref&s.stencil_mask,stencil&s.stencil_mask)) {
         const auto next=updated_stencil(s.stencil_ops&7);write((old&~(stencil_max<<stencil_shift))|(next<<stencil_shift));return;
     }
     unsigned depth_address=0,depth=static_cast<unsigned>(std::min(std::max(z,0.0f),65535.0f));  // z is finite here
@@ -103,19 +103,14 @@ void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,in
         const auto destination=rgba_from_pixel(old,format),blend=s.blend_register,operation=(blend>>8)&7;
         if(operation>5)unsupported("Unsupported GE blend equation");
         output=alpha<<24;
-        if((blend&0x7ff)==0x32){
-            // Complementary factors keep each weighted sum <= 65025.
-            // Red and blue therefore fit in independent 16-bit lanes.
-            constexpr unsigned rb=0xff00ff;
-            const unsigned sum=(color&rb)*alpha+(destination&rb)*(255-alpha);
-            const unsigned green=((color>>8)&255)*alpha+((destination>>8)&255)*(255-alpha);
-            output|=((sum&0xffff)/255)|((green/255)<<8)|(((sum>>16)/255)<<16);
-        }else for(unsigned shift=0;shift<24;shift+=8) {
+        // PSP GE multiplies each term independently with a half-unit bias.
+        auto term=[](int c,int f){return ((2*c+1)*(2*f+1))>>10;};
+        for(unsigned shift=0;shift<24;shift+=8) {
             const int source=(color>>shift)&255,target=(destination>>shift)&255;
             const auto sf=blend_factor(blend&15,(destination>>shift)&255,alpha,destination>>24,(s.fixed_source>>shift)&255);
             const auto df=blend_factor((blend>>4)&15,(color>>shift)&255,alpha,destination>>24,(s.fixed_destination>>shift)&255);
-            const int weighted_s=source*sf,weighted_d=target*df;
-            int value=operation==0?(weighted_s+weighted_d)/255:operation==1?(weighted_s-weighted_d)/255:operation==2?(weighted_d-weighted_s)/255:operation==3?std::min(source,target):operation==4?std::max(source,target):std::abs(source-target);
+            const int weighted_s=term(source,sf),weighted_d=term(target,df);
+            int value=operation==0?(weighted_s+weighted_d):operation==1?(weighted_s-weighted_d):operation==2?(weighted_d-weighted_s):operation==3?std::min(source,target):operation==4?std::max(source,target):std::abs(source-target);
             output|=static_cast<unsigned>(std::min(std::max(value,0),255))<<shift;
         }
     }

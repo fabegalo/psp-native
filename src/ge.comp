@@ -42,13 +42,13 @@ uint stencil(uint d,uint op,uint old){
     uint mask=data[d+20]&255;
     return (old&0xffffff)|(((next&~mask)|(a&mask))<<24);
 }
-uvec3 factor(uint kind,uvec3 other,uint a,uint b,uint constantColor){
-    if(kind==0)return other;
-    if(kind==1)return 255u-other;
-    if(kind>=10)return unpackColor(constantColor).rgb;
+ivec3 factor(uint kind,uvec3 other,uint a,uint b,uint constantColor){
+    if(kind==0)return ivec3(other);
+    if(kind==1)return ivec3(255u-other);
+    if(kind>=10)return ivec3(unpackColor(constantColor).rgb);
     uint x=(kind&2)!=0?a:b;
     if(kind>=6)x*=2;
-    return uvec3((kind&1)!=0?255-min(x,255):x);
+    return ivec3((kind&1)!=0?255-int(x):int(x));
 }
 int64_t edge(ivec2 a,ivec2 b,ivec2 p){
     return int64_t(b.x-a.x)*(p.y-a.y)-int64_t(b.y-a.y)*(p.x-a.x);
@@ -111,7 +111,7 @@ void main(){
         uint am=(at>>16)&255,sm=(st>>16)&255;
         if((flags&32)!=0&&!compareGE(at,color.a&am,(at>>8)&am))continue;
         bool useStencil=(flags&64)!=0;
-        if(useStencil&&!compareGE(st,(old>>24)&sm,(st>>8)&sm)){
+        if(useStencil&&!compareGE(st,(st>>8)&sm,(old>>24)&sm)){
             old=stencil(d,ops&7,old);dirty|=65536;continue;
         }
         uint depth=uint(clamp(z,0.,65535.));
@@ -126,9 +126,15 @@ void main(){
         if((flags&512)!=0){
             uint mode=data[d+16];
             uvec4 dest=unpackColor(old);
-            uvec3 sf=factor(mode&15,dest.rgb,color.a,dest.a,data[d+17]);
-            uvec3 df=factor((mode>>4)&15,color.rgb,color.a,dest.a,data[d+18]);
-            color.rgb=min(uvec3(255),(color.rgb*sf+dest.rgb*df)/255);
+            ivec3 sf=factor(mode&15,dest.rgb,color.a,dest.a,data[d+17]);
+            ivec3 df=factor((mode>>4)&15,color.rgb,color.a,dest.a,data[d+18]);
+            ivec3 src=ivec3(color.rgb),dst=ivec3(dest.rgb);
+            ivec3 a=((2*src+1)*(2*sf+1))>>10;
+            ivec3 b=((2*dst+1)*(2*df+1))>>10;
+            uint op=(mode>>8)&7;
+            ivec3 result=op==0?a+b:op==1?a-b:op==2?b-a:
+                         op==3?min(src,dst):op==4?max(src,dst):abs(src-dst);
+            color.rgb=uvec3(clamp(result,0,255));
         }
         uint mask=data[d+19];
         old=(old&mask)|(packColor(color)&~mask);

@@ -153,6 +153,14 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
 #ifdef PSP_NATIVE_VULKAN
     if(const char* v=std::getenv("PSP_NATIVE_VULKAN");v&&std::string_view(v)=="1")require(ge.vulkan_batches()>=6);
 #endif
+    for(unsigned op=0;op<=5;++op){
+        command(0xdc,0xff5404);command(0xdd,0);command(0xdf,(op<<8)|0x72);
+        for(unsigned pass=0;pass<4;++pass){command(1,vertices&0xffffff);command(4,(4<<16)|4);}
+        submit();
+    }
+#ifdef PSP_NATIVE_VULKAN
+    if(const char* v=std::getenv("PSP_NATIVE_VULKAN");v&&std::string_view(v)=="1")require(ge.vulkan_batches()>=12);
+#endif
     // A stalled list must not prevent the controller register from changing.
     call(0xAB49E76A,{list,list,UINT32_MAX,0});require(call(0xB77905EA,{0x800})==0x1000);
     return memory.vram_bytes();
