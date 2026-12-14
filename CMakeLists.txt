@@ -360,6 +360,10 @@ if(PSP_NATIVE_AOT_DIR)
         message(FATAL_ERROR "PSP_NATIVE_SOURCE_MODULE_SHA256 must be empty or a lowercase SHA-256")
     endif()
     configure_file(src/prepared_module.hpp.in prepared_module.hpp @ONLY)
+    # Rebind the session even when localized MSVC include output prevents
+    # Ninja from discovering the generated identity header.
+    set_property(SOURCE src/session_main.cpp APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_BINARY_DIR}/prepared_module.hpp")
     add_executable(psp-session src/session_main.cpp)
     target_include_directories(psp-session PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_link_libraries(psp-session PRIVATE psp_prepared_module psp_runtime psp_content psp_disc_identity)
