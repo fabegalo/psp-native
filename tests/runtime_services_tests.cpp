@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <filesystem>
 #include <set>
+#include <algorithm>
 #include <source_location>
 
 void require(bool value,std::source_location where=std::source_location::current()){
@@ -49,10 +50,13 @@ static void firmware_relocations(psprecomp::GuestMemory& memory) {
     require(rejected);
 }
 static void savedata_dependencies(const std::filesystem::path& flash) {
-    // Link check only. Each PRX is relocated in isolation at the analysis base.
+    // Link check only. Keep the game fixture and all firmware images resident.
     psprecomp::Runtime runtime;
     auto& memory=runtime.memory();
-    constexpr unsigned base=0x08804000;
+    const auto game=psprecomp::Elf32Image::from_bytes(fixture_elf());
+    game.load_into(memory);
+    pspnative::Kernel kernel(runtime,game,psprecomp::kDefaultPspUserLoadBase);
+    std::vector<psprecomp::PspModuleInfo> modules;
     using Symbol=std::pair<std::string,unsigned>;
     std::set<Symbol> functions;
     std::vector<Symbol> references;
@@ -60,14 +64,26 @@ static void savedata_dependencies(const std::filesystem::path& flash) {
                           "vsh/module/common_gui.prx","vsh/module/common_util.prx",
                           "vsh/module/dialogmain.prx","vsh/module/savedata_utility.prx"}){
         const auto image=psprecomp::Elf32Image::from_file(flash/path);
+        require(image.is_psp_prx());
+        unsigned size=0,alignment=256;
+        for(const auto& segment:image.segments())if(segment.type==1&&segment.memory_size){
+            require(segment.vaddr<=UINT32_MAX-segment.memory_size);
+            size=std::max(size,segment.vaddr+segment.memory_size);
+            alignment=std::max(alignment,segment.alignment);
+        }
+        const auto base=kernel.allocate(size,alignment);
+        require(base!=0);
         const auto stats=image.load_and_relocate(memory,base);
         require(!stats.invalid&&!stats.unsupported);
         const auto info=image.find_module_info(memory,base);require(info.has_value());
-        for(const auto& fn:pspnative::prx_functions(memory,*info))
-            if(!fn.library.empty())functions.emplace(fn.library,fn.nid);
+        modules.push_back(*info);
         for(const auto& imp:image.scan_imports(memory,*info))
             references.emplace_back(imp.library,imp.nid);
     }
+    // Resolve after the last relocation to catch overwrites of earlier tables.
+    for(const auto& module:modules)
+        for(const auto& fn:pspnative::prx_functions(memory,module))
+            if(!fn.library.empty())functions.emplace(fn.library,fn.nid);
     for(const char* lib:{"scePaf","sceVshCommonGui","sceVshCommonUtil","sceChnnlsv","sceUtility_private"}){
         unsigned count=0;
         for(const auto& ref:references)if(ref.first==lib){
