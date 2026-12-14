@@ -1,3 +1,4 @@
+#include "pcm_trace.hpp"
 #include "psp_media.hpp"
 #include "atrac_decoder.h"
 #include "psprecomp/common.hpp"
@@ -155,10 +156,14 @@ void MediaServices::register_atrac() {
         const auto end_sample=stream->loops?stream->format.loop->end+1:stream->format.samples;
         count=std::min(count,end_sample-stream->position);
         if(output)kernel_.memory.dcache_range(output,count*4,true,true);
+        static thread_local std::array<PcmTrace,8> taps;
+        const auto id=kernel_.arg(0);
+        const bool record=id<taps.size()&&taps[id].begin("atrac",id);
         for(unsigned i=0;output&&i<count;++i) {
             const auto source=i+stream->skip;
             const int left=static_cast<int>(std::lrint(std::clamp(stream->left[source],-1.0f,1.0f)*32768));
             const int right=stream->format.channels==1?left:static_cast<int>(std::lrint(std::clamp(stream->right[source],-1.0f,1.0f)*32768));
+            if(record)taps[id].put(left,right);
             kernel_.memory.device_store16(output+4*i,static_cast<std::uint16_t>(std::clamp(left,-32768,32767)));
             kernel_.memory.device_store16(output+4*i+2,static_cast<std::uint16_t>(std::clamp(right,-32768,32767)));
         }

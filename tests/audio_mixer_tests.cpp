@@ -4,40 +4,41 @@
 #include <stdexcept>
 #include <string>
 
-// Blocking outputs may run only two blocks ahead, so the PSP mixer must consume channels smoothly.
-// Mixing whole host buffers as Windows completed them (in batches) starved 256-sample channels.
 namespace {
-void require(bool condition,const std::string& message){if(!condition)throw std::runtime_error(message);}
-// Runs 10 s of host time with a guest that refills each channel whenever the blocking rule allows
-// (checked every millisecond) and returns the frames mixed while a channel had nothing queued.
-// batch_ms>0 instead mixes whole 256-frame periods only at batched host completions.
-unsigned starved_frames(std::initializer_list<unsigned> sizes,unsigned batch_ms) {
-    std::array<pspnative::AudioChannel,8> channels{};unsigned used=0;
-    for(const auto samples:sizes){channels[used].reserved=true;channels[used++].samples=samples;}
-    pspnative::MixerPace pace;std::deque<std::int16_t> out;std::uint64_t batched=0;unsigned starved=0;
-    for(unsigned now=1;now<=10000;++now) {
-        for(auto& channel:channels)while(channel.reserved&&channel.pending+channel.samples<=2*channel.samples) {
-            pspnative::AudioBlock block;block.pcm.assign(channel.samples*2,1);channel.blocks.push_back(std::move(block));channel.pending+=channel.samples;
-        }
-        const std::uint64_t played=std::uint64_t(now)*44100/1000;unsigned frames=0;
-        if(!batch_ms)frames=pace.due(played);
-        else if(now%batch_ms==0){frames=unsigned((played-batched)/256*256);batched+=frames;}
-        const auto taken=pspnative::mix_frames(channels,frames,out);out.clear();
-        if(now>100)for(unsigned i=0;i<used;++i)starved+=frames-taken[i];  // the startup lead is mixed before any output
-    }
-    return starved;
-}
+void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
 }
 int main(){try{
-    require(starved_frames({64,256,2048},0)==0,"Position-paced mixing left a blocking output without samples");
-    // The harness detects the defect: ~20 ms completion batches empty a 256-sample channel.
-    require(starved_frames({256},20)>0,"Harness no longer detects batched host-buffer mixing");
-    pspnative::MixerPace pace;
-    require(pace.due(0)==pspnative::MixerPace::lead&&pace.due(100)==100&&pace.due(100)==0,"Mixer must stay a fixed lead ahead of playback");
-    require(pace.due(50000)==pspnative::MixerPace::lead,"Starved device time must not be mixed later");
-    std::array<pspnative::AudioChannel,8> channels{};channels[2].reserved=true;channels[2].samples=64;
-    pspnative::AudioBlock block;block.pcm.assign(128,0);channels[2].blocks.push_back(block);channels[2].pending=64;
-    std::deque<std::int16_t> out;const auto taken=pspnative::mix_frames(channels,256,out);
-    require(taken[2]==64&&channels[2].pending==0&&channels[2].blocks.empty()&&out.size()==512,"Mixing must take and free exactly the queued samples");
-    std::cout<<"PSP mixer follows host playback in small steps and keeps two-block outputs gapless\n";return 0;
-}catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}
+    using namespace pspnative;
+    AudioChannel ch;
+    ch.reserved=true;ch.address=4;ch.stride=4;ch.pending=ch.samples=1024;
+    auto sample=[](unsigned a){return (a&2)?-30001:30000;};
+    AudioGrain first;
+    first.add(ch,sample);
+    require(ch.rest(true)==960&&ch.rest(false)==960,"First DMA must consume 64");
+    auto waiter=std::make_shared<int>();
+    ch.waiter=waiter;
+    require(ch.rest(true)==1984&&!ch.waiter.expired(),"One waiting block counts toward rest");
+    waiter.reset();
+    require(ch.rest(true)==960,"Cancelled output retained");
+    ch.reserved=false;
+    require(!ch.available(),"Released draining channel reused");
+    for(unsigned i=1;i<16;++i){AudioGrain out;out.add(ch,sample);}
+    require(ch.available()&&ch.rest(false)==0,"Drain did not release channel");
+    ch.pending=1024;
+    require(ch.rest(false)==0&&ch.rest(true)==1024,"Null buffer rest");
+    ch.stride=2;ch.address=4;ch.pending=64;
+    first.add(ch,[](unsigned){return 30000;});
+    require(first.sum[0]==60000&&first.pcm(0)==32767&&first.pcm(1)==-1,"Wide summation");
+    ch.address=4;ch.pending=64;ch.right=16384;
+    first.add(ch,[](unsigned){return -30001;});
+    require(first.pcm(0)==29999&&first.pcm(1)==-15002,"Premature clip or bad Q15 rounding");
+    for(unsigned size:{64u,256u,2048u}){
+        ch.stride=4;ch.right=32768;
+        for(unsigned i=0;i<7000;++i){
+            if(!ch.address){ch.address=4;ch.pending=size;}
+            AudioGrain out;out.add(ch,sample);
+            require(out.pcm(0)==30000&&out.pcm(127)==-30001,"Gap at block boundary");
+        }
+    }
+    std::cout<<"Channel DMA, rest lengths, release, contention and Q15 accumulation passed\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -6,11 +6,10 @@
 #include <iostream>
 #include <stdexcept>
 #include <filesystem>
-#include <fstream>
 #include <set>
 #include <source_location>
 
-void require(bool value,std::source_location where=std::source_location::current()) {
+void require(bool value,std::source_location where=std::source_location::current()){
     if(!value)throw std::runtime_error("PSP media service regression at line "+std::to_string(where.line()));
 }
 void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&) {}
@@ -80,7 +79,7 @@ static void savedata_dependencies(const std::filesystem::path& flash) {
 }
 int main(int argc,char** argv) {
     try {
-        if(argc>=2)savedata_dependencies(argv[1]);
+        if(argc==2)savedata_dependencies(argv[1]);
         psprecomp::Runtime runtime;firmware_relocations(runtime.memory());
         auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
         runtime.register_function(0x08804000,&entry,"entry");
@@ -138,78 +137,29 @@ int main(int argc,char** argv) {
         auto sas_call=[&](unsigned nid,std::initializer_list<unsigned> args){return call("sceSasCore",nid,args);};
         require(sas_call(0x42778A9F,{core,64,32,0,44100})==0);
         require(sas_call(0x42778A9F,{core,64,32,0,44100})==0x80420101);
+        require(sas_call(0x68A46B95,{core})==UINT32_MAX);
+        require(sas_call(0xA0CF2FA4,{core,0})==0x80420016);
         for(unsigned i=0;i<64;++i)memory.store16(source+2*i,static_cast<std::uint16_t>(int(i)*256-8192));
         require(sas_call(0xE1CD9561,{core,0,source,64,UINT32_MAX})==0);
         require(sas_call(0x019B25EB,{core,0,1,0x40000000,0,0,0})==0);
-        require(sas_call(0x9EC3676A,{core,0,1,5,0,0,0})==0);
+        require(sas_call(0x9EC3676A,{core,0,1,5,0,0,0})==0x80420013);
+        require(sas_call(0x9EC3676A,{core,0,1,0,0,0,0})==0);
         require(sas_call(0x76F01ACA,{core,0})==0);
+        require(sas_call(0x76F01ACA,{core,0})==0x80420016);
         require(sas_call(0x787D04D5,{core,1,1})==0);require(sas_call(0xA3589D81,{core,output})==0);
+        require(sas_call(0xA0CF2FA4,{core,0})==0x80420016);
+        require(sas_call(0x68A46B95,{core})==UINT32_MAX-1);
         for(unsigned i=0;i<64;++i)require(memory.load32(output+4*i)==0);
         require(sas_call(0x787D04D5,{core,1,0})==0);require(sas_call(0xA3589D81,{core,output})==0);
-        for(unsigned i=0;i<64;++i){const auto expected=static_cast<std::uint16_t>(i<32?0:int(i-32)*256-8192);require(memory.load16(output+4*i)==expected&&memory.load16(output+4*i+2)==expected);}
+        for(unsigned i=0;i<64;++i){const auto expected=static_cast<std::uint16_t>(i<=32?0:int(i-32)*256-8192);require(memory.load16(output+4*i)==expected&&memory.load16(output+4*i+2)==expected);}
         require(sas_call(0xA3589D81,{core,output})==0);
         for(unsigned i=0;i<64;++i)require(memory.load16(output+4*i)==static_cast<std::uint16_t>(i<32?int(i+32)*256-8192:0));
         memory.store8(source,12);memory.store8(source+1,1);for(unsigned i=2;i<16;++i)memory.store8(source+i,0x11);
         require(sas_call(0x99944089,{core,0,source,16,0})==0);require(sas_call(0x76F01ACA,{core,0})==0);
         require(sas_call(0xA3589D81,{core,output})==0);
         for(unsigned i=0;i<64;++i)require(memory.load16(output+4*i)==(i>=33&&i<61?1:0));
-        require(sas_call(0x68A46B95,{core})==1);
-        // Retain an old voice across a disc bank replacement, without
-        // hiding the new bytes from the CPU or subsequent stream updates.
-        auto refill=[&](unsigned flag,unsigned sample){
-            std::array<std::uint8_t,16> block;
-            block.fill(static_cast<std::uint8_t>(sample*17));block[0]=12;block[1]=flag;
-            memory.dcache_range(source,16,true,true);
-            sas.before_disc_write(source,block);
-            memory.device_copy_in(source,block);
-            require(memory.load8(source+1)==flag&&memory.load8(source+2)==sample*17);
-        };
-        auto check_tail=[&](int sample){
-            require(sas_call(0xA3589D81,{core,output})==0);
-            for(unsigned i=36;i<64;++i)require(memory.load16(output+4*i)==sample);
-        };
-        refill(3,1);
-        require(sas_call(0x99944089,{core,0,source,16,1})==0);
-        require(sas_call(0x76F01ACA,{core,0})==0);
-        check_tail(1);
-        refill(0xfe,2);check_tail(1);
-        refill(3,3);check_tail(3);
-        refill(0xfe,4);check_tail(3);
-        memory.store8(source+1,3);
-        check_tail(4);
-        refill(0xfe,5);
-        require(sas_call(0x76F01ACA,{core,0})==0);
-        require(sas_call(0xA3589D81,{core,output})==0);
-        require(memory.load16(output+4*33)==5&&sas_call(0x68A46B95,{core})==1);
-        if(argc==4){
-            // Replay a displaced bank region without committing game data.
-            std::ifstream disc(argv[2],std::ios::binary);
-            disc.seekg(std::stoll(argv[3],nullptr,0));
-            std::array<std::uint8_t,2048> incoming;
-            require(bool(disc.read(reinterpret_cast<char*>(incoming.data()),incoming.size())));
-            for(bool preserve:{false,true}){
-                for(unsigned i=0;i<incoming.size();i+=16){
-                    memory.store8(source+i,12);memory.store8(source+i+1,0);
-                    for(unsigned j=2;j<16;++j)memory.store8(source+i+j,0x11);
-                }
-                require(sas_call(0x99944089,{core,0,source,2048,0})==0);
-                require(sas_call(0x76F01ACA,{core,0})==0);check_tail(1);
-                memory.dcache_range(source,incoming.size(),true,true);
-                if(preserve)sas.before_disc_write(source,incoming);
-                memory.device_copy_in(source,incoming);
-                unsigned changed=0;
-                for(unsigned grain=0;grain<55;++grain){
-                    require(sas_call(0xA3589D81,{core,output})==0);
-                    for(unsigned i=0;i<64;++i)changed+=memory.load16(output+i*4)!=1;
-                }
-                std::array<std::uint8_t,2048> observed;
-                memory.copy_out(source,observed);require(observed==incoming);
-                std::cout<<"Disc overlap preserve="<<preserve<<" altered samples="<<changed<<"/3520\n";
-                require(preserve?changed==0:changed>0);
-            }
-        }
+        require(sas_call(0x68A46B95,{core})==UINT32_MAX);
         // Both VAG header nibbles span 0..15. The low nibble of the payload comes first.
-        refill(1,1);
         for(unsigned control=0;control<256;++control) {
             memory.store8(source,control);memory.store8(source+2,0x08);
             require(sas_call(0x99944089,{core,0,source,16,0})==0);
@@ -219,14 +169,24 @@ int main(int argc,char** argv) {
                 require(static_cast<std::int16_t>(memory.load16(output+4*34))==-4000);
                 require(static_cast<std::int16_t>(memory.load16(output+4*35))==-7365);
             }
-            require(sas_call(0x68A46B95,{core})==1);
+            require(sas_call(0x68A46B95,{core})==UINT32_MAX);
         }
+        // PSP sascore/vag measurements, filter 1 at shift 0. The fourth
+        // positive sample reaches the rail and feeds the next prediction.
+        memory.store8(source,0x10);memory.store8(source+1,0);
+        memory.store8(source+2,0x23);memory.store8(source+3,0x33);
+        memory.store8(source+4,0x08);
+        require(sas_call(0x99944089,{core,0,source,16,0})==0);
+        require(sas_call(0x76F01ACA,{core,0})==0&&sas_call(0xA3589D81,{core,output})==0);
+        constexpr int measured[]{0,0x3000,0x4d00,0x7830,0x7fff,-2049};
+        for(unsigned i=0;i<6;++i)for(unsigned side=0;side<2;++side)
+            require(static_cast<std::int16_t>(memory.load16(output+4*(32+i)+2*side))==measured[i]);
         // A terminator has no samples even when looping is enabled.
         memory.store8(source+1,7);
         require(sas_call(0x99944089,{core,0,source,16,1})==0);
         require(sas_call(0x76F01ACA,{core,0})==0&&sas_call(0xA3589D81,{core,output})==0);
         for(unsigned i=0;i<64;++i)require(memory.load32(output+4*i)==0);
-        require(sas_call(0x68A46B95,{core})==1);
+        require(sas_call(0x68A46B95,{core})==UINT32_MAX);
         // A loop returns to the marked block, excluding the intro. Without
         // looping, playback continues through the tail past the loop boundary.
         constexpr unsigned markers[]={0,6,3,0};
@@ -249,7 +209,7 @@ int main(int argc,char** argv) {
                     require(memory.load16(output+4*i)==expected);
                 }
             }
-            require(sas_call(0x68A46B95,{core})==1-loop);
+            require(sas_call(0x68A46B95,{core})==UINT32_MAX-loop);
         }
         // Replacing a playing VAG resets its decoder, keeping the two samples
         // already buffered by the resampler. Reassigning it preserves position.
@@ -258,7 +218,7 @@ int main(int argc,char** argv) {
         require(memory.load16(output+4*2)==2&&memory.load16(output+4*30)==3);
         require(sas_call(0x99944089,{core,0,source+16,48,0})==0);
         require(sas_call(0xA3589D81,{core,output})==0);
-        require(memory.load16(output+4*2)==4&&sas_call(0x68A46B95,{core})==1);
+        require(memory.load16(output+4*2)==4&&sas_call(0x68A46B95,{core})==UINT32_MAX);
         // Fractional phase survives grains, pause and pitch changes; loop interpolation wraps.
         for(unsigned i=0;i<128;++i)memory.store16(source+2*i,static_cast<std::uint16_t>(int(i)*257-16000));
         require(sas_call(0xE1CD9561,{core,0,source,128,0})==0);
@@ -279,12 +239,15 @@ int main(int argc,char** argv) {
                 if(grain||i>=32) {
                     const unsigned index=(position/4096)%128,frac=position%4096;
                     const int a=int(index)*257-16000,b=int((index+1)%128)*257-16000;
-                    expected=a+static_cast<int>((std::int64_t(b-a)*frac+4095)>>12);position+=pitch;
+                    expected=a+static_cast<int>((std::int64_t(b-a)*frac+4095)>>12);if(!grain&&i==32)expected=0;
+                    position+=pitch;
                 }
                 require(static_cast<std::int16_t>(memory.load16(output+4*i))==expected);
             }
         }
-        require(sas_call(0x68A46B95,{core})==0);
+        require(sas_call(0x68A46B95,{core})==UINT32_MAX-1);
+        require(sas_call(0xA0CF2FA4,{core,0})==0);
+        require(sas_call(0xA0CF2FA4,{core,0})==0x80420016);
         // Maximum-rate VAG startup spans grains, and a repeating block remains live.
         memory.store8(source,12);memory.store8(source+1,3);for(unsigned i=2;i<16;++i)memory.store8(source+i,0x11);
         require(sas_call(0x99944089,{core,0,source,16,1})==0);
@@ -293,20 +256,78 @@ int main(int argc,char** argv) {
             require(sas_call(0xA3589D81,{core,output})==0);
             for(unsigned i=0;i<64;++i)require(memory.load16(output+4*i)==(grain*64+i<129?0:1));
         }
-        require(sas_call(0xAD84D37F,{core,0,0})==0x80420012);
+        require(sas_call(0xAD84D37F,{core,0,0})==0);
+        require(sas_call(0xAD84D37F,{core,0,16385})==0x80420012);
         require(sas_call(0xAD84D37F,{core,32,4096})==0x80420010);
         require(sas_call(0xA0CF2FA4,{core,0})==0);require(sas_call(0xA3589D81,{core,output})==0);
-        require(sas_call(0x68A46B95,{core})==1);
+        require(sas_call(0x68A46B95,{core})==UINT32_MAX);
+        // Mixing from an overlapping mono buffer must read all of the
+        // source before publishing interleaved stereo over it.
+        for(unsigned i=0;i<32;++i)memory.store16(output+2*i,static_cast<std::uint16_t>(i*2+1));
+        require(sas_call(0xAD84D37F,{core,0,4096})==0);
+        require(sas_call(0xE1CD9561,{core,0,output,32,UINT32_MAX})==0);
+        require(sas_call(0x019B25EB,{core,0,1,0x20000000})==0);
+        require(sas_call(0x76F01ACA,{core,0})==0);
+        const auto began=kernel.now();
+        require(sas_call(0xA3589D81,{core,output})==0);
+        require(kernel.now()-began>=171);
+        for(unsigned i=0;i<32;++i){
+            const unsigned expected=i==0?0:i==1?2:i*2+1;
+            require(memory.load16(output+4*(32+i))==expected);
+            require(memory.load16(output+4*(32+i)+2)==expected);
+        }
         require(sas_call(0xE1CD9561,{core,1,source,64,0})==0);
         require(sas_call(0x019B25EB,{core,1,9,0x01000000,0,0,0x10000000})==0);
         require(sas_call(0x9EC3676A,{core,1,9,2,0,0,3})==0);
         require(sas_call(0x76F01ACA,{core,1})==0&&sas_call(0xA3589D81,{core,output})==0);
-        require(sas_call(0x74AE582A,{core,1})==0x34c00000);
+        require(sas_call(0x74AE582A,{core,1})==0x20000000);
+        require(sas_call(0xA3589D81,{core,output})==0);
+        require(sas_call(0x74AE582A,{core,1})==0x3cc00000);
         require(sas_call(0xA0CF2FA4,{core,1})==0&&sas_call(0xA3589D81,{core,output})==0);
-        require(sas_call(0x74AE582A,{core,1})==0x00d91500);
+        require(sas_call(0x74AE582A,{core,1})==0xfa0123);
         require(sas_call(0x019B25EB,{core,1,1,0})==0&&sas_call(0x9EC3676A,{core,1,1,4})==0);
         require(sas_call(0x76F01ACA,{core,1})==0&&sas_call(0xA3589D81,{core,output})==0);
-        require(sas_call(0x74AE582A,{core,1})==64*0x4000);
+        require(sas_call(0x74AE582A,{core,1})==32*0x4000);
+        require(sas_call(0xE1CD9561,{core,2,source,65537,0})==0x8042001a);
+        require(sas_call(0xE1CD9561,{core,2,source,64,0})==0);
+        require(sas_call(0xCBCD4F79,{core,2,0,0x2000})==0x80420013);
+        // Attack code 24 encodes 7 * 2^20. Only 32 steps in the first grain.
+        require(sas_call(0xCBCD4F79,{core,2,0x1800,0x401e})==0);
+        require(sas_call(0x76F01ACA,{core,2})==0&&sas_call(0xA3589D81,{core,output})==0);
+        require(sas_call(0x74AE582A,{core,2})==0x0e000000);
+        require(sas_call(0xA0CF2FA4,{core,2})==0&&sas_call(0xA3589D81,{core,output})==0);
+        require((sas_call(0x68A46B95,{core})&4)!=0);
+        // Decay crosses sustain, then sustain naturally exhausts a looping source.
+        require(sas_call(0x9EC3676A,{core,2,15,0,1,1,1})==0);
+        require(sas_call(0x019B25EB,{core,2,15,0x40000000,0x10000000,0x10000000,1})==0);
+        require(sas_call(0x5F9529F6,{core,2,0x38000000})==0);
+        require(sas_call(0x76F01ACA,{core,2})==0&&sas_call(0xA3589D81,{core,output})==0);
+        require((sas_call(0x68A46B95,{core})&4)!=0);
+        // SAS hardware envelope readings after the 32-sample key-on phase.
+        require(sas_call(0x9EC3676A,{core,2,1,4})==0);
+        require(sas_call(0x019B25EB,{core,2,1,0x100000})==0);
+        require(sas_call(0x76F01ACA,{core,2})==0&&sas_call(0xA3589D81,{core,output})==0);
+        require(sas_call(0x74AE582A,{core,2})==0x00877c84);
+        require(sas_call(0xD5A229C9,{core,0xffffffff,0})==0x80420023);
+        require(sas_call(0xD5A229C9,{core,0,4097})==0x80420023);
+        require(sas_call(0xD5A229C9,{core,4096,4096})==0);
+        // PSP reverb/upsample: the return exists only on even frames.
+        pspnative::SasReverb dsp;
+        std::array<int,128> send{},wet{};
+        send.fill(8000);
+        dsp.process(-1,0,0,{4096,2048},send.data(),wet.data(),64);
+        require(wet[0]==8000&&wet[127]==4000);
+        for(int type=0;type<=8;++type){
+            bool heard=false;
+            for(unsigned n=0;n<320;++n){
+                wet.fill(0);dsp.process(type,8,64,{4096,4096},send.data(),wet.data(),64);
+                for(unsigned i=0;i<128;i+=4){
+                    heard|=wet[i]!=0||wet[i+1]!=0;
+                    require(!wet[i+2]&&!wet[i+3]);
+                }
+            }
+            require(heard);
+        }
         std::cout<<"HLE module lifecycle, MPEG buffers, SAS PCM/VAG pitch/loops/pause and validation passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

@@ -120,10 +120,6 @@ int wmain(int argc, wchar_t** argv) {
             });
         }
         storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,memory_stick_root);
-        if(const auto* option=std::getenv("PSP_NATIVE_PRESERVE_VAG");option&&std::string_view(option)=="1"){
-            storage->before_disc_write=[&sas](unsigned address,auto bytes){sas.before_disc_write(address,bytes);};
-            std::cout<<"SAS: experimental VAG preservation on disc writes\n";
-        }
         bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         // One compact line per second: guest-visible frame rate plus exclusive host cost per component.
         struct PerfSample {std::chrono::steady_clock::time_point at;pspnative::CostClock::Totals costs,ge_costs;std::uint64_t frames,lists,pixels,triangles,ticks,vblank_waits,cpu,draws,pumps,stalls,avc,pictures,atrac,pcm_submitted,pcm_played,parallel_pixels;};
@@ -142,7 +138,7 @@ int wmain(int argc, wchar_t** argv) {
             if(window.take_raster_toggle()){
                 ge.toggle_parallel();std::cout<<"GE parallel="<<ge.parallel_enabled()<<" lists="<<ge.completed_lists<<" ge_ns="<<ge.pump_nanoseconds<<'\n';
             }
-            storage->pump();controller.pump();ge.pump();display.pump();const auto now=std::chrono::steady_clock::now();
+            audio.pump();storage->pump();controller.pump();ge.pump();display.pump();const auto now=std::chrono::steady_clock::now();
             if(now-last_perf.at>=std::chrono::seconds(1)){
                 const auto sample=perf_sample(now);const double wall=std::chrono::duration<double,std::milli>(sample.at-last_perf.at).count();
                 PROCESS_MEMORY_COUNTERS memory{};K32GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory));
@@ -152,7 +148,9 @@ int wmain(int argc, wchar_t** argv) {
                     <<" draws="<<sample.draws-last_perf.draws<<" pumps="<<sample.pumps-last_perf.pumps<<" stalls="<<sample.stalls-last_perf.stalls
                     <<" avc="<<sample.avc-last_perf.avc<<" pictures="<<sample.pictures-last_perf.pictures<<" atrac="<<sample.atrac-last_perf.atrac<<" video_pts_s="<<mpeg.video_pts/90000.0
                     <<" pcm_in="<<sample.pcm_submitted-last_perf.pcm_submitted<<" pcm_out="<<sample.pcm_played-last_perf.pcm_played;
-                {const auto channels=audio.statistics();for(unsigned i=0;i<8;++i)if(const auto submitted=channels.channel_submitted[i]-last_channel_pcm[i])line<<" pcm_ch"<<i<<'x'<<channels.channel_samples[i]<<'='<<submitted;last_channel_pcm=channels.channel_submitted;}
+                {const auto channels=audio.statistics();for(unsigned i=0;i<8;++i)if(const auto submitted=channels.channel_submitted[i]-last_channel_pcm[i])line<<" pcm_ch"<<i<<'x'<<channels.channel_samples[i]<<'='<<submitted;last_channel_pcm=channels.channel_submitted;
+                    line<<" mix="<<channels.mixed<<" sent="<<channels.sent<<" device="<<channels.device
+                        <<" pad_frames="<<channels.padding<<" drain="<<channels.drained<<" clip="<<channels.clipped<<" idle_pcm="<<channels.empty;}
                 for(unsigned i=0;i<sample.costs.size();++i)line<<' '<<pspnative::cost_names[i]<<"_ms="<<(sample.costs[i]-last_perf.costs[i])/1e6;
                 if(ge.threaded())for(const auto cost:{pspnative::Cost::Ge,pspnative::Cost::GeWait,pspnative::Cost::Idle})
                     line<<" ge_thread_"<<pspnative::cost_names[unsigned(cost)]<<"_ms="<<(sample.ge_costs[unsigned(cost)]-last_perf.ge_costs[unsigned(cost)])/1e6;

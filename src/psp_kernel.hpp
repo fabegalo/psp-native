@@ -39,6 +39,7 @@ public:
     psprecomp::GuestMemory& memory;
     bool exited{};
     bool interrupts_enabled{true};
+    bool dispatch_enabled() const {return dispatch_enabled_;}
     std::uint64_t ticks{};
     std::vector<std::string> hle_names;std::vector<std::uint64_t> hle_calls;  // per bound import, in bind order
     // Per import: threads found waiting in it at each 1 ms idle sleep (every guest thread blocked, GE idle).

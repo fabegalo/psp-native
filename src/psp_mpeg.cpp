@@ -1,3 +1,4 @@
+#include "pcm_trace.hpp"
 #include "psp_mpeg.hpp"
 #include "psprecomp/common.hpp"
 #include "atrac_decoder.h"
@@ -200,7 +201,15 @@ MpegServices::MpegServices(Kernel& kernel,UtilityModules& modules):kernel_(kerne
         std::array<float,2048> left{},right{};int count=0;if(psp_atrac_decode(ctx->audio.get(),bytes.data()+8,block,left.data(),right.data(),2048,&count)<0||count!=2048){kernel_.result(0x80618002);return;}
         kernel_.memory.dcache_range(output,8192,true,true);
         auto pcm=[](float value){return static_cast<std::uint16_t>(std::clamp(static_cast<int>(std::lrint(std::clamp(value,-1.0f,1.0f)*32768)),-32768,32767));};
-        for(unsigned i=0;i<2048;++i){kernel_.memory.device_store16(output+i*4,pcm(left[i]));kernel_.memory.device_store16(output+i*4+2,pcm(channels==1?left[i]:right[i]));}kernel_.result(0);
+        static thread_local PcmTrace tap;
+        const bool record=tap.begin("mpeg");
+        for(unsigned i=0;i<2048;++i){
+            const auto l=pcm(left[i]),r=pcm(channels==1?left[i]:right[i]);
+            if(record)tap.put(static_cast<std::int16_t>(l),static_cast<std::int16_t>(r));
+            kernel_.memory.device_store16(output+i*4,l);
+            kernel_.memory.device_store16(output+i*4+2,r);
+        }
+        kernel_.result(0);
     });
     bind(0x707B7629,"sceMpegFlushAllStream",[this]{auto* ctx=context();if(!ctx)return;auto& ring=rings_.at(ctx->ring);if(ring.putting)throw psprecomp::Error("MPEG flush during refill callback");ctx->parsed=ring.written;ctx->demux={};ctx->eof=ctx->flushed=ctx->drained=false;ctx->video.reset();ctx->audio.reset();ctx->pictures.clear();for(auto& [id,stream]:ctx->streams){stream.units.clear();stream.avc={};stream.atrac={};stream.consumed=ctx->parsed;}release_packets(*ctx);kernel_.result(0);});
 }

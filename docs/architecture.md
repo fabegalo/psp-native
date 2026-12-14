@@ -189,11 +189,6 @@ The same approval covers shared HLE for the required kernel and VSH services
 behind the original AOT dialog, PAF and slot-selection logic. Protected writes
 remain unavailable until verified.
 
-The maintainer also approved a separate opt-in audio experiment on 2026-12-13.
-`PSP_NATIVE_PRESERVE_VAG=1` retains displaced encoded blocks only for active
-SAS voices during disc writes. Guest memory stays live. Test refills and
-subsequent guest edits before considering any default change.
-
 ### A13: shared kernel startup services
 
 On 2026-12-13 the maintainer authorized extending shared kernel HLE for
@@ -362,10 +357,16 @@ movie players extrapolate. H.264 pictures and ATRAC PCM return through the share
 contracts. Original-media probes exercise ring wrap, AVC/ATRAC decoding and cleanup;
 they do not establish playback by the original game's movie loop. MPEG PCM streams,
 YCbCr output and additional decode modes remain unsupported.
+The approved disc-write retention experiment failed in gameplay, including
+new starts in reused banks. SAS reads live PSP memory. Mix timing and Q15
+gain follow the hardware observations documented in PPSSPP's SasAudio.cpp.
 SAS pitch uses a persistent 12-bit phase and two-tap linear interpolation across
 grains, pauses, loops and pitch changes. Initial key-on delay is modeled from
 reference observations; hardware timing and complete envelope arithmetic remain
-unqualified. Nonlinear/simple SAS envelopes, noise and reverb stop explicitly.
+unqualified. Maintainer approved a per-core SAS reverb DSP in the shared HLE.
+The wet return uses even frames at half rate, or both frames with the effect off.
+Preset response and tail timing still need hardware comparisons. Approved SimpleADSR parameters
+feed the same envelope engine. Noise synthesis remains unsupported.
 Full GE 3D/fragment rendering remains incomplete.
 The software GE handles initialization, stalls, transfers, clears, 2D rectangles and
 list control with physical address/stall aliases, two hardware CALL levels and
@@ -388,12 +389,15 @@ full float24 matrix/plane arithmetic, morphing, patches, antialiasing, compresse
 and precise hardware arithmetic/timing remain unqualified or explicitly unsupported.
 This is not full graphics or gameplay qualification.
 
-Windows PCM output mixes the eight PSP channels in small steps that follow the device
-playback position, a fixed 2,048 frames ahead, through eight 256-frame waveOut buffers.
-Taking samples frees channel room immediately, so blocking outputs stay at most two
-blocks ahead. Mixing per completed host buffer was rejected: Windows completes them in
-~10-20 ms batches, which emptied short channels and slowed audio-paced guest loops.
-Device time lost to a host stall is not mixed later. Keyboard/XInput feed controller
+The guest mixer reads one 64-frame DMA block per channel from PSP memory
+and accepts one parked writer per channel. The host consumes a bounded stereo
+S16 queue at 44.1 kHz. Maintainer approved comparing event-driven shared WASAPI
+(PSP_NATIVE_AUDIO_BACKEND=wasapi) with the default waveOut on the same queue.
+PSP_NATIVE_PCM_TRACE_DIR enables bounded diagnostic taps in a fresh directory,
+with an optional PSP_NATIVE_PCM_TRACE_START delay in seconds. Use
+scripts/pcm_metrics.py for levels and mix/device alignment. Rail hits alone
+do not prove clipping. Voice taps can span multiple key-ons.
+Keyboard/XInput feed controller
 sampling. Display reads physical VRAM. Kernel waits, controller sampling and vblank
 currently derive from one monotonic host clock, with a common vblank ratio. Calibrated
 hardware-cycle timing and performance remain unqualified. Firmware PSAR/module
