@@ -260,8 +260,9 @@ GeServices::Bounds GeServices::finish_geometry(unsigned arena){
 void GeServices::check_patch(const char* kind){
     const unsigned du=registers_[0x36]&255,dv=(registers_[0x36]>>8)&255;
     const auto type=registers_[0x12];
-    // Generated normals (lit patches) and patch culling (PCE, 0x26) are not modelled.
-    if(!du||!dv||(registers_[0x37]&3)||(registers_[0xd3]&1)||(type&0x60)||(registers_[0x17]&1)||
+    // Lit patches generate their normals, so control points with their own normals and patch
+    // culling (PCE, 0x26) are not modelled.
+    if(!du||!dv||(registers_[0x37]&3)||(registers_[0xd3]&1)||(type&0x60)||
        (registers_[0x26]&1)||((type>>11)&3)==3)
         unsupported(std::string("Unsupported GE ")+kind+" layout "+psprecomp::hex32(type)+" division "+
                     psprecomp::hex32(registers_[0x36])+" primitive "+psprecomp::hex32(registers_[0x37]));
@@ -299,13 +300,15 @@ template<class V> V blend_points(const V* const* points,const float* weights,uns
 // Basis weights of a cubic patch direction sampled `steps` times per segment:
 // each sample gives its first control index and four weights.
 // `param` is the global patch parameter (one unit per patch), used as the texture
-// coordinate when the control points carry none.
-struct PatchSamples {std::vector<unsigned> first;std::vector<std::array<float,4>> weights;std::vector<float> param;};
+// coordinate when the control points carry none; `slope` holds the basis derivatives
+// that give lit patches their generated normals.
+struct PatchSamples {std::vector<unsigned> first;std::vector<std::array<float,4>> weights,slope;std::vector<float> param;};
 PatchSamples bezier_samples(unsigned controls,unsigned steps){
     PatchSamples out;
     for(unsigned segment=0;segment+3<controls;segment+=3)for(unsigned i=segment?1:0;i<=steps;++i){
         const float t=float(i)/float(steps),s=1-t;
         out.first.push_back(segment);out.weights.push_back({s*s*s,3*t*s*s,3*t*t*s,t*t*t});out.param.push_back(float(segment/3)+t);
+        out.slope.push_back({-3*s*s,3*s*s-6*t*s,6*t*s-3*t*t,3*t*t});
     }
     return out;
 }
@@ -321,8 +324,9 @@ PatchSamples spline_samples(unsigned controls,unsigned edges,unsigned steps){
     for(int segment=0;segment<segments;++segment)for(unsigned i=segment?1:0;i<=steps;++i){
         const float x=float(segment)+float(i)/float(steps);
         const int k=std::min(segment+3,n-1);  // knot span [knot[k], knot[k+1])
-        float basis[4]{1},left[4]{},right[4]{};
+        float basis[4]{1},left[4]{},right[4]{},quadratic[3]{};
         for(int j=1;j<=3;++j){
+            if(j==3)std::copy_n(basis,3,quadratic);
             left[j]=x-knot[k+1-j];right[j]=knot[k+j]-x;float saved=0;
             for(int r=0;r<j;++r){
                 const float temp=basis[r]/(right[r+1]+left[j-r]);
@@ -331,11 +335,22 @@ PatchSamples spline_samples(unsigned controls,unsigned edges,unsigned steps){
             basis[j]=saved;
         }
         out.first.push_back(unsigned(k-3));out.weights.push_back({basis[0],basis[1],basis[2],basis[3]});out.param.push_back(x);
+        // C'(x) = sum 3 N(i,2)(x) (P(i) - P(i-1)) / (t(i+3) - t(i)) over the span's quadratic basis; clamped
+        // knots give zero-length intervals, whose terms vanish.
+        std::array<float,4> slope{};
+        for(int m=0;m<3;++m){
+            const int i=k-2+m;const float span=knot[i+3]-knot[i];
+            if(span<=0)continue;
+            const float term=3*quadratic[m]/span;slope[m+1]+=term;slope[m]-=term;
+        }
+        out.slope.push_back(slope);
     }
     return out;
 }
+// Lit patches take normals from the surface: cross(dP/du, dP/dv), normalized and reversed when the
+// patch facing (register 0x38) selects the other side.
 template<class V> std::vector<V> evaluate_patch(const std::vector<V>& controls,unsigned width,
-                                                const PatchSamples& u,const PatchSamples& v,bool generate_uv){
+                                                const PatchSamples& u,const PatchSamples& v,bool generate_uv,int normals=0){
     std::vector<V> grid;grid.reserve(u.first.size()*v.first.size());
     for(std::size_t j=0;j<v.first.size();++j)for(std::size_t i=0;i<u.first.size();++i){
         const V* points[16];float weights[16];
@@ -345,6 +360,17 @@ template<class V> std::vector<V> evaluate_patch(const std::vector<V>& controls,u
         }
         grid.push_back(blend_points(points,weights,16));
         if(generate_uv){grid.back().u=u.param[i];grid.back().v=v.param[j];}
+        if(normals){
+            float du[3]{},dv[3]{};
+            for(unsigned b=0;b<4;++b)for(unsigned a=0;a<4;++a){
+                const auto& p=*points[b*4+a];const float wu=u.slope[i][a]*v.weights[j][b],wv=u.weights[i][a]*v.slope[j][b];
+                du[0]+=wu*p.x;du[1]+=wu*p.y;du[2]+=wu*p.z;dv[0]+=wv*p.x;dv[1]+=wv*p.y;dv[2]+=wv*p.z;
+            }
+            float n[3]{du[1]*dv[2]-du[2]*dv[1],du[2]*dv[0]-du[0]*dv[2],du[0]*dv[1]-du[1]*dv[0]};
+            const float length=std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
+            const float scale=length>0?float(normals)/length:0;
+            grid.back().nx=n[0]*scale;grid.back().ny=n[1]*scale;grid.back().nz=n[2]*scale;
+        }
     }
     return grid;
 }
@@ -366,7 +392,7 @@ void GeServices::bezier(unsigned value) {
     ++draws;
     const auto controls=patch_controls(width*height);
     const auto u=bezier_samples(width,registers_[0x36]&255),v=bezier_samples(height,(registers_[0x36]>>8)&255);
-    patch_mesh(evaluate_patch(controls,width,u,v,!(registers_[0x12]&3)),unsigned(u.first.size()),unsigned(v.first.size()));
+    patch_mesh(evaluate_patch(controls,width,u,v,!(registers_[0x12]&3),patch_normals()),unsigned(u.first.size()),unsigned(v.first.size()));
 }
 // Command 0x06: u/v counts in bits 0-15, u/v edge types in bits 16-19.
 void GeServices::spline(unsigned value) {
@@ -377,7 +403,7 @@ void GeServices::spline(unsigned value) {
     ++draws;
     const auto controls=patch_controls(width*height);
     const auto u=spline_samples(width,(value>>16)&3,registers_[0x36]&255),v=spline_samples(height,(value>>18)&3,(registers_[0x36]>>8)&255);
-    patch_mesh(evaluate_patch(controls,width,u,v,!(registers_[0x12]&3)),unsigned(u.first.size()),unsigned(v.first.size()));
+    patch_mesh(evaluate_patch(controls,width,u,v,!(registers_[0x12]&3),patch_normals()),unsigned(u.first.size()),unsigned(v.first.size()));
 }
 void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
     const bool clear=registers_[0xd3]&1;

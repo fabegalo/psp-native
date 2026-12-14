@@ -28,7 +28,7 @@ struct AudioServices::State {
     PcmTrace mix_tap,device_tap;
     std::array<PcmTrace,8> inputs;
     // sceVaudio (vaudio.prx) settings; its ME-side ALC/effect output is not modelled.
-    int vaudio_alc{};
+    int vaudio_alc{},vaudio_effect{};
     bool vaudio_dirty{};
     static constexpr unsigned lead=2048;
     void render(Kernel& kernel){
@@ -246,6 +246,18 @@ AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_un
         if(state_->vaudio_alc!=int(mode)){state_->vaudio_alc=int(mode);state_->vaudio_dirty=true;}
         kernel_.result(0);
     });
+    // vaudio+0x350 (driver A3B71098; sceVaudioSetEffectType passes 0 as the second argument): effect
+    // types 0-4 under the vaudio semaphore, returning the second argument. A change marks the ME
+    // parameters dirty and, with no SRC output pending in the VSH, sets the audio volume offset.
+    auto effect=[this](unsigned type,unsigned value){
+        if(type>=5){kernel_.result(0x80000102);return;}
+        std::lock_guard lock(state_->mutex);
+        if(state_->vaudio_effect!=int(type))
+            throw psprecomp::Error("sceVaudio effect type change is not modelled: "+std::to_string(type));
+        kernel_.result(value);
+    };
+    kernel.bind("sceVaudio_driver",0xA3B71098,"sceVaudio_driver_A3B71098",[this,effect]{effect(kernel_.arg(0),kernel_.arg(1));});
+    kernel.bind("sceVaudio",0x346FBE94,"sceVaudioSetEffectType",[effect,this]{effect(kernel_.arg(0),0);});
     bind(0xB7E1D8E7,"sceAudioChangeChannelVolume",[this]{
         const auto index=kernel_.arg(0),left=kernel_.arg(1),right=kernel_.arg(2);std::lock_guard lock(state_->mutex);
         if(!AudioChannel::valid_gain(left)||!AudioChannel::valid_gain(right)){kernel_.result(0x8026000b);return;}

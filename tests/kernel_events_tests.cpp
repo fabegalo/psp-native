@@ -20,7 +20,7 @@ void resume(psprecomp::Runtime& runtime,psprecomp::AllegrexContext& cpu) {
     require(cpu.gpr[2]==(irq?77u:0u));runtime.stop("event resumed");
 }
 void test(unsigned mode) {
-    irq=mode==1;sleep_cb=mode==3;calls=0;notify_argument=mode==2?1:123;psprecomp::Runtime runtime;
+    irq=mode==1;sleep_cb=mode==3;calls=0;notify_argument=mode==2||mode==6?1:mode==7?0x111:123;psprecomp::Runtime runtime;
     auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
     runtime.register_function(0x08804000,&resume,"resume");runtime.register_function(0x08804010,&callback,"callback");
     pspnative::Kernel owner(runtime,image,0x08804000);kernel=&owner;owner.boot(0x08804000,"test");
@@ -42,6 +42,27 @@ void test(unsigned mode) {
     cpu.gpr[16]=0xdeadbeef;unsigned pumps=0;bool delivered=false;
     std::optional<pspnative::DeviceServices> devices;
     if(mode==4)devices.emplace(owner,true);
+    if(mode==6){
+        // Without a disc sceUmdActivate still succeeds and the drive notifies "not present" (1).
+        devices.emplace(owner,false);const std::string disc="disc0:",other="disc1:";
+        runtime.memory().copy_in(0x08804220,std::span(reinterpret_cast<const std::uint8_t*>(disc.c_str()),disc.size()+1));
+        runtime.memory().copy_in(0x08804230,std::span(reinterpret_cast<const std::uint8_t*>(other.c_str()),other.size()+1));
+        auto activate=[&](unsigned mode_arg,unsigned name){cpu.gpr[4]=mode_arg;cpu.gpr[5]=name;runtime.invoke_import("sceUmdUser",0xC6183D47,cpu);return cpu.gpr[2];};
+        require(activate(3,0x08804220)==0x80010016&&activate(1,0x08804230)==0x80010016&&activate(1,0)==0x80010016);
+        cpu.gpr[4]=id;runtime.invoke_import("sceUmdUser",0xAEE7404D,cpu);require(cpu.gpr[2]==0);
+        require(activate(1,0x08804220)==0);
+    }
+    if(mode==7){
+        // usb.prx: the bus driver starts once and a registered state callback hears 0x111 without a cable.
+        devices.emplace(owner,false);const std::string bus="USBBusDriver",storage="USBStor";
+        runtime.memory().copy_in(0x08804220,std::span(reinterpret_cast<const std::uint8_t*>(bus.c_str()),bus.size()+1));
+        runtime.memory().copy_in(0x08804240,std::span(reinterpret_cast<const std::uint8_t*>(storage.c_str()),storage.size()+1));
+        auto usb=[&](unsigned nid,unsigned arg){cpu.gpr[4]=arg;cpu.gpr[5]=0;cpu.gpr[6]=0;runtime.invoke_import("sceUsb",nid,cpu);return cpu.gpr[2];};
+        require(usb(0xAE5DE6AF,0x08804240)==0x80243007&&usb(0xC2464FA0,0x08804220)==0x80243001&&usb(0xAE5DE6AF,0)==0x80000103);
+        require(usb(0xAE5DE6AF,0x08804220)==0&&usb(0xAE5DE6AF,0x08804220)==0x80243001);
+        require(usb(0x8BFC3DE8,0x12345)==0x80243002&&usb(0x89DE0DC5,id)==0x80243002);
+        require(usb(0x8BFC3DE8,id)==0&&usb(0x8BFC3DE8,id)==0x80243003);
+    }
     unsigned fpl{},fpl_data{};
     if(mode==5){
         fpl_data=owner.allocate(256);runtime.memory().store32(fpl_data,0x6c7066);runtime.memory().store32(fpl_data+4,0);
@@ -97,4 +118,4 @@ void umd_timeout() {
     cpu.gpr[4]=1;runtime.invoke_import("sceUmdUser",0x8EF08FCE,cpu);require(cpu.gpr[2]==0&&!runtime.stopped());
 }
 }
-int main(){try{for(unsigned mode=0;mode<6;++mode)test(mode);umd_timeout();std::cout<<"Callbacks, sleep/wakeup, ready FPL/UMD waits, UMD timeout, Memory Stick insertion and IRQs preserve the original thread context\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{for(unsigned mode=0;mode<8;++mode)test(mode);umd_timeout();std::cout<<"Callbacks, sleep/wakeup, ready FPL/UMD waits, discless UMD activation, USB state callback, UMD timeout, Memory Stick insertion and IRQs preserve the original thread context\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -177,6 +177,14 @@ int main(){try{
         require(std::filesystem::file_size(root/"ms0"/"FINAL"/"check.bin")==4);
         require(rename_entry("ms0:/FINAL","NEW")==0);
         path("flash0:/NEW");require(call(0x06A70004,{name,0777})==0x8001001e);
+        {
+            // flash1 is writable FAT on its console overlay; the extracted original stays untouched.
+            std::filesystem::create_directories(root/"F1"/"vsh"/"theme");std::filesystem::create_directories(root/"flash1");
+            storage.mount_flash1(root/"F1",root/"flash1");
+            path("flash1:/vsh/theme");require(call(0x06A70004,{name,0777})==0x80010011);
+            path("flash1:/vsh/new");require(call(0x06A70004,{name,0777})==0);
+            require(std::filesystem::is_directory(root/"flash1"/"vsh"/"new")&&!std::filesystem::exists(root/"F1"/"vsh"/"new"));
+        }
         path("ms0:/../disc.iso");require(call(0xB29DDF9C,{name})==0x80010002);
         path("ms0:");m.store32(result,data);require(call(0x54F5FB11,{name,0x02425818,result,4,0,0})==0&&m.load32(data+4)<=m.load32(data)&&m.load32(data+12)==512&&m.load32(data+16)==64);
         path("msstor0p1:/");

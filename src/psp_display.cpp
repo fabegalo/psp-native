@@ -54,7 +54,8 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
     intr(0xCA04A2B9,"sceKernelRegisterSubIntrHandler",[this]{
         const auto interrupt=kernel_.arg(0),sub=kernel_.arg(1),entry=kernel_.arg(2);
         if(interrupt!=30)throw psprecomp::Error("Unimplemented subinterrupt source "+psprecomp::hex32(interrupt));
-        if(sub>15){kernel_.result(0x80020065);return;}if(!kernel_.machine.has_function(entry)){kernel_.machine.stop("Unprepared vblank interrupt handler");return;}
+        // display_01g+0x3AC0 registers VBLANK with 32 subinterrupts.
+        if(sub>31){kernel_.result(0x80020065);return;}if(!kernel_.machine.has_function(entry)){kernel_.machine.stop("Unprepared vblank interrupt handler");return;}
         if(handlers_.contains(sub)){kernel_.result(0x80020067);return;}
         handlers_[sub]={entry,kernel_.arg(3),kernel_.machine.cpu().gpr[28],false};kernel_.result(0);
     });

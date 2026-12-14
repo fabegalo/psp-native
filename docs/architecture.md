@@ -367,6 +367,9 @@ The third patch sends targets absent from the prepared entry map through exact
 native lookup with their original PC; it never names a nonexistent C++ unit or
 falls back to interpreting instructions. An unresolved target remains an explicit
 runtime stop. These patches repair shared code generation, not game logic.
+Function-pointer discovery also follows a LUI half kept across conditional branches
+and calls (in s0-s8, which the Allegrex ABI preserves) through a bounded path walk;
+PAF registers handlers that way after intervening calls.
 The legacy `prepare.ps1` uses `/O2` by default. Automatic preparation in the launcher
 and Python CLI prefers verified Release output, then verified Diagnostic output.
 Cold automatic builds use Diagnostic (`/Od /Ob0` on MSVC, 32 generated files per
@@ -628,7 +631,12 @@ See the [command contract](testing.md#controller-automation).
 UMD file I/O reads the inspected original ISO without mounting or modifying it.
 Async open/read/seek/close use queued operations, explicit 64-bit completion results,
 busy/error states and kernel device/CB waits. Completion follows actual host I/O;
-UMD mechanical latency is not calibrated. Initial Memory Stick directory and insert
+UMD mechanical latency is not calibrated. Without a disc, `sceUmdActivate` follows
+mediaman/umdman: it returns 0 and the drive notifies the UMD callback "not present";
+the VSH media detection waits for that notification. USB has no host cable: the
+usb.prx bus driver starts and stops and its one state callback hears 0x111
+(deactivated, no cable, no connection); class drivers stop explicitly.
+Initial Memory Stick directory and insert
 callback services use the local model-specific state folder and actual host capacity.
 This folder-backed volume is not a certified physical card geometry. Full file
 writes, savedata utility requests and save/reload remain required. Savedata status

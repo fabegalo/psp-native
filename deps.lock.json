@@ -573,6 +573,22 @@
               "after_sha256": "eabb3a0236959b169175133ceaf25c4b63448cf0b26bfc591c8325a99f696c09"
             }
           ]
+        },
+        {
+          "path": "patches/psprecomp/0036-callee-saved-code-pointers.patch",
+          "sha256": "34e2b28ea9c2c5bd46a4bb70ae39d81f4f2fc96992a964267cef9cffa0436009",
+          "files": [
+            {
+              "path": "src/program_analysis.cpp",
+              "before_sha256": "797e5db7fcc07c30d5d98fcce0c983d22277a756b82c13b7e5638e4353b2708c",
+              "after_sha256": "01330e871f588c44efd246054b261cd0326f40e25c7ca79584ace9a43a745970"
+            },
+            {
+              "path": "tests/test_main.cpp",
+              "before_sha256": "eabb3a0236959b169175133ceaf25c4b63448cf0b26bfc591c8325a99f696c09",
+              "after_sha256": "de415f61fc9b3ef4ba58963d5fa8f719fc99a76f1533318bb5a19ca5234c2483"
+            }
+          ]
         }
       ],
       "source_sha256": {
@@ -594,10 +610,10 @@
         "src/elf32.cpp": "5f218311708e3c9bf9ec161b7b3b4a7e3e41c59d59402cf7325970ed62b04991",
         "src/guest_memory.cpp": "98d1b53990959aec7be84dc43b79eec4528faa0bce708af6c445221836eac510",
         "src/nid_registry.cpp": "e2a46eb4b24c010e8d17ec64c3939396ea29a0d60feee2879322f2524956bcf6",
-        "src/program_analysis.cpp": "797e5db7fcc07c30d5d98fcce0c983d22277a756b82c13b7e5638e4353b2708c",
+        "src/program_analysis.cpp": "01330e871f588c44efd246054b261cd0326f40e25c7ca79584ace9a43a745970",
         "src/runtime.cpp": "8a3efc70f5afdbb2fd7b262916d535cf12b8040d27b0f291cc67468706fb2e6a",
         "src/sha256.cpp": "9e6a495ecdd79cc380b9a028b0b5b35445a055351d535cde0155d274f49e5d27",
-        "tests/test_main.cpp": "eabb3a0236959b169175133ceaf25c4b63448cf0b26bfc591c8325a99f696c09",
+        "tests/test_main.cpp": "de415f61fc9b3ef4ba58963d5fa8f719fc99a76f1533318bb5a19ca5234c2483",
         "tools/analyzer_main.cpp": "389b7a13f1c62784c0e8c12a4aed213e6446cb70861098e1b9ef0fd36c6da516",
         "tools/codegen_main.cpp": "b8e5aa79fbc74fe36394da5de6b7225fb379508109ef2a57859b874c16dc73f3",
         "tools/dump_function.cpp": "fe444745472037ad61dec2e4924822b8028168dd87b4c2210afe495fbb5c2eda"

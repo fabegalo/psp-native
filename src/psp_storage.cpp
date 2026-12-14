@@ -428,8 +428,10 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
     bind(0x06A70004,"sceIoMkdir",[this]{
         const auto name=absolute_path(kernel_.memory.read_c_string(kernel_.arg(0),1024));
         const auto device=fold(name.substr(0,name.find(':')));
-        if(device!="MS0"&&device!="FATMS0"){kernel_.result(read_only);return;}
-        const auto path=memory_stick_path(name);
+        // flash1 is a writable FAT partition (its console-local overlay); flash0 is mounted read-only.
+        const bool flash1=device=="FLASH1"&&!flash1_root_.empty();
+        if(device!="MS0"&&device!="FATMS0"&&!flash1){kernel_.result(read_only);return;}
+        const auto path=flash1?mounted_path(name):memory_stick_path(name);
         std::error_code ec;
         if(std::filesystem::create_directory(path,ec)){kernel_.result(0);return;}
         if(!ec||ec==std::errc::file_exists){kernel_.result(0x80010011);return;}

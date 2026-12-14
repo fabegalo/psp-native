@@ -311,6 +311,8 @@ private:
     std::vector<Vertex> patch_controls(unsigned count);
     // Tessellates a grid of evaluated patch points (row-major, columns x rows) into triangle strips.
     void patch_mesh(const std::vector<Vertex>& grid,unsigned columns,unsigned rows);
+    // 0 unlit, else +1 or -1 by patch facing (register 0x38): the sign of generated patch normals.
+    int patch_normals() const {return (registers_[0x17]&1)&&!(registers_[0x12]&(1u<<23))?((registers_[0x38]&1)?-1:1):0;}
     void check_patch(const char* kind);
     void draw_line(const RasterLine& line,const FragmentState& fragments,const TextureState& textures,int min_x,int min_y,int max_x,int max_y,RasterCounters& counts);
     // Lighting vectors that depend only on registers and matrices, normalized at their first use in a draw (where

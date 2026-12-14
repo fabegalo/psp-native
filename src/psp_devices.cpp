@@ -495,6 +495,12 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     supply(0x87440F5E,"scePowerIsPowerOnline",[this]{return (power_flags_&0x1000)?1u:0u;});
     supply(0x1E490401,"scePowerIsBatteryCharging",[]{return 0u;});
     supply(0xD3075926,"scePowerIsLowBattery",[]{return 0u;});
+    // power_01g+0x582C: never while sceSysconIsAcSupplied reports the adapter; on battery it compares
+    // the remaining charge with the suspend threshold.
+    supply(0x78A1A796,"scePowerIsSuspendRequired",[this]{
+        if(!(power_flags_&0x1000))throw psprecomp::Error("scePowerIsSuspendRequired on battery is not modelled");
+        return 0u;
+    });
     supply(0x2085D15D,"scePowerGetBatteryLifePercent",[this]{return power_flags_&0x7f;});
     // power_01g: level 4 on AC, 3 on battery; the per-unit limit applies only while WLAN is active.
     supply(0x442BFBAC,"scePowerGetBacklightMaximum",[this]{return (power_flags_&0x1000)?4u:3u;});
@@ -555,11 +561,44 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     umd(0x46EBB729,"sceUmdCheckMedium",[this]{kernel_.result(disc_present_?1:0);});
     umd(0x6B4A146C,"sceUmdGetDriveStat",[this]{kernel_.result(umd_state());});
     umd(0x20628E6F,"sceUmdGetErrorStat",[this]{kernel_.result(umd_error_);});
+    // mediaman+0xA0C accepts modes 1 and 2 on "disc0:" (else 0x80010016) and returns 0 with or without a
+    // disc. umdman's hook (+0x9FD0) notifies the UMD callback: mode 2 with 2 or 1 at once, mode 1 after its
+    // drive thread has detected the medium (1 without a disc). The VSH waits for that notification.
     umd(0xC6183D47,"sceUmdActivate",[this]{
-        const auto mode=kernel_.arg(0);const auto target=kernel_.memory.read_c_string(kernel_.arg(1),32);
-        if(mode!=1||target!="disc0:"){kernel_.result(0x80000107);return;}
-        if(!disc_present_){kernel_.result(0x80210001);return;}
-        const bool changed=!disc_active_;disc_active_=true;if(changed&&umd_callback_)kernel_.notify(umd_callback_,umd_state());kernel_.result(0);
+        const auto mode=kernel_.arg(0),name=kernel_.arg(1);
+        bool disc0=name&&!(name&0x80000000);
+        for(unsigned i=0;disc0&&i<7;++i)disc0=kernel_.memory.load8(name+i)==static_cast<std::uint8_t>("disc0:"[i]);
+        if(mode-1>1||!disc0){kernel_.result(0x80010016);return;}
+        if(mode==1&&disc_present_)disc_active_=true;
+        if(umd_callback_)kernel_.notify(umd_callback_,mode==1?umd_state():disc_present_?2u:1u);
+        kernel_.result(0);
+    });
+    // usb.prx+0x78B4/+0x7B3C: "USBBusDriver" starts and stops the bus (0x80243001 when already in that state);
+    // other names are class drivers registered by modules such as usbstor, which need the bus (0x80243007).
+    auto usb_driver=[this](bool start){
+        const auto name=kernel_.arg(0);
+        if(!name||(name&0x80000000)){kernel_.result(0x80000103);return;}
+        const auto driver=kernel_.memory.read_c_string(name,256);
+        if(driver.compare(0,12,"USBBusDriver")==0){
+            if(usb_bus_started_==start){kernel_.result(0x80243001);return;}
+            usb_bus_started_=start;kernel_.result(0);return;
+        }
+        if(!usb_bus_started_){kernel_.result(0x80243007);return;}
+        throw psprecomp::Error("USB class driver is not modelled: "+driver);
+    };
+    kernel.bind("sceUsb",0xAE5DE6AF,"sceUsbStart",[usb_driver]{usb_driver(true);});
+    kernel.bind("sceUsb",0xC2464FA0,"sceUsbStop",[usb_driver]{usb_driver(false);});
+    // usb.prx+0x448/+0x538 register and unregister the one state callback; registering notifies the state.
+    kernel.bind("sceUsb",0x8BFC3DE8,"sceUsb_8BFC3DE8",[this]{
+        const auto callback=kernel_.arg(0);
+        if(!kernel_.has_callback(callback)){kernel_.result(0x80243002);return;}
+        if(usb_callback_){kernel_.result(0x80243003);return;}
+        usb_callback_=callback;kernel_.notify(callback,0x111);kernel_.result(0);
+    });
+    kernel.bind("sceUsb",0x89DE0DC5,"sceUsb_89DE0DC5",[this]{
+        const auto callback=kernel_.arg(0);
+        if(callback&0x80000000||usb_callback_!=callback){kernel_.result(0x80243002);return;}
+        usb_callback_.reset();kernel_.result(0);
     });
     auto wait_umd=[this](bool timed,bool callbacks){
         const auto mask=kernel_.arg(0);if(!(mask&0x3b)){kernel_.result(0x80010016);return;}

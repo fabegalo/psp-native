@@ -1,0 +1,178 @@
+--- a/src/program_analysis.cpp
++++ b/src/program_analysis.cpp
+@@ -264,22 +264,71 @@
+     // Function pointers are frequently assembled immediately before an API call,
+     // including in the call's delay slot. A global block boundary can split the
+     // LUI from that final ADDIU/ORI when the surrounding code has overlapping
+-    // entry points. Scan a short straight-line window from every LUI as a
++    // entry points. Scan a short window from every LUI as a
+     // conservative, architecture-wide supplement. Only values inside executable
+     // ranges become seeds, so data addresses and ordinary constants are ignored.
+-    auto follow = [&](std::uint32_t pc, ConstantState &constants) {
+-        for (std::size_t count = 0; count < 24u && is_executable_address(ranges, pc); ++count) {
+-            const auto decoded = decode_allegrex(memory.load32(pc));
+-            propagate_constant(decoded, pc, constants, seeds, ranges);
+-            if (decoded.has_delay_slot()) {
+-                if (is_executable_address(ranges, pc + 4u)) {
+-                    const auto slot = decode_allegrex(memory.load32(pc + 4u));
+-                    propagate_constant(slot, pc + 4u, constants, seeds, ranges);
+-                }
+-                break;
+-            }
+-            if (decoded.is_control_flow()) break;
+-            pc += 4u;
++    // A compiler may also keep the LUI half in a register across branches and
++    // calls before completing the pointer, so the window explores the paths from
++    // the LUI under a bounded budget: both successors of a conditional branch (a
++    // likely branch runs its delay slot only when taken), direct jumps, and calls,
++    // after which only the registers the Allegrex ABI preserves (s0-s8, gp, sp)
++    // keep their values. A path ends at any other transfer, after 96
++    // instructions, or once no register holds a constant.
++    auto follow = [&](std::uint32_t start_pc, const ConstantState &start_constants) {
++        struct Path { std::uint32_t pc; ConstantState constants; std::size_t count; };
++        auto live = [](const ConstantState &constants) {
++            for (std::uint32_t reg = 1u; reg < 31u; ++reg) if (constants[reg]) return true;
++            return false;
++        };
++        auto delay_slot = [&](std::uint32_t pc, ConstantState &constants) {
++            if (!is_executable_address(ranges, pc + 4u)) return;
++            propagate_constant(decode_allegrex(memory.load32(pc + 4u)), pc + 4u, constants, seeds, ranges);
++        };
++        std::vector<Path> paths{{start_pc, start_constants, 0u}};
++        std::size_t budget = 512u;
++        while (!paths.empty()) {
++            auto path = std::move(paths.back());
++            paths.pop_back();
++            auto &constants = path.constants;
++            while (budget && path.count < 96u && is_executable_address(ranges, path.pc) && (!path.count || live(constants))) {
++                --budget;
++                ++path.count;
++                const auto pc = path.pc;
++                const auto decoded = decode_allegrex(memory.load32(pc));
++                propagate_constant(decoded, pc, constants, seeds, ranges);
++                if (!decoded.has_delay_slot()) {
++                    if (decoded.is_control_flow()) break;
++                    path.pc += 4u;
++                    continue;
++                }
++                const auto kind = decoded.kind;
++                const bool link = kind == OpcodeKind::Bltzal || kind == OpcodeKind::Bgezal ||
++                                  kind == OpcodeKind::Bltzall || kind == OpcodeKind::Bgezall;
++                if (is_conditional_branch(kind) && !link) {
++                    const bool likely = kind == OpcodeKind::Beql || kind == OpcodeKind::Bnel ||
++                        kind == OpcodeKind::Blezl || kind == OpcodeKind::Bgtzl || kind == OpcodeKind::Bltzl ||
++                        kind == OpcodeKind::Bgezl || kind == OpcodeKind::Bc1fl || kind == OpcodeKind::Bc1tl ||
++                        kind == OpcodeKind::Bvfl || kind == OpcodeKind::Bvtl;
++                    Path taken{branch_target(pc, decoded), constants, path.count};
++                    delay_slot(pc, taken.constants);
++                    paths.push_back(std::move(taken));
++                    if (!likely) delay_slot(pc, constants);
++                    path.pc += 8u;
++                    continue;
++                }
++                delay_slot(pc, constants);
++                if (kind == OpcodeKind::J) {
++                    path.pc = direct_jump_target(pc, decoded);
++                    continue;
++                }
++                if (kind != OpcodeKind::Jal && !(kind == OpcodeKind::Jalr && decoded.rd == 31u)) break;
++                ConstantState preserved{};
++                clear_all_constants(preserved);
++                for (const std::uint32_t reg : {16u, 17u, 18u, 19u, 20u, 21u, 22u, 23u, 28u, 29u, 30u})
++                    preserved[reg] = constants[reg];
++                constants = preserved;
++                path.pc += 8u;
++            }
+         }
+     };
+     for (const auto &range : ranges) {
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -576,8 +576,21 @@
+ #endif
+ }
+ 
+-static std::vector<std::uint8_t> make_function_pointer_test_elf() {
+-    std::vector<std::uint8_t> bytes(0xB0u, 0u);
++static const std::vector<std::uint32_t> kFunctionPointerCode = {
++    0x3C080880u, // lui   t0, 0x0880
++    0x25054020u, // addiu a1, t0, 0x4020 -> executable callback pointer
++    0x03E00008u, // jr ra
++    0x00000000u, // nop
++    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
++    0x24020007u, // callback: addiu v0, zero, 7
++    0x03E00008u, // jr ra
++    0x00000000u, // nop
++    0x00000000u,
++};
++
++static std::vector<std::uint8_t> make_function_pointer_test_elf(const std::vector<std::uint32_t> &code = kFunctionPointerCode) {
++    const auto code_size = static_cast<std::uint32_t>(code.size() * 4u);
++    std::vector<std::uint8_t> bytes(0x80u + code_size, 0u);
+     bytes[0] = 0x7Fu; bytes[1] = 'E'; bytes[2] = 'L'; bytes[3] = 'F';
+     bytes[4] = 1u; bytes[5] = 1u; bytes[6] = 1u;
+     put16(bytes, 16u, 2u);
+@@ -594,23 +607,12 @@
+     put32(bytes, 56u, 0x80u);
+     put32(bytes, 60u, 0x08804000u);
+     put32(bytes, 64u, 0x08804000u);
+-    put32(bytes, 68u, 0x30u);
+-    put32(bytes, 72u, 0x30u);
++    put32(bytes, 68u, code_size);
++    put32(bytes, 72u, code_size);
+     put32(bytes, 76u, 5u);
+     put32(bytes, 80u, 16u);
+ 
+-    const std::uint32_t code[] = {
+-        0x3C080880u, // lui   t0, 0x0880
+-        0x25054020u, // addiu a1, t0, 0x4020 -> executable callback pointer
+-        0x03E00008u, // jr ra
+-        0x00000000u, // nop
+-        0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+-        0x24020007u, // callback: addiu v0, zero, 7
+-        0x03E00008u, // jr ra
+-        0x00000000u, // nop
+-        0x00000000u,
+-    };
+-    for (std::size_t i = 0; i < std::size(code); ++i) put32(bytes, 0x80u + i * 4u, code[i]);
++    for (std::size_t i = 0; i < code.size(); ++i) put32(bytes, 0x80u + i * 4u, code[i]);
+     return bytes;
+ }
+ 
+@@ -622,6 +624,36 @@
+     const auto it = program.seeds.find(0x08804020u);
+     require(it != program.seeds.end(), "Materialized executable pointer was not discovered");
+     require(it->second == "materialized_code_pointer", "Materialized executable pointer source was not classified");
++
++    // The LUI half kept in s0 survives a conditional branch and an intervening
++    // call; one kept in t0 does not survive the call.
++    for (const bool callee_saved : {true, false}) {
++        const std::vector<std::uint32_t> code = {
++            callee_saved ? 0x3C100880u : 0x3C080880u, // lui   s0|t0, 0x0880
++            0x10800002u,                              // beq   a0, zero, 0x08804010
++            0x00000000u,                              // nop
++            0x00000000u,                              // nop
++            0x0E20100Cu,                              // jal   0x08804030
++            0x00000000u,                              // nop
++            callee_saved ? 0x26054040u : 0x25054040u, // addiu a1, s0|t0, 0x4040
++            0x03E00008u,                              // jr ra
++            0x00000000u,                              // nop
++            0x00000000u, 0x00000000u, 0x00000000u,
++            0x03E00008u,                              // helper: jr ra
++            0x00000000u,                              // nop
++            0x00000000u, 0x00000000u,
++            0x24020007u,                              // callback: addiu v0, zero, 7
++            0x03E00008u,                              // jr ra
++            0x00000000u,                              // nop
++            0x00000000u,
++        };
++        auto across = psprecomp::Elf32Image::from_bytes(make_function_pointer_test_elf(code), "function_pointer_call.elf");
++        psprecomp::GuestMemory call_memory;
++        (void)across.load_and_relocate(call_memory, psprecomp::kDefaultPspUserLoadBase);
++        const auto call_program = psprecomp::analyze_program(across, call_memory, psprecomp::kDefaultPspUserLoadBase);
++        require(call_program.seeds.contains(0x08804040u) == callee_saved,
++                callee_saved ? "Callee-saved pointer half was lost across a call" : "Caller-saved pointer half survived a call");
++    }
+ }
+ 
+ static void test_vfpu_branch_cfg_discovery() {

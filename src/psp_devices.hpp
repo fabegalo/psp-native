@@ -41,6 +41,10 @@ private:
     std::array<unsigned,16> power_callbacks_{};
     unsigned power_locks_{},power_flags_{0x1000|0x80|100},umd_callback_{},umd_error_{};
     bool disc_present_{},disc_active_{};
+    // usb.prx without a cable: the bus driver can start and stop, its state stays 0x111 (deactivated, cable
+    // disconnected, no connection) and one state callback may be registered.
+    bool usb_bus_started_{};
+    std::optional<unsigned> usb_callback_;
     std::array<int,10> system_parameters_{0,0,0,1,2,0,0,0,1,1};
     // sceRtcSetConf words; original rtc local time is UTC plus words 2 and 3 in minutes.
     std::optional<std::array<unsigned,4>> rtc_conf_;

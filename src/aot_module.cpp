@@ -54,9 +54,7 @@ unsigned AotModules::load(const AotArtifact& a){
     if(!size||a.base<0x08000000||!kernel.memory.contains(a.base,size))throw Error("Unavailable PRX range");
     if(user){
         auto free=kernel.free_.upper_bound(a.base);
-        if(free==kernel.free_.begin())throw Error("Unavailable PRX range");
-        --free;
-        if(std::uint64_t(a.base)+size>std::uint64_t(free->first)+free->second){
+        if(free==kernel.free_.begin()||std::uint64_t(a.base)+size>std::uint64_t(std::prev(free)->first)+std::prev(free)->second){
             // Name the free user blocks so an offline base can be chosen from the guest's real layout.
             std::string blocks;
             for(const auto& [start,bytes]:kernel.free_)if(bytes>=size)blocks+=" "+psprecomp::hex32(start)+"+"+psprecomp::hex32(bytes);
@@ -322,7 +320,13 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
         const auto path=kernel.memory.read_c_string(kernel.arg(0),1024);
         const auto option=kernel.arg(2);
         auto it=firmware.find(path);
-        if(it==firmware.end())throw Error("No verified offline PRX for "+path);
+        if(it==firmware.end()){
+            // Name the requested placement and the free user blocks so an offline base can be chosen.
+            std::string blocks;
+            for(const auto& [start,bytes]:kernel.free_)blocks+=" "+psprecomp::hex32(start)+"+"+psprecomp::hex32(bytes);
+            const bool high=option&&kernel.memory.contains(option,20)&&kernel.memory.load8(option+16);
+            throw Error("No verified offline PRX for "+path+" ("+(high?"high":"low")+" placement; free:"+blocks+")");
+        }
         const auto& artifact=it->second;
         const auto part=partition(artifact.base);
         // Partition ids may be 0 (the VSH default, partition 2). The low/high position

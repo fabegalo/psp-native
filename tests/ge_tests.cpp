@@ -88,6 +88,21 @@ int main(){try{
     memory.dcache_range(vertices,112,true,false);
     cursor=list;command(1,vertices&0xffffff);command(0x12,0x1fc);fp(0x42,1);fp(0x45,1);command(0x4c,0);command(0x17,1);command(0x18,1);command(0x53,0);command(0x54,0);command(0x55,0);command(0x56,0xffffff);command(0x57,0);command(0x58,255);command(0x5c,0);command(0x5d,255);command(0x5f,0);fp(0x63,0);fp(0x64,0);fp(0x65,1);command(0x8f,0);command(0x90,0x0000ff);command(0x91,0);command(4,(4<<16)|4);command(15,0);command(12,0);submit();
     require((memory.device_load32(0x04000000)&0xffffff)==0xff);
+    {
+        // A lit patch without vertex normals lights with its surface normal, cross(dP/du, dP/dv) = +z here,
+        // reversed by patch facing (0x38): facing away it keeps only the (black) ambient term.
+        constexpr unsigned controls=0x08904000;
+        for(unsigned i=0;i<16;++i){
+            memory.store32(controls+16*i,0xffffffff);memory.store32(controls+16*i+4,std::bit_cast<unsigned>(-1+2*float(i%4)/3));
+            memory.store32(controls+16*i+8,std::bit_cast<unsigned>(-1+2*float(i/4)/3));memory.store32(controls+16*i+12,std::bit_cast<unsigned>(1.0f));
+        }
+        memory.dcache_range(controls,256,true,false);
+        for(const auto [facing,expected]:{std::pair{1u,0u},{0u,0xffu},{1u,0u}}){
+            cursor=list;command(1,controls&0xffffff);command(0x12,0x19c);command(0x36,0x101);command(0x37,0);command(0x38,facing);
+            command(5,0x404);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==expected);
+        }
+        cursor=list;command(0x38,0);command(0x12,0x1fc);command(15,0);command(12,0);submit();
+    }
     // Each directional light keeps its own per-draw vectors: the light facing away adds nothing from either slot.
     for(unsigned facing:{1u,0u}){
         cursor=list;command(1,vertices&0xffffff);command(0x19,1);command(0x60,0);
