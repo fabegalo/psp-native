@@ -10,6 +10,20 @@ struct AudioChannel {
     unsigned samples{},format{},pending{},left{32768},right{32768},address{},stride{};
     // The kernel owns the parked request. Cancellation frees the slot too.
     std::weak_ptr<int> waiter;
+    static bool valid_gain(unsigned gain) {
+        return gain<=0xffff || static_cast<int>(gain)<0;
+    }
+    void set_gain(unsigned l,unsigned r) {
+        if(static_cast<int>(l)>=0)left=l;
+        if(static_cast<int>(r)>=0)right=r;
+    }
+    unsigned configure(unsigned value) {
+        if(address||!waiter.expired())return 0x80260002;
+        if(!reserved)return 0x80260008;
+        if(value!=0&&value!=0x10)return 0x80260007;
+        format=value;
+        return 0;
+    }
     unsigned rest(bool short_name) const {
         return (address||short_name?pending:0)+(waiter.expired()?0:samples);
     }

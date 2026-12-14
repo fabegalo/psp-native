@@ -22,17 +22,21 @@ def measure(raw):
 def compare(mix, device):
     # Capture may start with earlier frames queued. Match a non-silent
     # block, then check the entire common suffix including any silence.
-    for i in range(0, min(len(mix), 44100 * 4), 4096):
+    for i in range(0, len(mix), 4096):
         key = mix[i:i + 4096]
         if len(key) < 4096 or len(set(key)) < 16:
             continue
-        pos = device.find(key, 0, i + 4 * 8192)
+        pos = device.find(key, max(0, i - 4 * 8192), i + 4 * 8192 + len(key))
         if pos < 0 or pos % 4:
             continue
         shift = pos - i
         a, b = mix[max(-shift, 0):], device[max(shift, 0):]
         n = min(len(a), len(b))
-        return f"offset_frames={shift//4} compared={n//4} identical={a[:n] == b[:n]}"
+        result = f"offset_frames={shift//4} compared={n//4}"
+        if a[:n] == b[:n]:
+            return result + " identical=True"
+        frame = next(j for j in range(0, n, 4) if a[j:j+4] != b[j:j+4]) // 4
+        return result + f" identical=False first_mix_frame={frame + max(0, -shift//4)}"
     return "No reliable alignment"
 
 

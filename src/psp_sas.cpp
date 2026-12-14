@@ -133,8 +133,11 @@ void SasServices::mix(bool with_mix) {
         }
         if(!v.active)v.envelope=0;
     }
+    static thread_local PcmTrace dry,wet;
+    if(dry.begin("dry"))for(unsigned i=0;i<state->grain*2;i+=2)dry.put(stereo[i],stereo[i+1]);
     if(state->wet)state->reverb.process(state->effect,state->delay,state->feedback,state->effect_volume,
                                          send.data(),stereo.data(),state->grain);
+    if(wet.begin("postfx"))for(unsigned i=0;i<state->grain*2;i+=2)wet.put(stereo[i],stereo[i+1]);
     // Finish all source reads before publishing the grain, even when an
     // input shares memory with the destination. Clip only the final sum.
     for(unsigned i=0;i<state->grain*2;++i){

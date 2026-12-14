@@ -232,12 +232,13 @@ AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_un
     bind(0x95FD0C2D,"sceAudioChangeChannelConfig",[this]{
         const auto index=kernel_.arg(0),format=kernel_.arg(1);std::lock_guard lock(state_->mutex);
         if(index>=8){kernel_.result(0x80260003);return;}auto& channel=state_->channels[index];
-        if(!channel.reserved){kernel_.result(0x80260008);return;}if(format!=0&&format!=0x10){kernel_.result(0x80260007);return;}if(!channel.waiter.expired()){kernel_.result(0x80260002);return;}channel.format=format;kernel_.result(0);
+        kernel_.result(channel.configure(format));
     });
     bind(0xB7E1D8E7,"sceAudioChangeChannelVolume",[this]{
         const auto index=kernel_.arg(0),left=kernel_.arg(1),right=kernel_.arg(2);std::lock_guard lock(state_->mutex);
-        if(index>=8){kernel_.result(0x80260003);return;}auto& channel=state_->channels[index];
-        if(!channel.reserved){kernel_.result(0x80260008);return;}if(left>32768||right>32768){kernel_.result(0x8026000b);return;}channel.left=left;channel.right=right;kernel_.result(0);
+        if(!AudioChannel::valid_gain(left)||!AudioChannel::valid_gain(right)){kernel_.result(0x8026000b);return;}
+        if(index>=8){kernel_.result(0x80260003);return;}
+        state_->channels[index].set_gain(left,right);kernel_.result(0);
     });
 }
 AudioServices::~AudioServices()=default;
@@ -258,7 +259,7 @@ void AudioServices::pump(){
 void AudioServices::output(bool panned,bool blocking) {
     const auto index=kernel_.arg(0),left=kernel_.arg(1),right=panned?kernel_.arg(2):left,buffer=kernel_.arg(panned?3:2);
     if(index>=8){kernel_.result(0x80260003);return;}
-    if((left>32768&&left!=UINT32_MAX)||(right>32768&&right!=UINT32_MAX)){kernel_.result(0x8026000b);return;}
+    if((panned&&blocking)?(left|right)>0xffff:(!AudioChannel::valid_gain(left)||!AudioChannel::valid_gain(right))){kernel_.result(0x8026000b);return;}
     auto enqueue=[this,index,left,right,buffer,blocking,slot=std::shared_ptr<int>{}]() mutable -> std::optional<unsigned> {
         std::lock_guard lock(state_->mutex);
         if(!state_->error.empty())throw psprecomp::Error(state_->error);
@@ -271,8 +272,7 @@ void AudioServices::output(bool panned,bool blocking) {
         }
         const auto stride=channel.format==0?4u:2u;
         if(buffer&&((buffer&1)||!kernel_.memory.contains(buffer,channel.samples*stride)))return 0x80260007;
-        if(left!=UINT32_MAX)channel.left=left;
-        if(right!=UINT32_MAX)channel.right=right;
+        channel.set_gain(left,right);
         channel.pending=channel.samples;channel.address=buffer;channel.stride=stride;
         if(!buffer)return channel.samples;
         kernel_.memory.dcache_range(buffer,channel.samples*stride,true,false);

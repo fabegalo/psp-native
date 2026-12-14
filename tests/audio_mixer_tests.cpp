@@ -10,6 +10,16 @@ void require(bool ok,const char* message){if(!ok)throw std::runtime_error(messag
 int main(){try{
     using namespace pspnative;
     AudioChannel ch;
+    require(ch.valid_gain(65535)&&!ch.valid_gain(65536)&&ch.valid_gain(0xfffffffe),"Signed gain bounds");
+    ch.set_gain(65535,0xfffffffe);
+    require(ch.left==65535&&ch.right==32768,"Negative gain changed the other side");
+    require(ch.configure(0)==0x80260008,"Unreserved channel");
+    ch.address=4;ch.pending=64;ch.stride=2;
+    require(ch.configure(0x10)==0x80260002&&ch.format==0,"DMA format changed in flight");
+    AudioGrain loud;
+    loud.add(ch,[](unsigned){return -32768;});
+    require(loud.sum[0]==-65535&&loud.pcm(0)==-32768&&loud.sum[1]==-32768,"Full gain before saturation");
+    ch.set_gain(32768,32768);
     ch.reserved=true;ch.address=4;ch.stride=4;ch.pending=ch.samples=1024;
     auto sample=[](unsigned a){return (a&2)?-30001:30000;};
     AudioGrain first;
