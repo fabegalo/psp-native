@@ -235,6 +235,15 @@ int main(int argc,char** argv) {
             require(resource(0x00010000,0x1F0,0x08910400)==0xFFFFFF34&&resource(0x08910000,0x1F0,0x08910400)==0xFFFFFED3);
             flash_memory.store32(0x08910000+0xD0,0x0B2B90F0);flash_memory.store32(0x08910000+0xB0,0xA1);
             require(resource(0x08910000,0x1F0,0x08910400)==0xFFFFFF32&&flash_memory.load32(0x08910400)==0xA1);
+            // An imported plaintext replaces exactly its own container, in place; bytes to 0x150 are cleared.
+            std::vector<std::uint8_t> container(0x1F0,0x5A),text(0x9F,'v');
+            container[0xB0]=0x9F;container[0xB1]=container[0xB2]=container[0xB3]=0;
+            container[0xD0]=0xF0;container[0xD1]=0x90;container[0xD2]=0x2B;container[0xD3]=0x0B;
+            flash_devices.add_decrypted_resource(container,text);
+            for(unsigned i=0;i<container.size();++i)flash_memory.store8(0x08910000+i,container[i]);
+            require(resource(0x08910000,0x1F0,0x08910400)==0&&flash_memory.load32(0x08910400)==0x9F);
+            require(flash_memory.load8(0x08910000)=='v'&&flash_memory.load8(0x0891009E)=='v'&&flash_memory.load8(0x0891009F)==0);
+            require(flash_memory.load8(0x0891014F)==0&&flash_memory.load8(0x08910150)==0x5A);
         }
         if(argc==2)savedata_dependencies(argv[1]);
         psprecomp::Runtime runtime;firmware_relocations(runtime.memory());

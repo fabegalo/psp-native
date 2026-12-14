@@ -207,6 +207,14 @@ and bases (`VSH_661_01G`). With `check-prx --start-vsh` it boots them in btcnf
 order, runs the queued init callbacks and hands control to the original VSH threads.
 Its flash1 and ms0 are disposable unless `--console-state` keeps them in the
 local console state, so a registry the firmware wrote persists to the next boot.
+vshmain reads `index_<model>.dat` through mesg_led's sceResmgr_9DC14891, a
+container (tag 0x0B2B90F0) whose KIRK decryption needs console key material the
+project never carries. Maintainer decision (2026-12-14): a plaintext decrypted
+outside psp-native is imported with `--decrypted-index` (model, declared size,
+line structure, release and SHA-256 checked; the container stays intact) and the
+shared sceResmgr returns it in place for that exact container. version.txt stands
+in only for a model and container hash pinned in `INDEX_VERSION_TXT` after its
+byte equality with an imported plaintext was shown.
 The display starts in its boot mode. HLE providers the VSH btcnf lists
 (avcodec, libatrac3plus) are resident from power-on. sceMeBootStart tracks the
 booted ME image, and libraries without module_start start without a thread.

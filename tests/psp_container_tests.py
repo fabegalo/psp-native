@@ -34,6 +34,42 @@ class Containers(unittest.TestCase):
                 build.assert_not_called()
                 self.assertFalse((root / 'prx').exists())
 
+    def test_decrypted_index_import(self):
+        text = (b'release:6.61:\nbuild:1,0:builder\nsystem:1@release_661,0x06060110:\n'
+                b'vsh:p1@release_661,20141113:\ntarget:1:WorldWide\n')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp) / 'local'):
+            flash = Path(tmp) / 'F0'
+            (flash / 'vsh/etc').mkdir(parents=True)
+            container = bytearray(0x150 + 0x100)
+            container[0xB0:0xB4] = len(text).to_bytes(4, 'little')
+            container[0xD0:0xD4] = psp.INDEX_TAG.to_bytes(4, 'little')
+            (flash / 'vsh/etc/index_01g.dat').write_bytes(container)
+            (flash / 'vsh/etc/version.txt').write_bytes(text)
+            source = Path(tmp) / 'index_01g.dat'
+            self.assertIsNone(psp.vsh_index(flash))
+            for bad, message in ((text[:-1], 'declares'), (text.replace(b'6.61', b'6.60'), 'release'),
+                                 (text.replace(b'target', b'tarxet'), 'Unexpected index line')):
+                source.write_bytes(bad)
+                with self.assertRaisesRegex(ValueError, message):
+                    psp.import_index(flash, source)
+            with self.assertRaisesRegex(ValueError, 'must be index_01g.dat'):
+                psp.import_index(flash, flash / 'vsh/etc/version.txt')
+            source.write_bytes(text)
+            psp.import_index(flash, source)
+            container_path, plain = psp.vsh_index(flash)
+            self.assertEqual((flash / 'vsh/etc/index_01g.dat').read_bytes(), container)  # left intact
+            self.assertEqual(plain.read_bytes(), text)
+            self.assertTrue(psp.read_json(plain.parent / 'receipt.json')['version_txt_equal'])
+            plain.write_bytes(text.replace(b'WorldWide', b'WorldWidf'))
+            with self.assertRaisesRegex(ValueError, 'receipt'):
+                psp.vsh_index(flash)
+            # version.txt stands in only for a pinned model and container.
+            plain.parent.joinpath('receipt.json').unlink()
+            self.assertIsNone(psp.vsh_index(flash))
+            digest = hashlib.sha256(container).hexdigest()
+            with patch.dict(psp.INDEX_VERSION_TXT, {('01g', digest): hashlib.sha256(text).hexdigest()}):
+                self.assertEqual(psp.vsh_index(flash)[1], flash / 'vsh/etc/version.txt')
+
     def test_prx_cache_identity(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)):
             identity = dict(source='a'*64, abi=1, version='1.0.0', core='b'*64,

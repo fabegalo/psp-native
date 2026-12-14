@@ -21,7 +21,9 @@
 #include "psp_display.hpp"
 #include "verified_exchange.hpp"
 #endif
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 
 namespace {
@@ -168,6 +170,16 @@ int main(int argc,char** argv){
             storage->mount_flash1(flash.parent_path()/"F1",state/"flash1");
             devices.load_font_registry(psprecomp::Elf32Image::from_file(main));
             devices.bind_vsh_boot();
+            // scripts/psp.py passes the index container with the plaintext imported against it.
+            if(const char* container=std::getenv("PSP_NATIVE_VSH_INDEX_CONTAINER")){
+                const char* text=std::getenv("PSP_NATIVE_VSH_INDEX_TEXT");
+                require(text!=nullptr,"Index container without plaintext");
+                auto bytes=[](const char* path){
+                    std::ifstream stream(path,std::ios::binary);
+                    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(stream),{});
+                };
+                devices.add_decrypted_resource(bytes(container),bytes(text));
+            }
             media.bind_media_engine(flash);
             // VSH-mode pspbtcnf entries /kd/avcodec.prx and /kd/libatrac3plus.prx are HLE providers.
             services.boot_resident(0x300);services.boot_resident(0x302);

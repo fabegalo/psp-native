@@ -2,6 +2,7 @@
 #include "psp_clock.hpp"
 #include "psprecomp/common.hpp"
 #include <algorithm>
+#include <cstring>
 #include <ctime>
 #ifdef _WIN32
 #define NOMINMAX
@@ -82,8 +83,9 @@ void DeviceServices::bind_vsh_boot(){
     // (+0xE0, tag 0x0B2B90F0) rejects a null buffer or size pointer (-0xC9), size < 0x160 (-0xCA), a buffer
     // not 64-byte aligned (-0xCB) or outside main RAM (-0xCC) and a header whose tag at +0xD0 differs
     // (-0x12D); it stores the plaintext size from +0xB0 (-0xCE when the container cannot hold it), decrypts
-    // in place with KIRK command 1 and returns 0. That KIRK decryption needs the console's key material,
-    // which the runtime does not carry, so a valid container stops instead of returning invented text.
+    // in place with KIRK command 1 and returns 0, clearing the bytes from the plaintext end to 0x150. That
+    // decryption needs console key material the runtime does not carry: a container whose bytes equal one
+    // imported with its plaintext (decrypted outside the runtime) gets that plaintext; others stop.
     kernel_.bind("sceResmgr",0x9DC14891,"sceResmgr_9DC14891",[this]{
         const auto buffer=kernel_.arg(0),size=kernel_.arg(1),plain=kernel_.arg(2);
         auto& memory=kernel_.memory;
@@ -96,8 +98,21 @@ void DeviceServices::bind_vsh_boot(){
         if(memory.load32(buffer+0xD0)!=0x0B2B90F0){kernel_.result(0xFFFFFED3);return;}
         const auto bytes=memory.load32(buffer+0xB0);memory.store32(plain,bytes);
         if(size-0x150<bytes){kernel_.result(0xFFFFFF32);return;}
-        throw psprecomp::Error("Resource decryption (mesg_led tag 0x0B2B90F0, KIRK command 1) needs console key material");
+        std::vector<std::uint8_t> data(size);
+        for(unsigned i=0;i<size;++i)data[i]=memory.load8(buffer+i);
+        for(const auto& [container,text]:decrypted_resources_){
+            if(container!=data||text.size()!=bytes)continue;
+            for(unsigned i=0;i<0x150||i<bytes;++i)memory.store8(buffer+i,i<bytes?text[i]:0);
+            kernel_.result(0);return;
+        }
+        throw psprecomp::Error("Resource decryption (mesg_led tag 0x0B2B90F0, KIRK command 1) needs console key material; import the decrypted index");
     });
+}
+void DeviceServices::add_decrypted_resource(std::vector<std::uint8_t> container,std::vector<std::uint8_t> plaintext){
+    if(container.size()<0x160||container.size()-0x150<plaintext.size()||plaintext.empty())throw psprecomp::Error("Invalid decrypted resource");
+    std::uint32_t declared{};std::memcpy(&declared,container.data()+0xB0,4);
+    if(declared!=plaintext.size())throw psprecomp::Error("Decrypted resource size differs from its container");
+    decrypted_resources_.emplace_back(std::move(container),std::move(plaintext));
 }
 std::vector<std::pair<unsigned,unsigned>> DeviceServices::finish_init(){
     init_running_=false;

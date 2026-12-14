@@ -3,6 +3,7 @@
 #include <array>
 #include <deque>
 #include <map>
+#include <vector>
 
 namespace pspnative {
 // Kernel driver services that original flash modules (VSH, impose, vshbridge)
@@ -29,6 +30,8 @@ public:
     DeviceServices(Kernel& kernel,bool disc_present);
     void savedata_kirk();
     void bind_vsh_boot();
+    // A mesg_led resource container and the plaintext decrypted outside the runtime (scripts/psp.py).
+    void add_decrypted_resource(std::vector<std::uint8_t> container,std::vector<std::uint8_t> plaintext);
     // Media Engine boot control of me_wrapper. Codec work stays in the HLE media services;
     // this tracks the booted ME image, which must exist in flash0.
     // Ends the init boot phase: callbacks from sceKernelSetInitCallback, ordered by
@@ -44,6 +47,7 @@ private:
     // usb.prx without a cable: the bus driver can start and stop, its state stays 0x111 (deactivated, cable
     // disconnected, no connection) and one state callback may be registered.
     bool usb_bus_started_{};
+    std::vector<std::pair<std::vector<std::uint8_t>,std::vector<std::uint8_t>>> decrypted_resources_;
     std::optional<unsigned> usb_callback_;
     std::array<int,10> system_parameters_{0,0,0,1,2,0,0,0,1,1};
     // sceRtcSetConf words; original rtc local time is UTC plus words 2 and 3 in minutes.

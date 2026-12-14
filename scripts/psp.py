@@ -545,6 +545,81 @@ VSH_661_01G = (
 )
 
 
+# vshmain reads flash0:/vsh/etc/index_<model>.dat through mesg_led's sceResmgr_9DC14891: a container
+# (tag 0x0B2B90F0 at +0xD0, plaintext size at +0xB0) whose KIRK decryption needs console key material.
+# A plaintext the user decrypted elsewhere is imported against it (the container stays untouched);
+# version.txt stands in for it only for a model and container whose byte equality was proven here.
+VSH_MODEL, VSH_RELEASE, INDEX_TAG = '01g', '6.61', 0x0B2B90F0
+INDEX_VERSION_TXT = {}  # (model, container sha256) -> sha256 of the plaintext proven equal to version.txt
+INDEX_FIELDS = ('release', 'build', 'system', 'vsh', 'target')
+
+
+def index_container(flash):
+    path = flash / 'vsh/etc' / f'index_{VSH_MODEL}.dat'
+    data = path.read_bytes()
+    if len(data) < 0x160 or int.from_bytes(data[0xD0:0xD4], 'little') != INDEX_TAG:
+        raise ValueError(f'{path.name} is not the mesg_led index container')
+    size = int.from_bytes(data[0xB0:0xB4], 'little')
+    if not 0 < size <= len(data) - 0x150:
+        raise ValueError(f'{path.name} declares an invalid plaintext size')
+    return path, hashlib.sha256(data).hexdigest(), size
+
+
+def index_fields(text):
+    """vshmain splits the index at '\\n' into lines and each line at ':' into fields."""
+    if not text.endswith(b'\n') or any(b < 0x20 and b != 0x0A or b > 0x7E for b in text):
+        raise ValueError('Index text is not newline-terminated printable ASCII')
+    fields = {}
+    for line in text[:-1].split(b'\n'):
+        parts = line.split(b':')
+        name = parts[0].decode()
+        if len(parts) < 2 or not parts[1] or name not in INDEX_FIELDS or name in fields:
+            raise ValueError('Unexpected index line: ' + line.decode())
+        fields[name] = parts[1:]
+    if tuple(fields) != INDEX_FIELDS:
+        raise ValueError('Index lines differ from ' + ', '.join(INDEX_FIELDS))
+    return fields
+
+
+def import_index(flash, source):
+    container, digest, size = index_container(flash)
+    if source.name.lower() != container.name.lower():
+        raise ValueError(f'Decrypted index must be {container.name} for model {VSH_MODEL}')
+    text, version = source.read_bytes(), (flash / 'vsh/etc/version.txt').read_bytes()
+    if len(text) != size:
+        raise ValueError(f'Decrypted index has {len(text)} bytes; the container declares {size}')
+    if index_fields(text)['release'][0] != VSH_RELEASE.encode() or index_fields(version)['release'][0] != VSH_RELEASE.encode():
+        raise ValueError(f'Decrypted index or version.txt is not release {VSH_RELEASE}')
+    root = LOCAL / 'firmware-index' / digest
+    root.mkdir(parents=True, exist_ok=True)
+    pending = root / (container.name + '.pending')
+    pending.write_bytes(text)
+    os.replace(pending, root / container.name)
+    equal = text == version
+    write_json(root / 'receipt.json', dict(
+        model=VSH_MODEL, release=VSH_RELEASE, container=container.name, container_sha256=digest, tag=f'0x{INDEX_TAG:08X}',
+        plaintext_size=size, plaintext_sha256=hashlib.sha256(text).hexdigest(),
+        version_txt_sha256=hashlib.sha256(version).hexdigest(), version_txt_equal=equal))
+    print(f'Imported decrypted {container.name}: {size} bytes, sha256 {hashlib.sha256(text).hexdigest()}', flush=True)
+    print('version.txt is byte-identical' if equal else 'version.txt differs from the decrypted index', flush=True)
+
+
+def vsh_index(flash):
+    """The (container, plaintext) pair for the runtime's sceResmgr, or None."""
+    container, digest, size = index_container(flash)
+    root = LOCAL / 'firmware-index' / digest
+    if (root / 'receipt.json').is_file():
+        receipt, text = read_json(root / 'receipt.json'), root / container.name
+        if (receipt.get('model'), receipt.get('release'), receipt.get('container_sha256')) != (VSH_MODEL, VSH_RELEASE, digest) \
+                or receipt.get('plaintext_size') != size or sha_file(text) != receipt.get('plaintext_sha256'):
+            raise ValueError('Imported index does not match its receipt')
+        return container, text
+    version, proven = flash / 'vsh/etc/version.txt', INDEX_VERSION_TXT.get((VSH_MODEL, digest))
+    if proven and version.stat().st_size == size and sha_file(version) == proven:
+        return container, version
+    return None
+
+
 def prepare_prxs(args):
     """Prepare relocatable images by source and base, independently of any game."""
     cmake = shutil.which('cmake')
@@ -665,16 +740,21 @@ def prepare_prxs(args):
                         print('Savedata roundtrip verified in a fresh process', flush=True)
             else:
                 run(command)
-    elif args.start_vsh and args.console_state:
-        # One console keeps its flash1 (registry, themes) and memory stick across boots.
-        console = LOCAL / 'state' / 'console'
-        console.mkdir(parents=True, exist_ok=True)
-        command.insert(3, console)
-        run(command)
     elif args.start_vsh:
-        with tempfile.TemporaryDirectory(dir=LOCAL) as stick:
-            command.insert(3, stick)
-            run(command)
+        env = dict(os.environ)
+        if getattr(args, 'vsh_flash', None) and (index := vsh_index(args.vsh_flash)):
+            env.update(PSP_NATIVE_VSH_INDEX_CONTAINER=str(index[0].resolve()), PSP_NATIVE_VSH_INDEX_TEXT=str(index[1].resolve()))
+            print('VSH index plaintext:', index[1], flush=True)
+        if args.console_state:
+            # One console keeps its flash1 (registry, themes) and memory stick across boots.
+            console = LOCAL / 'state' / 'console'
+            console.mkdir(parents=True, exist_ok=True)
+            command.insert(3, console)
+            run(command, env=env)
+        else:
+            with tempfile.TemporaryDirectory(dir=LOCAL) as stick:
+                command.insert(3, stick)
+                run(command, env=env)
     else:
         run(command)
     # Publish only after the host accepts the ABI, mappings and registration.
@@ -698,6 +778,8 @@ def main():
                         help='check-prx: verify original LISTSAVE then LISTLOAD on the same temporary stick')
     parser.add_argument('--console-state', action='store_true',
                         help='check-prx --start-vsh: keep flash1 and ms0 in the persistent console state instead of disposable storage')
+    parser.add_argument('--decrypted-index', type=Path,
+                        help='prepare-prx --vsh-set: import index_<model>.dat decrypted elsewhere, checked against the flash container')
     parser.add_argument('--vsh-set', action='store_true',
                         help='prepare-prx/check-prx: CONTENT is an extracted 6.61 flash0 root; use the VSH module set')
     parser.add_argument('--prx', nargs=2, action='append', default=[], metavar=('BASE', 'PATH'),
@@ -721,7 +803,11 @@ def main():
     if args.vsh_set:
         if args.command not in ('prepare-prx', 'check-prx') or args.prx or not args.content.is_dir():
             raise ValueError('--vsh-set needs prepare-prx or check-prx with a flash0 directory and no --prx')
-        flash = args.content
+        flash = args.vsh_flash = args.content
+        if args.decrypted_index:
+            if args.command != 'prepare-prx':
+                raise ValueError('--decrypted-index needs prepare-prx')
+            import_index(flash, args.decrypted_index)
         args.load_base, args.content = VSH_661_01G[0][0], flash / VSH_661_01G[0][1]
         args.prx = [(hex(b), str(flash / path)) for b, path in VSH_661_01G[1:]]
     base = args.load_base
@@ -740,6 +826,8 @@ def main():
         raise ValueError('--savedata-catalog requires --guest')
     if args.start_vsh and args.guest:
         raise ValueError('Direct VSH startup cannot map a game')
+    if args.decrypted_index and not args.vsh_set:
+        raise ValueError('--decrypted-index requires --vsh-set')
     if args.console_state and not args.start_vsh:
         raise ValueError('--console-state requires --start-vsh')
     if (args.start_prxs or args.cycle_prxs or args.start_vsh or args.guest) and args.command != 'check-prx':
