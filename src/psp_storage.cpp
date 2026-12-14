@@ -813,6 +813,15 @@ void StorageServices::control() {
             if(!input||size!=4||!kernel_.memory.contains(input,4)){kernel_.result(std::int32_t(0x80010016));return;}
             fat_codepage_=kernel_.memory.load32(input);kernel_.result(0);return;
         }
+        // fatms+0xC740: 1 while the FAT volume is mounted (state bit 2, which the removal path
+        // +0xB338 clears), else 0. The driver checks only for a null output pointer.
+        if(command==0x02425823) {
+            const auto out=kernel_.arg(4);
+            if(!out){kernel_.result(std::int32_t(0x80010016));return;}
+            if(!kernel_.memory.contains(out,4)){kernel_.result(invalid);return;}
+            std::error_code ec;
+            kernel_.memory.store32(out,std::filesystem::is_directory(memory_stick_,ec)?1:0);kernel_.result(0);return;
+        }
         if(command==0x02425818) {
             if(size<4||!kernel_.memory.contains(input,4)){kernel_.result(invalid);return;}
             const auto output=kernel_.memory.load32(input);

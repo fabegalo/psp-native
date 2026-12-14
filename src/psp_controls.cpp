@@ -12,6 +12,17 @@ ControllerServices::ControllerServices(Kernel& kernel,HostWindow& window):kernel
         special_[slot]={kernel_.arg(1),kernel_.arg(2),kernel_.machine.cpu().gpr[28],kernel_.arg(3)};
         kernel_.result(0);
     });
+    // ctrl+0x1878: 1 while the buttons are masked off, 2 while forced, else 0.
+    kernel.bind("sceCtrl_driver",0x1809B9FC,"sceCtrlGetButtonIntercept",[this]{kernel_.result(intercept(kernel_.arg(0)));});
+    // ctrl+0x17C4: mode 0 passes the buttons, 1 masks them off, 2 forces them; other modes change
+    // nothing. Returns the previous state.
+    kernel.bind("sceCtrl_driver",0xF8346777,"sceCtrlSetButtonIntercept",[this]{
+        const auto mask=kernel_.arg(0),mode=kernel_.arg(1),previous=intercept(mask);
+        if(mode==0){pass()|=mask;forced_&=~mask;}
+        else if(mode==1){pass()&=~mask;forced_&=~mask;}
+        else if(mode==2){pass()|=mask;forced_|=mask;}
+        kernel_.result(previous);
+    });
     kernel.bind("sceCtrl",0x1F4011E6,"sceCtrlSetSamplingMode",[this]{const auto mode=kernel_.arg(0);if(mode>1){kernel_.result(0x80000107);return;}kernel_.result(mode_);mode_=mode;});
     kernel.bind("sceCtrl",0x6A2774F3,"sceCtrlSetSamplingCycle",[this]{const auto cycle=kernel_.arg(0);if(cycle&&(cycle<5555||cycle>20000)){kernel_.result(0x80000107);return;}kernel_.result(cycle_);cycle_=cycle;next_=kernel_.now()+cycle;vblank_=vblank_index(kernel_.now());});
     kernel.bind("sceCtrl",0xA7144800,"sceCtrlSetIdleCancelThreshold",[this]{
@@ -39,6 +50,10 @@ ControllerServices::ControllerServices(Kernel& kernel,HostWindow& window):kernel
         });
     });
 }
+unsigned& ControllerServices::pass(){
+    if(!pass_){const auto type=kernel_.application_type;pass_=type==0x100||type==0x110||type==0x300?0x3FFFFu:0x3F3F9u;}
+    return *pass_;
+}
 unsigned ControllerServices::copy_latest(unsigned address,unsigned count) {
     for(unsigned i=0;i<count;++i) {
         const auto& sample=samples_[samples_.size()-count+i];
@@ -59,7 +74,10 @@ void ControllerServices::pump() {
     auto state=window_.controls();if(!mode_)state.x=state.y=128;
     // shortcut: cancellation while active only; apply idleback when original PSP auto-idle/suspend is implemented.
     const auto movement=std::max(std::abs(int(state.x)-128),std::abs(int(state.y)-128));
-    if(state.buttons||(idle_reset_>=0&&movement>=idle_reset_))kernel_.power_idle_tick=now;
+    // ctrl+0x4CC: input activity calls sceKernelPowerTick(0), restarting the power idle timers.
+    if(state.buttons||(idle_reset_>=0&&movement>=idle_reset_)){if(kernel_.power_tick)kernel_.power_tick(0);kernel_.power_idle_tick=now;}
+    // ctrl+0xD3C masks each sample after the activity check above.
+    state.buttons=(state.buttons&pass())|forced_;
     // Catch-up samples share the host observation; consuming its tap midway loses it on latest-sample reads.
     while(cycle_?now>=next_:vblank_index(now)>vblank_){samples_.pop_front();if(unread_<64)++unread_;const auto timestamp=cycle_?next_:vblank_time(++vblank_);samples_.push_back({static_cast<unsigned>(timestamp),state});if(cycle_)next_+=cycle_;}
     const auto buttons=state.buttons|state.special;

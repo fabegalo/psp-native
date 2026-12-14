@@ -329,7 +329,7 @@ int main(int argc,char** argv){
 #ifdef _WIN32
                 ge.drain();
                 if(capturing&&display.nonzero_frames)window.capture(capture_dir);
-                std::cout<<"Display nonzero frames="<<display.nonzero_frames<<" changed="<<display.changed_images<<" presented="<<display.presentations<<'\n';
+                std::cout<<"Display nonzero frames="<<display.nonzero_frames<<" changed="<<display.changed_images<<" presented="<<display.presentations<<'\n'<<display.summary()<<'\n';
 #endif
                 std::cout<<"GE lists="<<ge.completed_lists<<" draws="<<ge.draws<<" triangles="<<ge.triangles
                          <<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<'\n';

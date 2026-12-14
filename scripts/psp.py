@@ -533,7 +533,8 @@ def verified_prx(identity):
 # their bases are the VSH allocator's placements at that point: sysconf_plugin (the
 # initial-setup wizard of a fresh registry) high, right below the opening, and
 # impose_plugin low, in the first free user block (whose first 0x100 bytes a transient
-# allocation still holds in some runs).
+# allocation still holds in some runs); game_plugin (Game > Memory Stick) low, in the first
+# free block that holds its 0x59C10 bytes once the XMB runs.
 VSH_661_01G = (
     (0x08330000, 'kd/registry.prx'), (0x08360000, 'kd/mgr.prx'), (0x08370000, 'kd/msaudio.prx'),
     (0x08310000, 'kd/chkreg.prx'), (0x08300000, 'kd/chnnlsv.prx'), (0x08320000, 'kd/utility.prx'),
@@ -541,14 +542,17 @@ VSH_661_01G = (
     (0x08C10000, 'vsh/module/common_gui.prx'), (0x08C00000, 'vsh/module/common_util.prx'),
     (0x08900000, 'vsh/module/vshmain.prx'), (0x09F90000, 'vsh/module/opening_plugin.prx'),
     (0x09FD0000, 'kd/mpeg_vsh.prx'), (0x09F5BE00, 'vsh/module/sysconf_plugin.prx'),
-    (0x08800400, 'vsh/module/impose_plugin.prx'),
+    (0x08800400, 'vsh/module/impose_plugin.prx'), (0x08805000, 'vsh/module/game_plugin.prx'),
 )
 
 
 # vshmain reads flash0:/vsh/etc/index_<model>.dat through mesg_led's sceResmgr_9DC14891: a container
 # (tag 0x0B2B90F0 at +0xD0, plaintext size at +0xB0) whose KIRK decryption needs console key material.
-# A plaintext the user decrypted elsewhere is imported against it (the container stays untouched);
-# version.txt stands in for it only for a model and container whose byte equality was proven here.
+# A plaintext the user decrypted elsewhere is imported against it (the container stays untouched) and
+# takes priority. Maintainer decision (2026-12-14): otherwise the same installation's version.txt is the
+# provisional plaintext, on historical evidence that index.dat encrypts version.txt (uOFW psp_doc p. 196),
+# when tag, model, release, the declared size and the line structure agree; byte equality for 6.61 is not
+# certified until a pin in INDEX_VERSION_TXT records it.
 VSH_MODEL, VSH_RELEASE, INDEX_TAG = '01g', '6.61', 0x0B2B90F0
 INDEX_VERSION_TXT = {}  # (model, container sha256) -> sha256 of the plaintext proven equal to version.txt
 INDEX_FIELDS = ('release', 'build', 'system', 'vsh', 'target')
@@ -605,7 +609,7 @@ def import_index(flash, source):
 
 
 def vsh_index(flash):
-    """The (container, plaintext) pair for the runtime's sceResmgr, or None."""
+    """The (container, plaintext, basis) triple for the runtime's sceResmgr, or None."""
     container, digest, size = index_container(flash)
     root = LOCAL / 'firmware-index' / digest
     if (root / 'receipt.json').is_file():
@@ -613,11 +617,15 @@ def vsh_index(flash):
         if (receipt.get('model'), receipt.get('release'), receipt.get('container_sha256')) != (VSH_MODEL, VSH_RELEASE, digest) \
                 or receipt.get('plaintext_size') != size or sha_file(text) != receipt.get('plaintext_sha256'):
             raise ValueError('Imported index does not match its receipt')
-        return container, text
+        return container, text, 'imported'
     version, proven = flash / 'vsh/etc/version.txt', INDEX_VERSION_TXT.get((VSH_MODEL, digest))
-    if proven and version.stat().st_size == size and sha_file(version) == proven:
-        return container, version
-    return None
+    if not version.is_file() or version.stat().st_size != size:
+        return None
+    if proven:
+        return (container, version, 'certified') if sha_file(version) == proven else None
+    if index_fields(version.read_bytes())['release'][0] != VSH_RELEASE.encode():
+        raise ValueError(f'version.txt is not release {VSH_RELEASE}')
+    return container, version, 'provisional version.txt'
 
 
 def prepare_prxs(args):
@@ -744,7 +752,7 @@ def prepare_prxs(args):
         env = dict(os.environ)
         if getattr(args, 'vsh_flash', None) and (index := vsh_index(args.vsh_flash)):
             env.update(PSP_NATIVE_VSH_INDEX_CONTAINER=str(index[0].resolve()), PSP_NATIVE_VSH_INDEX_TEXT=str(index[1].resolve()))
-            print('VSH index plaintext:', index[1], flush=True)
+            print(f'VSH index plaintext ({index[2]}):', index[1], flush=True)
         if args.console_state:
             # One console keeps its flash1 (registry, themes) and memory stick across boots.
             console = LOCAL / 'state' / 'console'

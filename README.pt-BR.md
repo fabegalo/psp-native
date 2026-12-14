@@ -118,11 +118,12 @@ Outros títulos não foram testados: importar ou preparar com sucesso não compr
   versão 1.0 para Windows é aceito; o psp-native não baixa nem inclui a ferramenta.
   Isso prepara localmente o módulo do seu original e não comprova compatibilidade.
 - *Firmware não inicializa*: pacotes de firmware são guardados e identificados, mas o
-  firmware/XMB original não roda nesta prévia. O probe de VSH para desenvolvimento precisa do
+  firmware/XMB original não roda nesta prévia. O probe de VSH para desenvolvimento prefere o
   `flash0:/vsh/etc/index_01g.dat` decriptado fora do psp-native (por exemplo, a partir do seu
   próprio console): `prepare-prx --vsh-set FLASH0 --decrypted-index index_01g.dat` confere
   modelo, tamanho, estrutura e versão com o contêiner original, que fica intacto, e o guarda
-  com um recibo SHA-256 nos dados locais.
+  com um recibo SHA-256 nos dados locais. Sem ele, o `vsh/etc/version.txt` da mesma instalação
+  é usado provisoriamente quando versão, tamanho e estrutura conferem.
 - *Sessão lenta*: feche outros programas pesados, mantenha o GE em thread própria e as faixas
   de rasterização em automático; o GE síncrono serve para diagnóstico e é mais lento. As
   leituras diretas do GE, mais rápidas, ainda são um candidato não validado: defina a variável

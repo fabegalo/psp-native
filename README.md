@@ -115,11 +115,12 @@ Other titles are untested: a successful import or preparation is not compatibili
   executable is accepted; psp-native does not download or bundle it. This prepares
   the boot module from your own original locally and does not establish compatibility.
 - *Firmware cannot boot*: firmware packages are stored and identified, but the original
-  firmware/XMB does not run in this preview. The developer VSH probe needs
+  firmware/XMB does not run in this preview. The developer VSH probe prefers
   `flash0:/vsh/etc/index_01g.dat` decrypted outside psp-native (for example from your own
   console): `prepare-prx --vsh-set FLASH0 --decrypted-index index_01g.dat` checks its model,
   size, structure and release against the original container, which stays untouched, and keeps
-  it with a SHA-256 receipt in local data.
+  it with a SHA-256 receipt in local data. Without it, the same installation's
+  `vsh/etc/version.txt` is used provisionally when its release, size and structure match.
 - *Slow session*: close other heavy programs, keep the GE on its own thread and raster lanes on
   auto; the synchronous GE is for diagnosis and is slower. The faster direct GE reads remain an
   unqualified candidate: set the environment variable `PSP_NATIVE_GE_READS=direct` before

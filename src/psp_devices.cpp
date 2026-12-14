@@ -66,7 +66,8 @@ DriverServices::DriverServices(Kernel& kernel):kernel_(kernel){
 void DeviceServices::bind_vsh_boot(){
     // Direct flash startup, independent of the game and homebrew probes.
     if(disc_present_)throw psprecomp::Error("Cannot replace a disc boot with VSH startup");
-    kernel_.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(0x100);});
+    kernel_.application_type=0x100;
+    kernel_.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(kernel_.application_type);});
     kernel_.bind("InitForKernel",0x27932388,"sceKernelBootFrom",[this]{kernel_.result(0);});
     // modulemgr+0x4F4C: during boot init.prx owns the callback lists; queued calls
     // return 1. Afterwards the callback runs at once.
@@ -352,6 +353,15 @@ void DeviceServices::pump(){
         idle_calls_.pop_front();
     }
 }
+void DeviceServices::power_tick(unsigned type){
+    for(unsigned i=0;i<idle_.size();++i){
+        auto& s=idle_[i];
+        if(!((type>>i)&1)&&(type||(s.flags&0x200)))continue;
+        if(!s.reset){s.reset=true;s.start=idle_now_;}
+    }
+    kernel_.power_idle_tick=kernel_.now();
+}
+DeviceServices::~DeviceServices(){kernel_.power_tick=nullptr;}
 unsigned DeviceServices::umd_state() const {return disc_present_?(disc_active_?0x32:0x12):1;}
 DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel),disc_present_(disc_present),disc_active_(disc_present) {
     auto rtc_clock=[this](bool local){
@@ -459,7 +469,8 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
                                {0x208DB1BDu,"sceHprmIsRemoteExist"},{0x219C58F1u,"sceHprmIsMicrophoneExist"}})
         kernel.bind("sceHprm",nid,name,[this]{kernel_.result(0);});
     if(disc_present){
-        kernel.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(0x200);});
+        kernel.application_type=0x200;
+        kernel.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(kernel_.application_type);});
         kernel.bind("InitForKernel",0x27932388,"sceKernelBootFrom",[this]{kernel_.result(0x20);});
     }
 #ifdef _WIN32
@@ -566,15 +577,10 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
            kernel_.now(),std::uint64_t(kernel_.arg(2))|(std::uint64_t(kernel_.arg(3))<<32)};
         kernel_.result(0);
     });
-    kernel.bind("scePower",0xEFD3C963,"scePowerTick",[this]{
-        const auto type=kernel_.arg(0);
-        for(unsigned i=0;i<idle_.size();++i){
-            auto& s=idle_[i];
-            if(!((type>>i)&1)&&(type||(s.flags&0x200)))continue;
-            if(!s.reset){s.reset=true;s.start=idle_now_;}
-        }
-        kernel_.power_idle_tick=kernel_.now();kernel_.result(0);
-    });
+    // power+0x2F94: every slot named by a type bit, or with type 0 every slot without flag 0x200,
+    // restarts its idle time unless a restart is already pending; no type is rejected.
+    kernel_.power_tick=[this](unsigned type){power_tick(type);};
+    kernel.bind("scePower",0xEFD3C963,"scePowerTick",[this]{power_tick(kernel_.arg(0));kernel_.result(0);});
     auto idle_enable=[this](bool enable){
         const auto slot=kernel_.arg(0);
         if(slot>=idle_.size()){kernel_.result(0x80000102);return;}
@@ -584,7 +590,8 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     };
     kernel.bind("scePower",0x7F30B3B1,"scePowerIdleTimerEnable",[idle_enable]{idle_enable(true);});
     kernel.bind("scePower",0x972CE941,"scePowerIdleTimerDisable",[idle_enable]{idle_enable(false);});
-    power(0x090CCB3F,"sceKernelPowerTick",[this]{const auto type=kernel_.arg(0);if(type!=0&&type!=1&&type!=6){kernel_.result(0x80000107);return;}kernel_.power_idle_tick=kernel_.now();kernel_.result(0);});
+    // sysmem+0xCC7C calls entry +4 of the handler table power+0x6F48 registered (BDE686CD): scePowerTick.
+    power(0x090CCB3F,"sceKernelPowerTick",[this]{power_tick(kernel_.arg(0));kernel_.result(0);});
     power(0xEADB1BD7,"sceKernelPowerLock",[this]{if(kernel_.arg(0)){kernel_.result(0x800200d2);return;}++power_locks_;kernel_.result(0);});
     power(0x3AEE7261,"sceKernelPowerUnlock",[this]{if(kernel_.arg(0)||!power_locks_){kernel_.result(0x800200d2);return;}--power_locks_;kernel_.result(0);});
     power(0x3E0271D3,"sceKernelVolatileMemLock",[this]{

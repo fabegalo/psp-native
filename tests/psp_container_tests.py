@@ -46,7 +46,14 @@ class Containers(unittest.TestCase):
             (flash / 'vsh/etc/index_01g.dat').write_bytes(container)
             (flash / 'vsh/etc/version.txt').write_bytes(text)
             source = Path(tmp) / 'index_01g.dat'
+            # Without an import, the same installation's version.txt is the provisional plaintext.
+            self.assertEqual(psp.vsh_index(flash)[1:], (flash / 'vsh/etc/version.txt', 'provisional version.txt'))
+            (flash / 'vsh/etc/version.txt').write_bytes(text + b'x')
             self.assertIsNone(psp.vsh_index(flash))
+            (flash / 'vsh/etc/version.txt').write_bytes(text.replace(b'release:6.61', b'release:6.60'))
+            with self.assertRaisesRegex(ValueError, 'release'):
+                psp.vsh_index(flash)
+            (flash / 'vsh/etc/version.txt').write_bytes(text)
             for bad, message in ((text[:-1], 'declares'), (text.replace(b'6.61', b'6.60'), 'release'),
                                  (text.replace(b'target', b'tarxet'), 'Unexpected index line')):
                 source.write_bytes(bad)
@@ -56,19 +63,21 @@ class Containers(unittest.TestCase):
                 psp.import_index(flash, flash / 'vsh/etc/version.txt')
             source.write_bytes(text)
             psp.import_index(flash, source)
-            container_path, plain = psp.vsh_index(flash)
+            container_path, plain, basis = psp.vsh_index(flash)
+            self.assertEqual(basis, 'imported')
             self.assertEqual((flash / 'vsh/etc/index_01g.dat').read_bytes(), container)  # left intact
             self.assertEqual(plain.read_bytes(), text)
             self.assertTrue(psp.read_json(plain.parent / 'receipt.json')['version_txt_equal'])
             plain.write_bytes(text.replace(b'WorldWide', b'WorldWidf'))
             with self.assertRaisesRegex(ValueError, 'receipt'):
                 psp.vsh_index(flash)
-            # version.txt stands in only for a pinned model and container.
+            # A pin certifies version.txt for one model and container; a different version.txt is refused.
             plain.parent.joinpath('receipt.json').unlink()
-            self.assertIsNone(psp.vsh_index(flash))
             digest = hashlib.sha256(container).hexdigest()
             with patch.dict(psp.INDEX_VERSION_TXT, {('01g', digest): hashlib.sha256(text).hexdigest()}):
-                self.assertEqual(psp.vsh_index(flash)[1], flash / 'vsh/etc/version.txt')
+                self.assertEqual(psp.vsh_index(flash)[2], 'certified')
+            with patch.dict(psp.INDEX_VERSION_TXT, {('01g', digest): 'f' * 64}):
+                self.assertIsNone(psp.vsh_index(flash))
 
     def test_prx_cache_identity(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)):

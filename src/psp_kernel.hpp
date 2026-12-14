@@ -70,6 +70,9 @@ public:
     std::map<unsigned,MainInterrupt> main_interrupts;  // sceKernelSetQTGP2 record (strncpy of 8 bytes)
     unsigned pll_mhz{222},cpu_mhz{222},bus_mhz{111};
     std::uint64_t power_idle_tick{};
+    // power.prx's tick handler (scePowerTick), which sysmem's sceKernelPowerTick forwards to.
+    std::function<void(unsigned)> power_tick;
+    unsigned application_type{};  // InitForKernel sceKernelApplicationType: 0x100 VSH, 0x200 game, 0 unset
 private:
     friend class AotModules;
     std::map<unsigned,unsigned> prx_targets_;

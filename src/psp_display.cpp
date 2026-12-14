@@ -2,6 +2,7 @@
 #include "psp_pixels.hpp"
 #include "psp_clock.hpp"
 #include "psprecomp/common.hpp"
+#include <algorithm>
 #include <vector>
 #include <array>
 
@@ -26,6 +27,11 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
     // 6.61 display driver export (display_01g+0x1DE0) returning the state word that
     // only its SM1 debugger path (sceKernelSm1ReferOperations) sets; zero on retail units.
     kernel.bind("sceDisplay_driver",0x996881D2,"sceDisplay_driver_996881D2",[this]{kernel_.result(0);});
+    // display_01g+0x1CE8/+0x1D04 request the LCD on or off (bytes +0x66/+0x67, which its vblank handler
+    // applies through GPIO, DMAC+ and the backlight PWM) and return the previous request. Its
+    // module_start leaves the LCD on.
+    kernel.bind("sceDisplay_driver",0x117C3E2C,"sceDisplay_driver_117C3E2C",[this]{kernel_.result(lcd_on_?1:0);lcd_on_=true;});
+    kernel.bind("sceDisplay_driver",0x33B620AF,"sceDisplay_driver_33B620AF",[this]{kernel_.result(lcd_on_?1:0);lcd_on_=false;});
     // Backlight affects the LCD, not the framebuffer; the host keeps only the state.
     auto set_brightness=[this](unsigned level,unsigned mode){
         if(level>100)return 0x800001ffu;
@@ -63,7 +69,20 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
     intr(0xFB8E22EC,"sceKernelEnableSubIntr",[this]{auto it=handlers_.find(kernel_.arg(1));if(kernel_.arg(0)!=30||it==handlers_.end()){kernel_.result(0x80020068);return;}it->second.enabled=true;kernel_.result(0);});
     intr(0x8A389411,"sceKernelDisableSubIntr",[this]{auto it=handlers_.find(kernel_.arg(1));if(kernel_.arg(0)!=30||it==handlers_.end()){kernel_.result(0x80020068);return;}it->second.enabled=false;kernel_.result(0);});
 }
+std::string DisplayServices::summary() const {
+    std::string out=std::string(lcd_on_?"lcd=on":"lcd=off")+" framebuffer="+psprecomp::hex32(framebuffer_.address)+" latched="+std::to_string(latched_)+" vcount="+std::to_string(vcount_);
+    for(const auto& [sub,handler]:handlers_)
+        out+=" vblank["+std::to_string(sub)+"]="+psprecomp::hex32(handler.entry)+(handler.enabled?" enabled":" disabled")+(handler.pending?" pending":"");
+    return out;
+}
 void DisplayServices::present() {
+    if(mode_set_&&!lcd_on_){
+        // A switched-off LCD shows no image, whatever the framebuffer holds.
+        if(std::any_of(pixels_.begin(),pixels_.end(),[](auto pixel){return pixel!=0;})){
+            std::fill(pixels_.begin(),pixels_.end(),0u);window_.present(pixels_);++changed_images;
+        }
+        ++presentations;return;
+    }
     if(!mode_set_||!framebuffer_.address)return;
     CostScope scope(Cost::Present);
     std::array<std::uint8_t,480*4> row;bool nonzero=false,changed=false;

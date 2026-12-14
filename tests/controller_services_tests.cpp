@@ -28,6 +28,11 @@ int main() {
             pspnative::DisplayServices display(kernel,window);
             runtime.invoke_import("sceDisplay",0xDBA6C4C4,runtime.cpu());
             require(runtime.cpu().fpr[0]==59.9400599f);
+            // The LCD starts on; each display_01g request returns the previous one.
+            for(const auto [nid,previous]:{std::pair{0x33B620AFu,1u},{0x33B620AFu,0u},{0x117C3E2Cu,0u},{0x117C3E2Cu,1u}}){
+                runtime.invoke_import("sceDisplay_driver",nid,runtime.cpu());require(runtime.cpu().gpr[2]==previous);
+            }
+            require(display.summary().starts_with("lcd=on"));
             auto call=[&](unsigned nid,unsigned a=0,unsigned b=0){auto& cpu=runtime.cpu();cpu.gpr[4]=a;cpu.gpr[5]=b;runtime.invoke_import("sceCtrl",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];};
             const auto output=kernel.allocate(256);
             runtime.memory().enable_data_cache();
@@ -56,6 +61,20 @@ int main() {
             require(call(0x3A622550,output,1)==1&&runtime.memory().load32(output)==stamp);
             kernel.power_idle_tick=0;require(call(0xA7144800,0,128)==0);sample(0,128);require(kernel.power_idle_tick>0);
             kernel.power_idle_tick=0;runtime.cpu().gpr[4]=0;runtime.invoke_import("sceSuspendForUser",0x090CCB3F,runtime.cpu());require(kernel.power_idle_tick>0);
+            // ctrl's intercept masks: without an application type unused bits stay masked; an
+            // intercepted button is not reported but still restarts the idle timers.
+            auto intercept=[&](unsigned mask,unsigned mode){runtime.cpu().gpr[4]=mask;runtime.cpu().gpr[5]=mode;
+                runtime.invoke_import("sceCtrl_driver",0xF8346777,runtime.cpu());return runtime.cpu().gpr[2];};
+            auto state=[&](unsigned mask){runtime.cpu().gpr[4]=mask;runtime.invoke_import("sceCtrl_driver",0x1809B9FC,runtime.cpu());return runtime.cpu().gpr[2];};
+            require(state(8)==0&&state(2)==1&&intercept(8,1)==0&&state(8)==1);
+            kernel.power_idle_tick=0;sample(8,128);
+            require(kernel.power_idle_tick>0&&call(0x3A622550,output,1)==1&&runtime.memory().load32(output+4)==0);
+            require(intercept(8,2)==1&&state(8)==2);sample(0,128);require(call(0x3A622550,output,1)==1&&runtime.memory().load32(output+4)==8);
+            require(intercept(8,5)==2&&state(8)==2&&intercept(8,0)==2&&state(8)==0);
+            sample(0,128);require(call(0x3A622550,output,1)==1&&runtime.memory().load32(output+4)==0);
+            // sysmem forwards any type to power's scePowerTick, which rejects none.
+            kernel.power_idle_tick=0;runtime.cpu().gpr[4]=5;runtime.invoke_import("sceSuspendForUser",0x090CCB3F,runtime.cpu());
+            require(runtime.cpu().gpr[2]==0&&kernel.power_idle_tick>0);
         }
         cleanup();std::cout<<"Controller threshold state, validation, analog/button idle cancellation and shared power clock passed without a window\n";return 0;
     }catch(const std::exception& error){cleanup();std::cerr<<error.what()<<'\n';return 1;}

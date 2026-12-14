@@ -28,6 +28,7 @@ private:
 class DeviceServices {
 public:
     DeviceServices(Kernel& kernel,bool disc_present);
+    ~DeviceServices();
     void savedata_kirk();
     void bind_vsh_boot();
     // A mesg_led resource container and the plaintext decrypted outside the runtime (scripts/psp.py).
@@ -79,5 +80,6 @@ private:
     std::vector<FontKey> font_keys_;
     void register_registry();
     unsigned umd_state() const;
+    void power_tick(unsigned type);
 };
 }

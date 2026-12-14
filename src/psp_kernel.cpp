@@ -332,7 +332,8 @@ unsigned Kernel::start_call(std::string name,unsigned entry,unsigned gp,unsigned
 }
 std::string Kernel::thread_summary() const {
     static constexpr const char* states[]{"dormant","ready","running","waiting","dead"};
-    std::string out;
+    std::string out="interrupts="+std::string(interrupts_enabled?"on":"off")+" dispatch="+(dispatch_enabled_?"on":"off")
+        +" interrupt_thread="+psprecomp::hex32(interrupt_thread_)+"\n";
     for(const auto& [uid,t]:threads_){
         if(t.state==State::Dead)continue;
         out+=psprecomp::hex32(uid)+" "+t.name+" "+states[int(t.state)]+" pri="+std::to_string(t.priority);

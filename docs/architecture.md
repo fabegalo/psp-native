@@ -212,9 +212,13 @@ container (tag 0x0B2B90F0) whose KIRK decryption needs console key material the
 project never carries. Maintainer decision (2026-12-14): a plaintext decrypted
 outside psp-native is imported with `--decrypted-index` (model, declared size,
 line structure, release and SHA-256 checked; the container stays intact) and the
-shared sceResmgr returns it in place for that exact container. version.txt stands
-in only for a model and container hash pinned in `INDEX_VERSION_TXT` after its
-byte equality with an imported plaintext was shown.
+shared sceResmgr returns it in place for that exact container. Without an import,
+maintainer decision (2026-12-14) makes the same installation's
+`flash0:/vsh/etc/version.txt` the provisional plaintext: historical documentation
+(uOFW psp_doc, p. 196) identifies it as index.dat's clear text, and it is used only
+when the container tag, model (01g), release (6.61), the declared size (159 bytes)
+and the line structure agree. Byte equality for 6.61 is not certified; a model and
+container hash pinned in `INDEX_VERSION_TXT` would record that certification.
 The display starts in its boot mode. HLE providers the VSH btcnf lists
 (avcodec, libatrac3plus) are resident from power-on. sceMeBootStart tracks the
 booted ME image, and libraries without module_start start without a thread.
