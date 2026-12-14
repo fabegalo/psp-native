@@ -112,6 +112,24 @@ int main(){try{
         path("ms0:/");const auto directory=call(0xB29DDF9C,{name});m.zero(data,352);m.store32(data+64,0x12345678);
         require(call(0xE3EB004C,{directory,data})==1&&m.load32(data+8)==7&&m.read_c_string(data+88,256)=="Save.dat"&&call(0xE3EB004C,{directory,data})==0&&call(0xEB092469,{directory})==0);
         require(m.load32(data+64)==0x12345678);
+        const auto old_sdk=kernel.compiled_sdk;
+        for(unsigned sdk:{0x03070110u,0x06060010u}){
+            kernel.compiled_sdk=sdk;
+            const auto dir=call(0xB29DDF9C,{name});
+            constexpr unsigned extra=data+512;
+            m.store32(data+344,0x09fffffc);
+            require(call(0xE3EB004C,{dir,data})==0x8001000e);
+            m.store32(data+344,extra);m.zero(extra,1044);m.store32(extra,1044);
+            m.store32(extra+1044,0x87654321);
+            require(call(0xE3EB004C,{dir,data})==1);
+            const bool modern=sdk>=0x03080000;
+            require(!modern||m.load32(extra)==1044);
+            require(m.read_c_string(extra+(modern?4:0),13)=="SAVE~1.DAT");
+            require(m.read_c_string(extra+(modern?20:13),256)=="Save.dat");
+            require(m.load32(extra+1044)==0x87654321&&call(0xEB092469,{dir})==0);
+            m.store32(data+344,0);
+        }
+        kernel.compiled_sdk=old_sdk;
         path("ms0:/save.DAT");require(call(0xACE946E8,{name,data})==0&&m.load32(data+8)==7&&m.load32(data+4)==0x20&&m.load32(data+64)==0x12345678);
         path("ms0:/missing");require(call(0xACE946E8,{name,data})==0x80010002);
         path("ms0:/");require(call(0xACE946E8,{name,data})==0&&m.load32(data+4)==0x10);
@@ -123,7 +141,9 @@ int main(){try{
         require(writer<0x80000000);
         m.store32(data,0x78563412);
         require(call(0x42EC03AC,{writer,data,4})==4);
+        path("ms0:");require(call(0xAB96437F,{name,0})==0);
         require(call(0x810C4BC3,{writer})==0);
+        path("ms0");require(call(0xAB96437F,{name,0x10})==0);
         path("fatms0:/NEW/CHECK.BIN");
         require(call(0x109F50BC,{name,0x602,0777})==0x8001001e);
         const auto reader=call(0x109F50BC,{name,1,0});
@@ -136,6 +156,16 @@ int main(){try{
             return call(0x779103A0,{name,data});
         };
         path("ms0:/SLOT");require(call(0x06A70004,{name,0777})==0);
+        require(call(0xACE946E8,{name,data})==0&&m.load32(data)==0x11ff);
+        const unsigned updated[]={2025,6,12,13,14,16};
+        for(unsigned i=0;i<6;++i)m.store16(data+48+2*i,updated[i]);
+        m.store32(data+60,0);
+        require(call(0xB8A740F4,{name,data,0x21})==0);
+        m.store16(data+50,13);
+        require(call(0xB8A740F4,{name,data,0x21})==0x80010016);
+        m.zero(data,64);
+        require(call(0xACE946E8,{name,data})==0);
+        for(unsigned i=0;i<6;++i)require(m.load16(data+48+2*i)==updated[i]);
         require(rename_entry("ms0:/new","ms0:/slot")==0x80010011);
         require(rename_entry("ms0:/new","ms0:/NEW")==0x80010011);
         require(rename_entry("ms0:/new","flash0:/slot")==0x80020322);

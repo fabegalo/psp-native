@@ -619,8 +619,24 @@ def prepare_prxs(args):
         with tempfile.TemporaryDirectory(dir=LOCAL) as stick:
             command.insert(stick_index, stick)
             if args.savedata_roundtrip:
+                env = dict(os.environ, PSP_NATIVE_PROBE_STICK=str(Path(stick).resolve()))
                 for operation in ('--list-save', '--list-load'):
-                    run([command[0], operation, *command[2:]])
+                    run([command[0], operation, *command[2:]], env=env)
+                    slot = Path(stick) / 'PSP' / 'SAVEDATA' / (sfo['DISC_ID'] + '00')
+                    param, payload = slot / 'PARAM.SFO', slot / 'DATA.BIN'
+                    if not (0 < param.stat().st_size <= SFO_LIMIT and payload.stat().st_size > 0):
+                        raise ValueError('Missing savedata metadata or payload')
+                    metadata = parse_sfo(param.read_bytes())
+                    if metadata.get('SAVEDATA_DIRECTORY') != slot.name:
+                        raise ValueError('Savedata directory mismatch')
+                    hashes = sha_file(param), sha_file(payload)
+                    if operation == '--list-save':
+                        saved = hashes
+                        print('Savedata slot published', flush=True)
+                    elif hashes != saved:
+                        raise ValueError('LISTLOAD modified the savedata files')
+                    else:
+                        print('Savedata roundtrip verified in a fresh process', flush=True)
             else:
                 run(command)
     else:

@@ -4,16 +4,20 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
+#include <ctime>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <set>
 #ifdef _WIN32
 #define NOMINMAX
-#include <windows.h>
+#include "verified_exchange.hpp"
+#include <io.h>
 #else
-#include <ctime>
+#include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #endif
@@ -24,60 +28,28 @@ constexpr std::int64_t not_found=std::int32_t(0x80010002),bad_fd=std::int32_t(0x
 constexpr std::int64_t async_busy=std::int32_t(0x80020329),no_async=std::int32_t(0x8002032a);
 constexpr std::int64_t invalid=std::int32_t(0x80010016),read_only=std::int32_t(0x8001001e);
 std::string fold(std::string value) {for(auto& c:value)if(c>='a'&&c<='z')c-=32;return value;}
+bool sync_writer(std::FILE* stream){
+    if(std::fflush(stream))return false;
 #ifdef _WIN32
-struct OwnedHandle {
-    HANDLE h;
-    ~OwnedHandle(){if(h&&h!=INVALID_HANDLE_VALUE)CloseHandle(h);}
-};
-struct Exchange {
-    std::uint8_t* data;
-    std::size_t size;
-    ~Exchange(){if(data){SecureZeroMemory(data,size);UnmapViewOfFile(data);}}
-};
+    return _commit(_fileno(stream))==0;
+#else
+    return fsync(fileno(stream))==0;
+#endif
+}
+#ifdef _WIN32
 std::vector<std::uint8_t> authenticated_read(Content& disc,const Entry& entry,Kernel& kernel,unsigned key){
     const auto* path=_wgetenv(L"PSP_NATIVE_PGD_TOOL");
     const auto* pin=std::getenv("PSP_NATIVE_PGD_SHA256");
-    if(!path||!pin||!std::filesystem::path(path).is_absolute())
-        throw psprecomp::Error("PGD requires an explicitly configured authenticated reader and SHA-256");
-    OwnedHandle executable{CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr)};
-    if(executable.h==INVALID_HANDLE_VALUE||fold(psprecomp::sha256_file(path))!=fold(pin))
-        throw psprecomp::Error("PGD reader verification failed");
     if(entry.size<144||entry.size>16*1024*1024)throw psprecomp::Error("Unsupported PGD file size");
-    // Only this anonymous mapping is inherited. Never put the guest key in arguments or on disk.
-    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};
-    const DWORD size=DWORD(entry.size+20);
-    OwnedHandle mapping{CreateFileMappingW(INVALID_HANDLE_VALUE,&security,PAGE_READWRITE,0,size,nullptr)};
-    if(!mapping.h)throw psprecomp::Error("PGD mapping creation failed");
-    Exchange area{static_cast<std::uint8_t*>(MapViewOfFile(mapping.h,FILE_MAP_ALL_ACCESS,0,0,size)),size};
-    if(!area.data)throw psprecomp::Error("PGD mapping failed");
-    if(disc.read_entry(entry,0,{area.data+20,size-20})!=entry.size)throw psprecomp::Error("Short PGD read");
-    kernel.memory.copy_out(key,{area.data,16});
-    STARTUPINFOEXW startup{};
-    startup.StartupInfo.cb=sizeof(startup);
-    SIZE_T needed=0;
-    InitializeProcThreadAttributeList(nullptr,1,0,&needed);
-    std::vector<std::uint8_t> attributes(needed);
-    startup.lpAttributeList=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
-    if(!InitializeProcThreadAttributeList(startup.lpAttributeList,1,0,&needed))
-        throw psprecomp::Error("PGD process attributes unavailable");
-    PROCESS_INFORMATION process{};
-    auto args=L"pgd-reader "+std::to_wstring(reinterpret_cast<std::uintptr_t>(mapping.h))+L" "+std::to_wstring(entry.size);
-    const bool started=UpdateProcThreadAttribute(startup.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-        &mapping.h,sizeof(mapping.h),nullptr,nullptr)&&CreateProcessW(path,args.data(),nullptr,nullptr,TRUE,
-        CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,nullptr,&startup.StartupInfo,&process);
-    DeleteProcThreadAttributeList(startup.lpAttributeList);
-    if(!started)throw psprecomp::Error("PGD reader could not start");
-    OwnedHandle child{process.hProcess},thread{process.hThread};
-    if(WaitForSingleObject(child.h,5000)!=WAIT_OBJECT_0){
-        TerminateProcess(child.h,1);WaitForSingleObject(child.h,1000);
-        throw psprecomp::Error("PGD reader timed out");
-    }
-    DWORD code=0;
-    if(!GetExitCodeProcess(child.h,&code)||code)throw psprecomp::Error("PGD authentication failed, reader status "+std::to_string(code));
-    std::uint32_t length;
-    std::memcpy(&length,area.data+16,sizeof(length));
-    if(!length||length>entry.size-144)throw psprecomp::Error("Invalid authenticated PGD length");
-    return {area.data+20,area.data+20+length};
+    return host::verified_exchange(path,pin,DWORD(entry.size+20),std::to_wstring(entry.size),[&](auto* data){
+        if(disc.read_entry(entry,0,{data+20,std::size_t(entry.size)})!=entry.size)throw psprecomp::Error("Short PGD read");
+        kernel.memory.copy_out(key,{data,16});
+    },[&](auto* data){
+        std::uint32_t length;
+        std::memcpy(&length,data+16,sizeof(length));
+        if(!length||length>entry.size-144)throw psprecomp::Error("Invalid authenticated PGD length");
+        return std::vector<std::uint8_t>(data+20,data+20+length);
+    });
 }
 #endif
 }
@@ -302,7 +274,64 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         kernel_.result(0);
     });
     bind(0x6A638D83,"sceIoRead",[this]{const auto it=files_.find(kernel_.arg(0));kernel_.result(it!=files_.end()&&it->second.busy()?async_busy:read(kernel_.arg(0),kernel_.arg(1),kernel_.arg(2)));});
-    bind(0x810C4BC3,"sceIoClose",[this]{auto it=files_.find(kernel_.arg(0));if(it==files_.end()){kernel_.result(bad_fd);return;}if(it->second.busy()){kernel_.result(async_busy);return;}files_.erase(it);kernel_.result(0);});
+    bind(0x810C4BC3,"sceIoClose",[this]{
+        auto it=files_.find(kernel_.arg(0));
+        if(it==files_.end()){kernel_.result(bad_fd);return;}
+        if(it->second.busy()){kernel_.result(async_busy);return;}
+        bool ok=true;
+        // Commit closed writers here so a later device sync covers them too.
+        if(auto* stream=it->second.host_write.release()){
+            ok=sync_writer(stream);
+            if(std::fclose(stream))ok=false;
+        }
+        files_.erase(it);kernel_.result(ok?0:0x80010005);
+    });
+    bind(0xB8A740F4,"sceIoChstat",[this]{
+        const auto s=kernel_.arg(1);auto& mem=kernel_.memory;
+        if(!mem.contains(s,64)||!mem.contains(kernel_.arg(0),1)){kernel_.result(0x8001000e);return;}
+        const auto name=absolute_path(mem.read_c_string(kernel_.arg(0),1024));
+        const auto device=fold(name.substr(0,name.find(':')));
+        if(device!="MS0"&&device!="FATMS0"){kernel_.result(read_only);return;}
+        // Only the existing writable directory mode exposed by host_stat and
+        // its modification time. Do not broaden host access permissions.
+        if(kernel_.arg(2)!=0x21||mem.load32(s)!=0x11ff)
+            throw psprecomp::Error("Unsupported sceIoChstat mask or mode");
+        const auto path=memory_stick_path(name);
+        std::error_code ec;
+        if(!std::filesystem::is_directory(path,ec)){kernel_.result(not_found);return;}
+        const auto t=s+48;
+        std::tm local{};
+        local.tm_year=mem.load16(t)-1900;local.tm_mon=mem.load16(t+2)-1;
+        local.tm_mday=mem.load16(t+4);local.tm_hour=mem.load16(t+6);
+        local.tm_min=mem.load16(t+8);local.tm_sec=mem.load16(t+10);local.tm_isdst=-1;
+        const auto us=mem.load32(t+12);
+        const auto seconds=std::mktime(&local);
+        if(seconds==std::time_t(-1)||us>=1000000||local.tm_year+1900!=mem.load16(t)||
+           local.tm_mon+1!=mem.load16(t+2)||local.tm_mday!=mem.load16(t+4)||
+           local.tm_hour!=mem.load16(t+6)||local.tm_min!=mem.load16(t+8)||local.tm_sec!=mem.load16(t+10)){
+            kernel_.result(invalid);return;
+        }
+#ifdef _WIN32
+        const auto when=std::chrono::system_clock::from_time_t(seconds)+std::chrono::microseconds(us);
+        std::filesystem::last_write_time(path,std::chrono::clock_cast<std::chrono::file_clock>(when),ec);
+        kernel_.result(ec?0x8001000d:0);
+#else
+        const timespec times[]={{0,UTIME_OMIT},{seconds,long(us)*1000}};
+        kernel_.result(utimensat(AT_FDCWD,path.c_str(),times,AT_SYMLINK_NOFOLLOW)?0x8001000d:0);
+#endif
+    });
+    bind(0xAB96437F,"sceIoSync",[this]{
+        const auto device=fold(kernel_.memory.read_c_string(kernel_.arg(0),1024));
+        const auto flags=kernel_.arg(1);
+        // savedata_utility requests a synchronous barrier with ("ms0", 0x10).
+        if((device!="MS0"&&device!="MS0:"&&device!="FATMS0"&&device!="FATMS0:")||
+           (flags!=0&&flags!=0x10))
+            throw psprecomp::Error("Unsupported sceIoSync "+device+" flags="+std::to_string(kernel_.arg(1)));
+        for(auto& [id,file]:files_)if(file.host_write&&!sync_writer(file.host_write.get())){
+            kernel_.result(0x80010005);return;
+        }
+        kernel_.result(0);
+    });
     bind(0x89AA9906,"sceIoOpenAsync",[this]{
         const auto name=absolute_path(kernel_.memory.read_c_string(kernel_.arg(0),1024));const auto flags=kernel_.arg(1);
         if(files_.size()+directories_.size()>=1024){kernel_.result(0x80010018);return;}
@@ -485,6 +514,37 @@ std::int64_t StorageServices::directory_open(const std::string& name) {
     }
     std::sort(entries.begin(),entries.end());const auto fd=next_fd_++;directories_[fd].files=std::move(entries);return fd;
 }
+static std::vector<std::string> fat_aliases(const std::vector<std::filesystem::path>& files){
+    std::set<std::string> used;
+    std::map<std::string,unsigned> next;
+    std::vector<std::string> aliases;
+    for(const auto& file:files)used.insert(file.filename().string());
+    for(const auto& file:files){
+        const auto name=file.filename().string();
+        auto dot=name.rfind('.');
+        if(dot==0)dot=name.npos;
+        auto clean=[](std::string part){
+            std::string result;
+            for(unsigned char c:fold(part)){
+                if(c==' '||c=='.')continue;
+                if(c>=128)throw psprecomp::Error("Unsupported non-ASCII FAT alias");
+                result+=std::string_view("+,;=[]").find(c)==std::string_view::npos?char(c):'_';
+            }
+            return result;
+        };
+        auto stem=clean(name.substr(0,dot));
+        auto ext=dot==name.npos?std::string{}:"."+clean(name.substr(dot+1)).substr(0,3);
+        if(stem.empty())stem="_";
+        if(stem.size()<=8&&stem+ext==name){aliases.push_back(name);continue;}
+        auto& n=next[stem.substr(0,6)+ext];
+        for(;;){
+            auto tail="~"+std::to_string(++n);
+            auto alias=stem.substr(0,8-tail.size())+tail+ext;
+            if(used.insert(alias).second){aliases.push_back(alias);break;}
+        }
+    }
+    return aliases;
+}
 std::int64_t StorageServices::directory_read(unsigned fd,unsigned output) {
     auto it=directories_.find(fd);if(it==directories_.end())return bad_fd;
     if(!kernel_.memory.contains(output,352))return std::int32_t(0x8001000e);
@@ -497,10 +557,26 @@ std::int64_t StorageServices::directory_read(unsigned fd,unsigned output) {
         kernel_.memory.copy_in(output+88,std::span(reinterpret_cast<const std::uint8_t*>(name.data()),name.size()));++index;return 1;
     }
     // d_private selects a FAT name extension; the UMD driver leaves this reserved field alone.
-    if(kernel_.memory.load32(output+344))throw psprecomp::Error("Extended PSP directory entry requires implementation");
+    auto& mem=kernel_.memory;
+    const auto extra=mem.load32(output+344);
+    const bool modern=kernel_.compiled_sdk>=0x03080000;
     const auto& p=entries[index];
+    const auto name=p.filename().string();
+    if(extra){
+        if(!mem.contains(extra,modern?1044:unsigned(14+name.size())))return std::int32_t(0x8001000e);
+        if(modern&&mem.load32(extra)!=1044)throw psprecomp::Error("Unsupported FAT private entry size");
+        if(listing.short_names.empty())listing.short_names=fat_aliases(entries);
+    }
     const auto result=host_stat(p,output);if(result<0)return result;kernel_.memory.zero(output+88,256);
-    const auto name=p.filename().string();kernel_.memory.copy_in(output+88,std::span(reinterpret_cast<const std::uint8_t*>(name.data()),name.size()));++index;return 1;
+    auto put=[&](unsigned at,const std::string& value){
+        mem.copy_in(at,{reinterpret_cast<const std::uint8_t*>(value.c_str()),value.size()+1});
+    };
+    put(output+88,name);
+    if(extra){
+        put(extra+(modern?4:0),listing.short_names[index]);
+        put(extra+(modern?20:13),name);
+    }
+    ++index;return 1;
 }
 std::int64_t StorageServices::stat(const std::string& name,unsigned output) {
     if(!kernel_.memory.contains(output,88))return std::int32_t(0x8001000e);

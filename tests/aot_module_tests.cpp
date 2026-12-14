@@ -19,12 +19,40 @@
 #include "host_window.hpp"
 #include "psp_controls.hpp"
 #include "psp_display.hpp"
+#include "verified_exchange.hpp"
 #endif
 #include <iostream>
 #include <stdexcept>
 
 namespace {
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
+#ifdef _WIN32
+// Only for the disposable, keyless version-1 roundtrip. No game entry runs.
+void reference_request(pspnative::Kernel& kernel){
+    const auto out=kernel.arg(0),capacity=kernel.arg(1),in=kernel.arg(2);
+    const auto length=kernel.arg(3),cmd=kernel.arg(4);
+    auto& mem=kernel.memory;
+    require(in==out&&!(in&3)&&mem.canonical(in)>=0x08000000&&
+            length>=36&&length<=4116&&mem.contains(in,length),"Unexpected KIRK reference range");
+    const auto size=mem.load32(in+16),slot=mem.load32(in+12);
+    std::cout<<"Reference KIRK "<<cmd<<" slot="<<slot<<" bytes="<<size
+             <<" input="<<length<<" output="<<capacity<<std::endl;
+    const bool encrypt=cmd==4||cmd==5;
+    const bool allowed=(cmd==4&&(slot==3||slot==4||slot==5))||
+        (cmd==7&&(slot==4||slot==83))||((cmd==5||cmd==8)&&slot==256);
+    require(allowed&&size==length-20&&size%16==0&&mem.load32(in)==(encrypt?4:5)&&
+            (capacity==length||(!encrypt&&capacity==size)),"Unexpected KIRK reference header");
+    const auto written=encrypt?length:size;
+    pspnative::host::verified_exchange(_wgetenv(L"PSP_NATIVE_SAVEDATA_TOOL"),
+        std::getenv("PSP_NATIVE_SAVEDATA_SHA256"),length,std::to_wstring(cmd)+L" "+std::to_wstring(size),
+        [&](auto* data){mem.copy_out(in,{data,length});},
+        [&](auto* data){
+            mem.dcache_range(out,written,true,true);
+            mem.device_copy_in(out,{data,written});
+        });
+    kernel.result(0);
+}
+#endif
 template<class F> void reject(F f){
     try{f();}catch(const psprecomp::Error&){return;}
     throw std::runtime_error("Invalid AOT input accepted");
@@ -154,6 +182,7 @@ int main(int argc,char** argv){
         require(query()==(user_visible?0x800200cbu:0x800200d3u),"PRX memory block survived unload");
         require(!runtime.has_function(pc)&&runtime.function_count()==initial,"Stale dispatch after unload");
         runtime.memory().store32(pc,0);
+        std::function<void()> reference;
         if(savedata){
             std::map<std::string,AotArtifact> files;
             const auto flash=artifacts.front().image.parent_path().parent_path();
@@ -165,7 +194,16 @@ int main(int argc,char** argv){
                 require(!path.empty()&&*path.begin()!="..","Mixed firmware roots");
                 require(files.emplace("flash0:/"+path.generic_string(),a).second,"Duplicate firmware path");
             }
-            modules.bind_firmware(services,devices,std::move(files));
+#ifdef _WIN32
+            if((save||reload)&&_wgetenv(L"PSP_NATIVE_SAVEDATA_TOOL")){
+                const auto* temp=_wgetenv(L"PSP_NATIVE_PROBE_STICK");
+                require(temp&&std::filesystem::equivalent(temp,argv[sfo+9])&&
+                        (!save||std::filesystem::is_empty(std::filesystem::path(temp)/"PSP"/"SAVEDATA")),
+                        "Reference requires the disposable roundtrip stick");
+                reference=[&kernel]{reference_request(kernel);};
+            }
+#endif
+            modules.bind_firmware(services,devices,std::move(files),{},reference);
             artifacts.resize(1); // The firmware requests its own dependencies.
         }
         std::vector<unsigned> ids;
@@ -186,13 +224,26 @@ int main(int argc,char** argv){
             // Isolated diagnostic thread, using the same options as Kernel::boot.
             const auto count=std::stoul(std::filesystem::path(argv[2]).string());
             require(count&&count<=ids.size(),"Invalid startup count");
+#ifdef _WIN32
+            bool captured=false;
+            const auto* capture_dir=_wgetenv(L"PSP_NATIVE_CAPTURE_DIR");
+            auto capture=[&]{
+                if(!captured&&capture_dir&&*capture_dir&&display.nonzero_frames&&std::wstring_view(capture_dir)!=L"none"){
+                    window.capture(capture_dir);
+                    captured=true;
+                }
+            };
+#endif
             for(unsigned step=0;step<(cycle?2*count:count);++step){
                 const bool starting=step<count;
                 const auto i=starting?step:2*count-step-1;
-                const auto deadline=kernel.now()+(save||reload?12000000:5000000);
+                // Account for the separate, hash-verified reference process per request.
+                const auto deadline=kernel.now()+(reference?30000000:save||reload?12000000:5000000);
                 kernel.pump=[&,deadline]{
 #ifdef _WIN32
                     window.pump();audio.pump();controller.pump();display.pump();
+                    // Capture before the back button starts the firmware's fade-out.
+                    if(savedata&&capture_dir&&(window.controls().buttons&0x2000))capture();
                     if(window.closing())runtime.stop("Host requested close");
 #endif
                     ge.pump();
@@ -251,11 +302,54 @@ int main(int argc,char** argv){
                 require(status&&update&&shutdown,"Incomplete savedata exports");
                 unsigned next=pc,last=~0u;
                 bool closing=false,completed=false;
+                kernel.boot(caller,"");
+#ifdef _WIN32
+                auto display_call=[&](unsigned nid,unsigned a,unsigned b,unsigned c,unsigned sync=0){
+                    auto& cpu=runtime.cpu();
+                    cpu.gpr[4]=a;cpu.gpr[5]=b;cpu.gpr[6]=c;cpu.gpr[7]=sync;cpu.gpr[31]=caller;
+                    runtime.invoke_import("sceDisplay",nid,cpu);
+                    require(!cpu.gpr[2],"Probe framebuffer setup failed");
+                };
+                display_call(0x0E20F177,0,480,272);
+                display_call(0x289D82FE,0x04000000,512,3);
+                // Utility draws into the application's current render target.
+                // Scanout alone does not initialize the GE.
+                const auto list=kernel.allocate(256);
+                require(list!=0,"No room for application GE state");
+
+                constexpr unsigned frame_bytes=512*272*4;
+                unsigned back=0x04000000+frame_bytes;
+                bool pending_frame=false;
+                // The application supplies a fresh background before each utility update.
+                // Keep the previous complete frame on scanout while PAF draws the next.
+                auto begin_frame=[&]{
+                    mem.zero(back|0x40000000u,frame_bytes);
+                    unsigned cursor=list;
+                    for(unsigned word:{0x9c000000u|(back&0xffffffu),0x9d040200u,0xd2000003u,
+                                       0x15000000u,0x16000000u|479u|(271u<<10),
+                                       0xd4000000u,0xd5000000u|479u|(271u<<10),0x0f000000u,0x0c000000u}){
+                        mem.store32(cursor,word);cursor+=4;
+                    }
+                    mem.dcache_range(list,cursor-list,true,false);
+                    auto& cpu=runtime.cpu();
+                    cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;cpu.gpr[31]=caller;
+                    runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);
+                    require(cpu.gpr[2]<0x80000000,"Application GE setup failed");
+                    ge.pump();ge.drain();
+                    pending_frame=true;
+                };
+#endif
                 poll=[&]{
                     if(!next){
                         next=status;
                         runtime.cpu().gpr[31]=caller;
 #ifdef _WIN32
+                        if(pending_frame){
+                            ge.pump();ge.drain();
+                            display_call(0x289D82FE,back,512,3,1);
+                            back^=frame_bytes;
+                            pending_frame=false;
+                        }
                         runtime.invoke_import("sceDisplay",0x984C27E7,runtime.cpu());
 #else
                         kernel.delay(16683);
@@ -263,6 +357,9 @@ int main(int argc,char** argv){
                         return;
                     }
                     const auto call=next;
+#ifdef _WIN32
+                    if(call==update)begin_frame();
+#endif
                     kernel.invoke(call,call==pc?request:call==update?1:0,0,0,[&,call](unsigned value){
                         next=0;
                         if(call!=status){
@@ -277,45 +374,20 @@ int main(int argc,char** argv){
                         else if(value>4)runtime.stop("Unexpected savedata status");
                     });
                 };
-                kernel.boot(caller,"");
-#ifdef _WIN32
-                auto display_call=[&](unsigned nid,unsigned a,unsigned b,unsigned c){
-                    auto& cpu=runtime.cpu();
-                    cpu.gpr[4]=a;cpu.gpr[5]=b;cpu.gpr[6]=c;cpu.gpr[7]=0;cpu.gpr[31]=caller;
-                    runtime.invoke_import("sceDisplay",nid,cpu);
-                    require(!cpu.gpr[2],"Probe framebuffer setup failed");
-                };
-                display_call(0x0E20F177,0,480,272);
-                display_call(0x289D82FE,0x04000000,512,3);
-                // Utility draws into the application's current render target.
-                // Scanout alone does not initialize the GE.
-                const auto list=kernel.allocate(256);
-                require(list!=0,"No room for application GE state");
-                unsigned cursor=list;
-                for(unsigned word:{0x9c000000u,0x9d040200u,0xd2000003u,
-                                   0x15000000u,0x16000000u|479u|(271u<<10),
-                                   0xd4000000u,0xd5000000u|479u|(271u<<10),0x0f000000u,0x0c000000u}){
-                    mem.store32(cursor,word);cursor+=4;
-                }
-                mem.dcache_range(list,cursor-list,true,false);
-                auto& cpu=runtime.cpu();
-                cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;cpu.gpr[31]=caller;
-                runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);
-                require(cpu.gpr[2]<0x80000000,"Application GE setup failed");
-                ge.pump();ge.drain();
-                kernel.release(list,256);
-#endif
                 runtime.cpu().gpr[28]=modules.global_pointer(ids.front());
                 std::cout<<"Original sceUtilitySavedataInitStart at "<<psprecomp::hex32(pc)<<std::endl;
                 do{runtime.run(runtime.cpu().pc,1000000);}while(modules.service_request());
+#ifdef _WIN32
+                ge.drain();
+                kernel.release(list,256);
+#endif
                 std::cout<<"GE lists="<<ge.completed_lists<<" draws="<<ge.draws<<" triangles="<<ge.triangles
                          <<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<std::endl;
                 std::cout<<"Last storage request: "<<storage->last_open<<'\n';
 #ifdef _WIN32
                 std::cout<<"Display nonzero frames="<<display.nonzero_frames<<" changed="<<display.changed_images<<" presented="<<display.presentations<<'\n';
                 if(completed&&!display.nonzero_frames)throw std::runtime_error("Savedata closed without visible output");
-                if(const auto* path=_wgetenv(L"PSP_NATIVE_CAPTURE_DIR");path&&*path&&display.nonzero_frames&&std::wstring_view(path)!=L"none")
-                    window.capture(path);
+                capture();
 #endif
                 std::cout<<runtime.stop_reason()<<" pc="<<psprecomp::hex32(runtime.cpu().pc)<<std::endl;
                 if(!completed){std::cout<<"Savedata incomplete, no final result\n";return 1;}
@@ -326,6 +398,7 @@ int main(int argc,char** argv){
                     require(mem.load32(request+124)==payload.size(),"Unexpected savedata length");
                     for(unsigned i=0;i<payload.size();++i)
                         require(mem.load8(request+1600+i)==payload[i],"Savedata payload mismatch");
+                    std::cout<<"Savedata matched all "<<payload.size()<<" payload bytes\n";
                 }
                 return 0;
             }

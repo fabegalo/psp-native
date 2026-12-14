@@ -221,9 +221,18 @@ For semaphore NID `0x4C537C72` only the live chnnlsv import can request
 observed the first word through [ARK-5](https://github.com/PSP-Arkfive/ARK-5/blob/996db1e7a8561f75afec42cd499464798957f305/SystemControl/src/sctrl.c#L240-L275).
 Host entropy follows the [documented scalar range](https://www.psdevwiki.com/psp/Kirk).
 Full output, timing and return status lack direct hardware measurements.
-LISTSAVE stops at `0x04` (mode 4, slot 4, 36 bytes in place including a
-16-byte payload). Keep protected writes blocked pending hardware validation.
-A14 remains limited to authenticated PGD reads.
+The first protected LISTSAVE command is `0x04` (mode 4, slot 4, 36 bytes
+in place including a 16-byte payload). Keep protected writes in game sessions
+blocked pending hardware validation. A14 remains limited to authenticated PGD reads.
+
+On 2026-12-14 the maintainer approved a provisional Windows experiment only
+for `check-prx --savedata-roundtrip` on a disposable Memory Stick. The checker
+may pass commands 4/7 and 5/8 from the live chnnlsv import to a separate local
+reference executable (`PSP_NATIVE_SAVEDATA_TOOL`, `PSP_NATIVE_SAVEDATA_SHA256`).
+It receives an inherited mapping handle, command and payload size as decimal
+arguments and returns the response in place on exit zero. No reference binary,
+keys or third-party implementation are distributed. This does not establish
+physical PSP compatibility or authorize use with personal saves.
 
 ### A13: shared kernel startup services
 

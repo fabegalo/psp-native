@@ -23,7 +23,8 @@ public:
     unsigned resolve(std::string_view library,unsigned nid) const;
     unsigned link();
     void bind_firmware(UtilityModules& services,DeviceServices& devices,std::map<std::string,AotArtifact> files,
-                       std::function<std::string(std::string_view)> disc_digest={});
+                       std::function<std::string(std::string_view)> disc_digest={},
+                       std::function<void()> savedata_probe={});
     bool service_request();
     std::set<std::pair<std::string,unsigned>> unresolved() const;
     unsigned entry(unsigned handle) const;

@@ -27,7 +27,13 @@ private:
         bool retire{},stick_partition{};
         bool busy() const {return bool(operation)||result.has_value();}
     };
-    struct Directory {std::vector<std::filesystem::path> files;std::vector<Entry> disc;std::size_t index{};bool umd{};};
+    struct Directory {
+        std::vector<std::filesystem::path> files;
+        std::vector<std::string> short_names;
+        std::vector<Entry> disc;
+        std::size_t index{};
+        bool umd{};
+    };
     Kernel& kernel_;
     Content* content_;
     std::filesystem::path memory_stick_;

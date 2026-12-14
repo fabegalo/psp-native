@@ -152,16 +152,20 @@ unsigned partition(unsigned address){
 }
 }
 void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,std::map<std::string,AotArtifact> files,
-                               std::function<std::string(std::string_view)> disc_digest){
+                               std::function<std::string(std::string_view)> disc_digest,
+                               std::function<void()> savedata_probe){
     firmware=std::move(files);
-    kernel.bind("semaphore",0x4C537C72,"sceUtilsBufferCopyWithRange",[this,&devices]{
+    kernel.bind("semaphore",0x4C537C72,"sceUtilsBufferCopyWithRange",[this,&devices,savedata_probe]{
         // Resolve against the live generation, never a cached guest address.
         const auto pc=kernel.memory.canonical(kernel.machine.cpu().pc);
         for(const auto& [id,image]:images){
             if(!image.savedata_crypto||pc-image.base>=image.size)continue;
             for(const auto& imp:image.imports)
                 if(imp.stub_address==pc&&imp.library=="semaphore"&&imp.nid==0x4C537C72){
-                    devices.savedata_kirk();return;
+                    const auto cmd=kernel.arg(4);
+                    if(savedata_probe&&(cmd==4||cmd==5||cmd==7||cmd==8))savedata_probe();
+                    else devices.savedata_kirk();
+                    return;
                 }
         }
         kernel.machine.stop("KIRK caller outside savedata firmware");

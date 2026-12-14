@@ -39,7 +39,7 @@ The common architecture above is already requested. Its unvalidated internal cho
 - A12 uses the shared Memory Stick and isolated persistence tests. Prepare the original savedata dialog, PAF and dependencies by offline AOT in the same PSP with shared kernel/VSH HLE. Firmware owns slot selection. Protected writes require verification.
 - A14 permits a separate local, hash-pinned GPL tool for authenticated PGD reads with guest-supplied keys only. Never distribute it or persist keys.
 - A15 uses independent offline AOT DLLs on Windows and shared libraries on Linux/macOS. Verify source, mapping, version, ABI and binary before use. Reuse firmware across games with one runtime and retire PRX bindings on unload.
-- A16 keeps the original savedata dialog and chnnlsv on AOT. Use shared KIRK HLE only for savedata commands verified on a physical PSP. A14 does not authorize protected writes.
+- A16 keeps the original savedata dialog and chnnlsv on AOT. Shared KIRK HLE requires physical PSP evidence. Only the disposable savedata roundtrip may use a separate hash-pinned local reference provisionally. A14 remains limited to PGD reads.
 - Audio uses live VAG memory. The bank-retention experiment failed. Per-core SAS reverb, SimpleADSR and comparing shared WASAPI against default waveOut on the same PCM queue are approved. Prefer physical PSP measurements over emulator behavior.
 
 ## 3. Repository implementation map (psp-native)
