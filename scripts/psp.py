@@ -665,6 +665,12 @@ def prepare_prxs(args):
                         print('Savedata roundtrip verified in a fresh process', flush=True)
             else:
                 run(command)
+    elif args.start_vsh and args.console_state:
+        # One console keeps its flash1 (registry, themes) and memory stick across boots.
+        console = LOCAL / 'state' / 'console'
+        console.mkdir(parents=True, exist_ok=True)
+        command.insert(3, console)
+        run(command)
     elif args.start_vsh:
         with tempfile.TemporaryDirectory(dir=LOCAL) as stick:
             command.insert(3, stick)
@@ -690,6 +696,8 @@ def main():
                            help='check-prx: probe original LISTLOAD initialization with utility.prx first')
     parser.add_argument('--savedata-roundtrip', action='store_true',
                         help='check-prx: verify original LISTSAVE then LISTLOAD on the same temporary stick')
+    parser.add_argument('--console-state', action='store_true',
+                        help='check-prx --start-vsh: keep flash1 and ms0 in the persistent console state instead of disposable storage')
     parser.add_argument('--vsh-set', action='store_true',
                         help='prepare-prx/check-prx: CONTENT is an extracted 6.61 flash0 root; use the VSH module set')
     parser.add_argument('--prx', nargs=2, action='append', default=[], metavar=('BASE', 'PATH'),
@@ -732,6 +740,8 @@ def main():
         raise ValueError('--savedata-catalog requires --guest')
     if args.start_vsh and args.guest:
         raise ValueError('Direct VSH startup cannot map a game')
+    if args.console_state and not args.start_vsh:
+        raise ValueError('--console-state requires --start-vsh')
     if (args.start_prxs or args.cycle_prxs or args.start_vsh or args.guest) and args.command != 'check-prx':
         raise ValueError('PRX lifecycle checks require check-prx')
     if args.command in ('prepare-prx', 'check-prx'):

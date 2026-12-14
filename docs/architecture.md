@@ -205,6 +205,8 @@ prepares each original at a specified guest base. `check-prx` rechecks the
 cache without compiling. `--vsh-set FLASH0` names the 6.61 01g VSH module set
 and bases (`VSH_661_01G`). With `check-prx --start-vsh` it boots them in btcnf
 order, runs the queued init callbacks and hands control to the original VSH threads.
+Its flash1 and ms0 are disposable unless `--console-state` keeps them in the
+local console state, so a registry the firmware wrote persists to the next boot.
 The display starts in its boot mode. HLE providers the VSH btcnf lists
 (avcodec, libatrac3plus) are resident from power-on. sceMeBootStart tracks the
 booted ME image, and libraries without module_start start without a thread.
@@ -344,6 +346,14 @@ that are not derived (decoder eDRAM need, version, CheckNeedMem sizes, timings,
 plane layout) are observed hardware results from the PPSSPP behaviour reference;
 unmodelled codecs, modes and services stop. The ME program itself does not run:
 physical Media Engine execution via AOT remains a separate goal.
+The meimg command dispatcher (+0x374) reads the command at 0xBFC00600, its eight
+arguments at +0x608 and writes the result to +0x628; commands at or above 0x190
+or without a handler return 0x80000003. Its 0x190-entry handler table lies in
+ME eDRAM at 0x18A210, inside meimg's second KL4E stream (decompressed to
+0x101000 from the pointer the first stream's decompression leaves), which the
+decrypted flash image lacks, so handlers are paired with commands only where
+their own code proves it. Commands 0x186/0x187 (clock ratios) keep the shared
+validation of the meimg setters +0x1B48 and +0x53C/+0x1B90.
 
 `src/content.cpp` and the C++20 CLI perform bounded read-only ISO9660/PBP inspection
 and extraction. `scripts/psp.py` is the automation the launcher and packages use; the

@@ -158,7 +158,10 @@ int main(int argc,char** argv){
                 require(flash_files.emplace("flash0:/"+path.generic_string(),a).second,"Duplicate firmware path");
             }
             const auto state=std::filesystem::path(argv[3]);
-            require(std::filesystem::is_directory(state)&&std::filesystem::is_empty(state),"Expected disposable storage");
+            // Empty disposable storage, or a console state from an earlier boot (only its flash1 and ms0).
+            require(std::filesystem::is_directory(state),"Expected console storage");
+            for(const auto& entry:std::filesystem::directory_iterator(state))
+                require(entry.is_directory()&&(entry.path().filename()=="flash1"||entry.path().filename()=="ms0"),"Unexpected console state entry");
             std::filesystem::create_directory(state/"flash1");
             storage.emplace(kernel,nullptr,state/"ms0");
             storage->mount_flash(flash);

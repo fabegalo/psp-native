@@ -223,6 +223,18 @@ int main(int argc,char** argv) {
             require(!machine.stopped()&&machine.cpu().gpr[2]==0x100);
             machine.invoke_import("InitForKernel",0x27932388,machine.cpu());
             require(!machine.stopped()&&machine.cpu().gpr[2]==0);
+            // sceResmgr_9DC14891 (mesg_led index container): argument and header checks, then a stop.
+            auto resource=[&](unsigned buffer,unsigned size,unsigned plain){
+                auto& cpu=machine.cpu();cpu.gpr[4]=buffer;cpu.gpr[5]=size;cpu.gpr[6]=plain;
+                machine.invoke_import("sceResmgr",0x9DC14891,cpu);require(!machine.stopped());return cpu.gpr[2];
+            };
+            auto& flash_memory=machine.memory();
+            flash_memory.store32(0x08910000+0xB0,0x9F);
+            require(resource(0,0x1F0,0x08910400)==0xFFFFFF37&&resource(0x08910000,0x1F0,0)==0xFFFFFF37);
+            require(resource(0x08910000,0x15F,0x08910400)==0xFFFFFF36&&resource(0x08910020,0x1F0,0x08910400)==0xFFFFFF35);
+            require(resource(0x00010000,0x1F0,0x08910400)==0xFFFFFF34&&resource(0x08910000,0x1F0,0x08910400)==0xFFFFFED3);
+            flash_memory.store32(0x08910000+0xD0,0x0B2B90F0);flash_memory.store32(0x08910000+0xB0,0xA1);
+            require(resource(0x08910000,0x1F0,0x08910400)==0xFFFFFF32&&flash_memory.load32(0x08910400)==0xA1);
         }
         if(argc==2)savedata_dependencies(argv[1]);
         psprecomp::Runtime runtime;firmware_relocations(runtime.memory());
@@ -348,6 +360,12 @@ int main(int argc,char** argv) {
             require(call(me,0x5DFF5C50,{1})==0x80010002&&call(me,0x5DFF5C50,{3})==0);
             std::filesystem::remove(flash/"kd"/"resource"/"meimg.img");
             require(call(me,0x5DFF5C50,{2})==0&&call(me,0x5DFF5C50,{3})==0&&call(me,0x5DFF5C50,{4})==0x80010002);
+            // ME commands 0x186/0x187: clock ratio numerator/denominator, checked by the meimg setters.
+            for(unsigned nid:{0x1862B784u,0xE9F69ACFu}){
+                const auto power="sceMePower_driver";
+                require(call(power,nid,{1,2})==0&&call(power,nid,{0x1ff,0x1ff})==0&&call(power,nid,{1,1})==0);
+                require(call(power,nid,{0x200,0x300})==0x800001FE&&call(power,nid,{2,1})==0x800001FE&&call(power,nid,{0,0})==0x800001FE);
+            }
             std::filesystem::remove_all(flash);
         }
         {

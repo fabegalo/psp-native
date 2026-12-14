@@ -77,6 +77,27 @@ void DeviceServices::bind_vsh_boot(){
         init_callbacks_.push_back({entry,level,kernel_.machine.cpu().gpr[28]});
         kernel_.result(1);
     });
+    // mesg_led_01g sceResmgr_9DC14891(buffer, size, &plain_size) (+0x2C74, used by vshmain for
+    // flash0:/vsh/etc/index_<model>.dat): a user caller's kernel pointers fail with -0x6E; the decryptor
+    // (+0xE0, tag 0x0B2B90F0) rejects a null buffer or size pointer (-0xC9), size < 0x160 (-0xCA), a buffer
+    // not 64-byte aligned (-0xCB) or outside main RAM (-0xCC) and a header whose tag at +0xD0 differs
+    // (-0x12D); it stores the plaintext size from +0xB0 (-0xCE when the container cannot hold it), decrypts
+    // in place with KIRK command 1 and returns 0. That KIRK decryption needs the console's key material,
+    // which the runtime does not carry, so a valid container stops instead of returning invented text.
+    kernel_.bind("sceResmgr",0x9DC14891,"sceResmgr_9DC14891",[this]{
+        const auto buffer=kernel_.arg(0),size=kernel_.arg(1),plain=kernel_.arg(2);
+        auto& memory=kernel_.memory;
+        const bool user=kernel_.user_level()!=8;
+        if(user&&((buffer|size|(buffer+size)|plain|(plain+4))&0x80000000u)){kernel_.result(0xFFFFFF92);return;}
+        if(!buffer||!plain){kernel_.result(0xFFFFFF37);return;}
+        if(size<0x160){kernel_.result(0xFFFFFF36);return;}
+        if(buffer&0x3f){kernel_.result(0xFFFFFF35);return;}
+        if(!((0x00220202u>>(buffer>>27))&1)){kernel_.result(0xFFFFFF34);return;}  // main RAM in any segment
+        if(memory.load32(buffer+0xD0)!=0x0B2B90F0){kernel_.result(0xFFFFFED3);return;}
+        const auto bytes=memory.load32(buffer+0xB0);memory.store32(plain,bytes);
+        if(size-0x150<bytes){kernel_.result(0xFFFFFF32);return;}
+        throw psprecomp::Error("Resource decryption (mesg_led tag 0x0B2B90F0, KIRK command 1) needs console key material");
+    });
 }
 std::vector<std::pair<unsigned,unsigned>> DeviceServices::finish_init(){
     init_running_=false;

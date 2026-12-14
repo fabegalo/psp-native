@@ -108,6 +108,7 @@ struct MediaServices::Avcodec {
     struct Audio {unsigned codec{},frame{},channels{},output{};std::shared_ptr<void> decoder;bool primed{};};
     std::map<unsigned,Audio> audio;
     std::uint64_t me_busy{};
+    std::array<std::optional<unsigned>,2> clock_ratio;  // last accepted ME commands 0x186/0x187
     unsigned csc_width{512},csc_mode{};std::array<std::uint8_t,22> csc_matrix{};
     static constexpr std::array<std::uint8_t,22> builtin_matrix{0x95,0,0,0,0xcc,0,0x95,0,0xce,3,0x98,3,0x95,0,2,1,0,0x10,0,1,0,0};
     Avcodec() {engine.boot(2);csc_matrix=builtin_matrix;}  // me_wrapper module_start boots mode 2
@@ -135,6 +136,28 @@ void MediaServices::bind_media_engine(const std::filesystem::path& flash0){
         }
         me.mode=mode;kernel_.result(0);
     });
+    // sceMePower_driver 0x1862B784/0xE9F69ACF (me_wrapper+0x1478/+0x149C) send ME commands 0x186/0x187 with
+    // (numerator, denominator) through the mailbox RPC (+0x1778): one semaphore serializes the RPCs, so a call
+    // waits for the ME's earlier job, and the result is the ME's word at 0xBFC00628. The meimg clock setters
+    // (+0x1B48 for the CPU ratio register 0xBC200000; +0x53C via +0x1B90 for the bus ratio 0xBC200004, which
+    // also retunes DDR refresh) both reject numerator >= 0x200, denominator < numerator or denominator 0 with
+    // 0x800001FE and otherwise store (numerator<<16)|denominator and return 0. The command table pairing them
+    // with 0x186/0x187 lives in meimg's second KL4E stream, which the decrypted flash image lacks, so the
+    // ratio is kept per command; the host decoders do not depend on ME clocks.
+    auto ratio=[this](unsigned command,unsigned nid,const char* name){
+        kernel_.bind("sceMePower_driver",nid,name,[this,command]{
+            auto& a=*avcodec_;const auto numerator=kernel_.arg(0),denominator=kernel_.arg(1);
+            unsigned value=0x800001FE;
+            if(numerator<0x200&&denominator&&denominator>=numerator){
+                a.clock_ratio[command-0x186]=((numerator&0x1ff)<<16)|(denominator&0x1ff);value=0;
+            }
+            const auto done=a.me_busy;
+            if(done<=kernel_.now()||!kernel_.interrupts_enabled||!kernel_.dispatch_enabled()){kernel_.result(value);return;}
+            kernel_.wait_device([this,done,value]()->std::optional<unsigned>{if(kernel_.now()>=done)return value;return std::nullopt;});
+        });
+    };
+    ratio(0x186,0x1862B784,"sceMePower_driver_1862B784");
+    ratio(0x187,0xE9F69ACF,"sceMePower_driver_E9F69ACF");
 }
 void MediaServices::register_avcodec() {
     auto& a=*avcodec_;
