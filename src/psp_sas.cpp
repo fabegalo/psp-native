@@ -2,6 +2,8 @@
 #include "psprecomp/common.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 
 namespace pspnative {
 SasServices::Core* SasServices::core() {
@@ -13,6 +15,43 @@ SasServices::Voice* SasServices::voice() {
     auto* state=core();if(!state)return nullptr;
     const auto index=kernel_.arg(1);if(index>=state->voices){kernel_.result(0x80420010);return nullptr;}return &state->voice[index];
 }
+void SasServices::before_disc_write(unsigned destination,std::span<const std::uint8_t> bytes) {
+    // Experimental: a complete VAG bank can be replaced while its voices
+    // are draining. Never replace guest memory or cache PCM/stream refills.
+    const auto begin=kernel_.memory.canonical(destination);
+    const auto end=std::uint64_t(begin)+bytes.size();
+    std::size_t retained=0;
+    for(auto& [id,state]:cores_)for(const auto& v:state.voice)retained+=v.replaced.size();
+    for(auto& [id,state]:cores_)for(auto& v:state.voice){
+        if(!v.active||v.pcm||v.source_ended||v.noise>=0)continue;
+        const auto base=kernel_.memory.canonical(v.source);
+        const auto first=std::max(base,begin);
+        const auto last=std::min<std::uint64_t>(std::uint64_t(base)+v.size,end);
+        if(first>=last)continue;
+        // Preserve only aligned whole blocks. A normal stream refill with
+        // valid VAG flags stays live, even when its samples change completely.
+        const unsigned start=(first-base+15)&~15u;
+        const unsigned stop=static_cast<unsigned>(last-base)&~15u;
+        bool displaced=false;
+        for(unsigned i=start;i<stop;i+=16)
+            if(bytes[base+i-begin+1]>7){displaced=true;break;}
+        for(unsigned i=start;i<stop;i+=16){
+            if(!v.loop&&i<v.offset)continue;
+            if(!displaced){retained-=v.replaced.erase(i);continue;}
+            ReplacedBlock block;
+            kernel_.memory.device_copy_out(base+i,block.original);
+            const auto old=v.replaced.find(i);
+            if(old!=v.replaced.end()&&old->second.replacement==block.original)
+                block.original=old->second.original;
+            if(block.original[1]>7)continue;
+            std::copy_n(bytes.data()+(base+i-begin),16,block.replacement.begin());
+            if(block.replacement==block.original){retained-=v.replaced.erase(i);continue;}
+            // Bound the cache to 1 MiB of encoded samples across all voices.
+            if(old==v.replaced.end()&&retained>=65536)continue;
+            retained+=v.replaced.insert_or_assign(i,block).second;
+        }
+    }
+}
 int SasServices::next_sample(Voice& v) {
     if(v.source_ended)return 0;
     if(v.pcm) {
@@ -22,9 +61,27 @@ int SasServices::next_sample(Voice& v) {
     if(v.sample==28) {
         if(v.offset>=v.size){v.source_ended=true;return 0;}
         const auto address=v.source+v.offset;
-        const auto control=kernel_.memory.load8(address),flags=kernel_.memory.load8(address+1);
+        std::array<std::uint8_t,16> retained;
+        bool use_retained=false;
+        if(!v.replaced.empty()){
+            if(auto it=v.replaced.find(v.offset);it!=v.replaced.end()){
+                kernel_.memory.copy_out(address,retained);
+                use_retained=retained==it->second.replacement;
+                if(use_retained)retained=it->second.original;
+                if(!use_retained||!v.loop)v.replaced.erase(it);
+            }
+        }
+        auto byte=[&](unsigned i){return use_retained?retained[i]:kernel_.memory.load8(address+i);};
+        const auto control=byte(0),flags=byte(1);
         const unsigned predictor=control>>4,shift=control&15;
         if(flags==7){v.source_ended=true;return 0;}
+        if(flags>7||predictor>4||shift>12){
+            static const bool trace=std::getenv("PSP_NATIVE_TRACE_VAG")!=nullptr;
+            static thread_local unsigned reported=0;
+            if(trace&&reported<65536&&((++reported&1023)==0||reported<=8))
+                std::fprintf(stderr,"VAG unusual block count=%u source=%x offset=%x control=%x flags=%x\n",
+                             reported,v.source,v.offset,unsigned(control),unsigned(flags));
+        }
         if(flags==6)v.loop_offset=v.offset;
         // Signed Q6 taps. Indices beyond the five standard filters reflect
         // PSP hardware reads documented in PPSSPP's Core/HW/SasAudio.cpp.
@@ -34,7 +91,7 @@ int SasServices::next_sample(Voice& v) {
         };
         const auto& taps=coefficients[predictor];
         for(unsigned i=0;i<28;++i) {
-            int nibble=(kernel_.memory.load8(address+2+i/2)>>(4*(i&1)))&15;if(nibble&8)nibble-=16;
+            int nibble=(byte(2+i/2)>>(4*(i&1)))&15;if(nibble&8)nibble-=16;
             const int value=(nibble*4096>>shift)+((v.previous*taps[0]+v.older*taps[1])>>6);
             v.decoded[i]=std::clamp(value,-32768,32767);v.older=v.previous;v.previous=v.decoded[i];
         }
@@ -97,7 +154,7 @@ void SasServices::mix(bool with_mix) {
             if(v.noise>=0)throw psprecomp::Error("SAS noise generator contract requires implementation");
             const auto source=resample(v);
             envelope(v);const auto level=(std::int64_t(source)*v.envelope)>>30;
-            if(!v.active)state->ended|=1u<<index;
+            if(!v.active){state->ended|=1u<<index;v.replaced.clear();}
             if(state->dry){left+=(level*v.volume[0])>>12;right+=(level*v.volume[1])>>12;}
         }
         kernel_.memory.store16(output+4*sample,static_cast<std::uint16_t>(std::clamp<std::int64_t>(left,-32768,32767)));
@@ -124,6 +181,7 @@ SasServices::SasServices(Kernel& kernel,UtilityModules& modules):kernel_(kernel)
         if(!size||(size&15)){kernel_.result(0x80420014);return;}if(loop>1){kernel_.result(0x80420015);return;}
         if((source&15)||!kernel_.memory.contains(source,size)){kernel_.result(0x80420005);return;}
         if(v->pcm||v->source!=source||v->size!=size||v->loop!=(loop!=0)){
+            v->replaced.clear();
             v->offset=v->loop_offset=0;v->sample=28;v->previous=v->older=0;
             v->source_ended=false;
         }
@@ -133,10 +191,12 @@ SasServices::SasServices(Kernel& kernel,UtilityModules& modules):kernel_(kernel)
         auto* v=voice();if(!v)return;const auto source=kernel_.arg(2),samples=kernel_.arg(3);const auto loop=static_cast<int>(kernel_.arg(4));
         if(samples>kernel_.memory.size()/2||!samples||(source&1)||!kernel_.memory.contains(source,samples*2)){kernel_.result(0x80420005);return;}
         if(loop<-1||loop>=static_cast<int>(samples)){kernel_.result(0x80420015);return;}
+        v->replaced.clear();
         v->source=source;v->size=samples*2;v->loop=loop>=0;v->loop_offset=loop>=0?loop*2:0;v->pcm=true;v->noise=-1;kernel_.result(0);
     });
     bind(0x76F01ACA,"__sceSasSetKeyOn",[this]{
         auto* v=voice();if(!v)return;if(!v->source&&v->noise<0){kernel_.result(0x80420016);return;}
+        v->replaced.clear();
         v->offset=0;if(!v->pcm)v->loop_offset=0;v->sample=28;v->previous=0;v->older=0;v->active=true;v->envelope=0;v->phase=0;
         v->source_ended=false;v->primed=false;v->following_valid=false;v->fraction=0;
         auto* state=core();state->ended&=~(1u<<kernel_.arg(1));kernel_.result(0);

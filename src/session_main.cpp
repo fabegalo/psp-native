@@ -120,6 +120,10 @@ int wmain(int argc, wchar_t** argv) {
             });
         }
         storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,memory_stick_root);
+        if(const auto* option=std::getenv("PSP_NATIVE_PRESERVE_VAG");option&&std::string_view(option)=="1"){
+            storage->before_disc_write=[&sas](unsigned address,auto bytes){sas.before_disc_write(address,bytes);};
+            std::cout<<"SAS: experimental VAG preservation on disc writes\n";
+        }
         bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         // One compact line per second: guest-visible frame rate plus exclusive host cost per component.
         struct PerfSample {std::chrono::steady_clock::time_point at;pspnative::CostClock::Totals costs,ge_costs;std::uint64_t frames,lists,pixels,triangles,ticks,vblank_waits,cpu,draws,pumps,stalls,avc,pictures,atrac,pcm_submitted,pcm_played,parallel_pixels;};

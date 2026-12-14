@@ -189,6 +189,11 @@ The same approval covers shared HLE for the required kernel and VSH services
 behind the original AOT dialog, PAF and slot-selection logic. Protected writes
 remain unavailable until verified.
 
+The maintainer also approved a separate opt-in audio experiment on 2026-12-13.
+`PSP_NATIVE_PRESERVE_VAG=1` retains displaced encoded blocks only for active
+SAS voices during disc writes. Guest memory stays live. Test refills and
+subsequent guest edits before considering any default change.
+
 ### A13: shared kernel startup services
 
 On 2026-12-13 the maintainer authorized extending shared kernel HLE for

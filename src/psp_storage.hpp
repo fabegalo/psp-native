@@ -8,6 +8,7 @@ class StorageServices {
 public:
     StorageServices(Kernel& kernel,Content* content,std::filesystem::path memory_stick);
     void pump();
+    std::function<void(unsigned,std::span<const std::uint8_t>)> before_disc_write;
     std::uint64_t read_bytes{};
     std::string last_open;
     std::string opened;  // distinct paths opened since the last Perf line, '|'-separated, so markers within one second stay visible

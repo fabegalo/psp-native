@@ -6,9 +6,13 @@
 #include <iostream>
 #include <stdexcept>
 #include <filesystem>
+#include <fstream>
 #include <set>
+#include <source_location>
 
-void require(bool value) {if(!value)throw std::runtime_error("PSP media service regression");}
+void require(bool value,std::source_location where=std::source_location::current()) {
+    if(!value)throw std::runtime_error("PSP media service regression at line "+std::to_string(where.line()));
+}
 void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&) {}
 static void firmware_relocations(psprecomp::GuestMemory& memory) {
     auto bytes=fixture_elf();
@@ -76,7 +80,7 @@ static void savedata_dependencies(const std::filesystem::path& flash) {
 }
 int main(int argc,char** argv) {
     try {
-        if(argc==2)savedata_dependencies(argv[1]);
+        if(argc>=2)savedata_dependencies(argv[1]);
         psprecomp::Runtime runtime;firmware_relocations(runtime.memory());
         auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
         runtime.register_function(0x08804000,&entry,"entry");
@@ -150,7 +154,62 @@ int main(int argc,char** argv) {
         require(sas_call(0xA3589D81,{core,output})==0);
         for(unsigned i=0;i<64;++i)require(memory.load16(output+4*i)==(i>=33&&i<61?1:0));
         require(sas_call(0x68A46B95,{core})==1);
+        // Retain an old voice across a disc bank replacement, without
+        // hiding the new bytes from the CPU or subsequent stream updates.
+        auto refill=[&](unsigned flag,unsigned sample){
+            std::array<std::uint8_t,16> block;
+            block.fill(static_cast<std::uint8_t>(sample*17));block[0]=12;block[1]=flag;
+            memory.dcache_range(source,16,true,true);
+            sas.before_disc_write(source,block);
+            memory.device_copy_in(source,block);
+            require(memory.load8(source+1)==flag&&memory.load8(source+2)==sample*17);
+        };
+        auto check_tail=[&](int sample){
+            require(sas_call(0xA3589D81,{core,output})==0);
+            for(unsigned i=36;i<64;++i)require(memory.load16(output+4*i)==sample);
+        };
+        refill(3,1);
+        require(sas_call(0x99944089,{core,0,source,16,1})==0);
+        require(sas_call(0x76F01ACA,{core,0})==0);
+        check_tail(1);
+        refill(0xfe,2);check_tail(1);
+        refill(3,3);check_tail(3);
+        refill(0xfe,4);check_tail(3);
+        memory.store8(source+1,3);
+        check_tail(4);
+        refill(0xfe,5);
+        require(sas_call(0x76F01ACA,{core,0})==0);
+        require(sas_call(0xA3589D81,{core,output})==0);
+        require(memory.load16(output+4*33)==5&&sas_call(0x68A46B95,{core})==1);
+        if(argc==4){
+            // Replay a displaced bank region without committing game data.
+            std::ifstream disc(argv[2],std::ios::binary);
+            disc.seekg(std::stoll(argv[3],nullptr,0));
+            std::array<std::uint8_t,2048> incoming;
+            require(bool(disc.read(reinterpret_cast<char*>(incoming.data()),incoming.size())));
+            for(bool preserve:{false,true}){
+                for(unsigned i=0;i<incoming.size();i+=16){
+                    memory.store8(source+i,12);memory.store8(source+i+1,0);
+                    for(unsigned j=2;j<16;++j)memory.store8(source+i+j,0x11);
+                }
+                require(sas_call(0x99944089,{core,0,source,2048,0})==0);
+                require(sas_call(0x76F01ACA,{core,0})==0);check_tail(1);
+                memory.dcache_range(source,incoming.size(),true,true);
+                if(preserve)sas.before_disc_write(source,incoming);
+                memory.device_copy_in(source,incoming);
+                unsigned changed=0;
+                for(unsigned grain=0;grain<55;++grain){
+                    require(sas_call(0xA3589D81,{core,output})==0);
+                    for(unsigned i=0;i<64;++i)changed+=memory.load16(output+i*4)!=1;
+                }
+                std::array<std::uint8_t,2048> observed;
+                memory.copy_out(source,observed);require(observed==incoming);
+                std::cout<<"Disc overlap preserve="<<preserve<<" altered samples="<<changed<<"/3520\n";
+                require(preserve?changed==0:changed>0);
+            }
+        }
         // Both VAG header nibbles span 0..15. The low nibble of the payload comes first.
+        refill(1,1);
         for(unsigned control=0;control<256;++control) {
             memory.store8(source,control);memory.store8(source+2,0x08);
             require(sas_call(0x99944089,{core,0,source,16,0})==0);

@@ -147,6 +147,7 @@ std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned siz
         if(file.authenticated)std::memcpy(chunk.data(),file.authenticated->data()+file.position,got);
         else got=content_->read_entry(*file.source,file.position,chunk);
         if(got!=chunk.size())throw psprecomp::Error("Mounted disc changed during guest I/O");
+        if(before_disc_write)before_disc_write(destination+total,chunk);
         kernel_.memory.device_copy_in(destination+total,chunk);file.position+=got;total+=static_cast<unsigned>(got);
     }
     read_bytes+=total;return total;
