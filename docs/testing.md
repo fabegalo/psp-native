@@ -172,7 +172,7 @@ playback, saves and stop reason. Separate headless pixels, software-rendered win
 output, real-GPU output, virtual input and physical-controller evidence. Keep useful
 compact measurements; proprietary captures, RAM and translations stay private.
 
-Run the smallest regression for each coherent change, then the affected original
+Run regressions covering each coherent change, then the affected original
 integration flow. Builds and synthetic regressions do not establish playability.
 Documentation changes require local link, content and diff checks only. There is
 no CI badge or test count until real checks exist and have actually run.
