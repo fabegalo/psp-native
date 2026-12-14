@@ -1,4 +1,5 @@
 #include "psp_devices.hpp"
+#include "psp_clock.hpp"
 #include "psprecomp/common.hpp"
 #include <algorithm>
 #include <ctime>
@@ -21,11 +22,74 @@ constexpr SystemKey system_keys[]={
     {"/CONFIG/SYSTEM/XMB","language",8},{"/CONFIG/SYSTEM/XMB","button_assign",9}
 };
 }
+DriverServices::DriverServices(Kernel& kernel):kernel_(kernel){
+    auto hprm=[&](unsigned nid,const char* name,std::function<void()> f){kernel.bind("sceHprm_driver",nid,name,std::move(f));};
+    // hpremote_01g+0x1760 returns the word sceHprmInit stores as the constant 0x31
+    // (state+0x1BC). Other models' variants use different layouts and values.
+    hprm(0x9BDE174B,"sceHprm_driver_9BDE174B",[this]{kernel_.result(0x31);});
+    // hpremote_01g+0x1290 reports the attached remote's identity words, or
+    // 0x80000025 while no remote has been detected (state+0x1D4 is zero).
+    hprm(0x0B83352B,"sceHprm_driver_0B83352B",[this]{kernel_.result(0x80000025);});
+    // hpremote_01g+0x16B4 records one accessory-change handler (entry, gp, argument).
+    // The host console never attaches or removes an accessory, so it never runs.
+    hprm(0x8AEC8EE9,"sceHprm_driver_8AEC8EE9",[this]{kernel_.result(0);});
+    auto codec=[&](unsigned nid,const char* name,std::function<void()> f){kernel.bind("sceCodec_driver",nid,name,std::move(f));};
+    codec(0x261C6EE8,"sceCodecSetOutputVolume",[this]{
+        const auto volume=kernel_.arg(0);
+        if(volume>30){kernel_.result(0x80000102);return;}
+        codec_volume_=volume;kernel_.result(0);
+    });
+    // codec_01g+0xB8C: argument 0 selects attenuation row 0 and reapplies the volume.
+    codec(0xE4456BC3,"sceCodec_driver_E4456BC3",[this]{
+        if(kernel_.arg(0)){kernel_.result(0x80000102);return;}
+        codec_row_=0;kernel_.result(0);
+    });
+    codec(0x856E7487,"sceCodecOutputEnable",[this]{
+        codec_muted_=!(kernel_.arg(0)|kernel_.arg(1));kernel_.result(0);
+    });
+}
+void DeviceServices::bind_media_engine(const std::filesystem::path& flash0){
+    // me_wrapper sceMeBootStart: modes 1-4 select me_sdimg, meimg (2 and 3 share it and switch
+    // without a reload), meimg and me_blimg. The 01g Tachyon keeps mode 2 (newer ones map it to 3
+    // and boot me_t2img). The original's 0x64000-byte limit applies to the encrypted image;
+    // flash0 here holds the decrypted one, so only its presence is checked.
+    kernel_.bind("sceMeCore_driver",0x5DFF5C50,"sceMeBootStart",[this,flash0]{
+        const auto mode=kernel_.arg(0);
+        if(mode-1>=4){kernel_.result(0x80000102);return;}
+        if(mode==me_mode_){kernel_.result(0);return;}
+        const bool shared=(mode==3&&me_mode_==2)||(mode==2&&me_mode_==3);
+        if(!shared){
+            const char* image=mode==1?"me_sdimg.img":mode==4?"me_blimg.img":"meimg.img";
+            if(!std::filesystem::is_regular_file(flash0/"kd"/"resource"/image)){kernel_.result(0x80010002);return;}
+        }
+        me_mode_=mode;kernel_.result(0);
+    });
+}
 void DeviceServices::bind_vsh_boot(){
     // Direct flash startup, independent of the game and homebrew probes.
     if(disc_present_)throw psprecomp::Error("Cannot replace a disc boot with VSH startup");
     kernel_.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(0x100);});
     kernel_.bind("InitForKernel",0x27932388,"sceKernelBootFrom",[this]{kernel_.result(0);});
+    // modulemgr+0x4F4C: during boot init.prx owns the callback lists; queued calls
+    // return 1. Afterwards the callback runs at once.
+    init_running_=true;
+    kernel_.bind("InitForKernel",0x9F9AE99C,"sceKernelSetInitCallback",[this]{
+        const auto entry=kernel_.arg(0),level=kernel_.arg(1);
+        if(!init_running_)throw psprecomp::Error("sceKernelSetInitCallback after boot is not implemented");
+        if(entry&3)throw psprecomp::Error("Misaligned init callback");
+        init_callbacks_.push_back({entry,level,kernel_.machine.cpu().gpr[28]});
+        kernel_.result(1);
+    });
+}
+std::vector<std::pair<unsigned,unsigned>> DeviceServices::finish_init(){
+    init_running_=false;
+    auto queued=std::move(init_callbacks_);init_callbacks_.clear();
+    // List A holds levels 0-3 and list B the rest; init.prx matches level&3 within each.
+    auto key=[](const InitCallback& c){return std::pair(c.level>=4,c.level&3);};
+    std::stable_sort(queued.begin(),queued.end(),[&](const auto& a,const auto& b){return key(a)<key(b);});
+    std::vector<std::pair<unsigned,unsigned>> calls;
+    for(const auto& c:queued)calls.push_back({c.entry,c.gp});
+    return calls;
 }
 void DeviceServices::savedata_kirk(){
     constexpr unsigned bytes=20;
@@ -221,6 +285,40 @@ void DeviceServices::register_registry(){
     bind(0x28A8E98A,"sceRegGetKeyValue",[value]{return value(false);});
     bind(0x30BE0259,"sceRegGetKeyValueByName",[value]{return value(true);});
 }
+std::uint64_t DeviceServices::rtc_tick(){
+    using namespace std::chrono;
+    constexpr auto offset=duration_cast<microseconds>(sys_days{}-sys_days{year{1}/January/1});
+    return std::uint64_t((duration_cast<microseconds>(system_clock::now().time_since_epoch())+offset).count());
+}
+void DeviceServices::pump(){
+    // The syscon alarm interrupt: rtc notifies its callback with the alarm state.
+    if(rtc_alarm_&&!rtc_alarmed_&&rtc_tick()>=rtc_alarm_){
+        rtc_alarmed_=true;
+        if(rtc_callback_)kernel_.notify(*rtc_callback_,1);
+    }
+    const auto now=kernel_.now();
+    if(vblank_index(now)!=idle_vblank_){
+        idle_vblank_=vblank_index(now);idle_now_=now;
+        const bool ac=power_flags_&0x1000;
+        for(unsigned i=0;i<idle_.size();++i){
+            auto& s=idle_[i];
+            if(!s.entry||!((idle_enabled_>>i)&1))continue;
+            if(ac&&!(s.flags&0x100)){s.reset=true;s.start=now;}
+            if(s.reset){
+                s.reset=false;
+                if(s.fired){s.fired=0;idle_calls_.push_back({s.entry,i,0,s.gp,s.argument});}
+            }else if(s.fired!=1&&now-s.start>=s.threshold){
+                s.fired=1;idle_calls_.push_back({s.entry,i,unsigned(now-s.start),s.gp,s.argument});
+            }
+        }
+    }
+    while(!idle_calls_.empty()){
+        const auto& call=idle_calls_.front();
+        if(!kernel_.machine.has_function(call.entry))throw psprecomp::Error("Unprepared idle timer callback");
+        if(!kernel_.interrupt(call.entry,call.slot,call.elapsed,call.gp,call.argument))break;
+        idle_calls_.pop_front();
+    }
+}
 unsigned DeviceServices::umd_state() const {return disc_present_?(disc_active_?0x32:0x12):1;}
 DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel),disc_present_(disc_present),disc_active_(disc_present) {
     auto rtc_clock=[this](bool local){
@@ -229,12 +327,16 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         if(!kernel_.memory.contains(out,16)){kernel_.result(0x800200d3);return;}
         const auto now=system_clock::now();
         const auto whole=floor<seconds>(now);
-        const auto stamp=system_clock::to_time_t(whole+minutes(local?0:int(kernel_.arg(1))));
+        // Firmware sets the registry time zone with sceRtcSetConf; direct game
+        // sessions without it follow the host zone the HLE registry reports.
+        const bool host_local=local&&!rtc_conf_;
+        const int offset=local?(rtc_conf_?int((*rtc_conf_)[2]+(*rtc_conf_)[3]):0):int(kernel_.arg(1));
+        const auto stamp=system_clock::to_time_t(whole+minutes(offset));
         std::tm date{};
 #ifdef _WIN32
-        const bool ok=(local?localtime_s(&date,&stamp):gmtime_s(&date,&stamp))==0;
+        const bool ok=(host_local?localtime_s(&date,&stamp):gmtime_s(&date,&stamp))==0;
 #else
-        const bool ok=(local?localtime_r(&stamp,&date):gmtime_r(&stamp,&date))!=nullptr;
+        const bool ok=(host_local?localtime_r(&stamp,&date):gmtime_r(&stamp,&date))!=nullptr;
 #endif
         if(!ok)throw psprecomp::Error("Unsupported RTC calendar range");
         const int parts[]={date.tm_year+1900,date.tm_mon+1,date.tm_mday,date.tm_hour,date.tm_min,date.tm_sec};
@@ -244,12 +346,47 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     };
     kernel.bind("sceRtc",0x4CFA57B0,"sceRtcGetCurrentClock",[rtc_clock]{rtc_clock(false);});
     kernel.bind("sceRtc",0xE7C27D1B,"sceRtcGetCurrentClockLocalTime",[rtc_clock]{rtc_clock(true);});
+    kernel.bind("sceRtc_driver",0xDFF30673,"sceRtcSetConf",[this]{
+        rtc_conf_={kernel_.arg(0),kernel_.arg(1),kernel_.arg(2),kernel_.arg(3)};kernel_.result(0);
+    });
+    // rtc+0xE54: one callback slot. Registration notifies it at once with the alarm state.
+    kernel.bind("sceRtc",0xFB3B18CD,"sceRtcRegisterCallback",[this]{
+        const auto callback=kernel_.arg(0);
+        if(!kernel_.has_callback(callback)){kernel_.result(0x80000100);return;}
+        if(rtc_callback_){kernel_.result(0x80000020);return;}
+        rtc_callback_=callback;kernel_.notify(callback,rtc_alarmed_);kernel_.result(0);
+    });
+    // rtc+0xD5C: the armed alarm tick (0 when none was set).
+    kernel.bind("sceRtc",0xC2DDBEB5,"sceRtcGetAlarmTick",[this]{
+        const auto out=kernel_.arg(0);
+        if(!out){kernel_.result(0x80000103);return;}
+        if(!kernel_.memory.contains(out,8)){kernel_.result(0x80000023);return;}
+        kernel_.memory.store32(out,unsigned(rtc_alarm_));kernel_.memory.store32(out+4,unsigned(rtc_alarm_>>32));kernel_.result(0);
+    });
+    kernel.bind("sceRtc",0x6A676D2D,"sceRtcUnregisterCallback",[this]{
+        if(!rtc_callback_||*rtc_callback_!=kernel_.arg(0)){kernel_.result(0x80000025);return;}
+        rtc_callback_.reset();kernel_.result(0);
+    });
+    // rtc+0xB28: NULL or 0 disarms. Kernel callers may arm a past tick (the syscon
+    // alarm then fires at once); user callers must stay within [now, now+1 day].
+    auto set_alarm=[this](bool user){
+        const auto in=kernel_.arg(0);
+        if(in&&!kernel_.memory.contains(in,8)){kernel_.result(0x80000023);return;}
+        const std::uint64_t tick=in?kernel_.memory.load32(in)|std::uint64_t(kernel_.memory.load32(in+4))<<32:0;
+        if(tick&&user){
+            const auto now=rtc_tick();
+            if(tick<now||tick-now>0x141dd75fffull){kernel_.result(0x800001fe);return;}
+        }
+        rtc_alarm_=tick;rtc_alarmed_=false;kernel_.result(0);
+    };
+    kernel.bind("sceRtc",0x7D1FBED3,"sceRtcSetAlarmTick",[set_alarm]{set_alarm(true);});
+    kernel.bind("sceRtc_driver",0xE09880CF,"sceRtcSetAlarmTick",[set_alarm]{set_alarm(false);});
+    // rtc+0xDA0: set once the armed tick has passed (the syscon alarm line).
+    kernel.bind("sceRtc",0x81FCDA34,"sceRtcIsAlarmed",[this]{kernel_.result(rtc_alarmed_);});
     kernel.bind("sceRtc",0x3F7AD767,"sceRtcGetCurrentTick",[this]{
-        using namespace std::chrono;
         const auto out=kernel_.arg(0);
         if(!kernel_.memory.contains(out,8)){kernel_.result(0x800200d3);return;}
-        constexpr auto offset=duration_cast<microseconds>(sys_days{}-sys_days{year{1}/January/1});
-        const auto ticks=(duration_cast<microseconds>(system_clock::now().time_since_epoch())+offset).count();
+        const auto ticks=rtc_tick();
         kernel_.memory.store32(out,unsigned(ticks));
         kernel_.memory.store32(out+4,unsigned(ticks>>32));
         kernel_.result(0);
@@ -260,6 +397,34 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         kernel_.result(0);
     });
     kernel.bind("KDebugForKernel",0x47570AC5,"sceKernelIsToolMode",[this]{kernel_.result(0);});
+    // mediaman+0xEE0 stores the mode and leaves $v0 as the caller had it.
+    kernel.bind("sceUmd",0x816E656B,"sceUmdSetSuspendResumeMode",[this]{umd_resume_mode_=kernel_.arg(0);});
+    kernel.bind("KDebugForKernel",0xB41E2430,"sceKernelIsDVDMode",[this]{kernel_.result(0);});
+    // The logical console has no IdStorage (no factory NAND area): it reports itself
+    // unformatted, so certificate/region readers such as chkreg take their original
+    // error paths (idstorage+0x1914 validates the request before the format check).
+    kernel.bind("sceIdStorage_driver",0xFEFA40C2,"sceIdStorageIsFormatted",[this]{kernel_.result(0);});
+    kernel.bind("sceIdStorage_driver",0xEB830733,"sceIdStorageGetLeafSize",[this]{kernel_.result(0x200);});
+    kernel.bind("sceIdStorage_driver",0x6FE062D1,"sceIdStorageLookup",[this]{
+        const auto key=kernel_.arg(0)&0xffff,offset=kernel_.arg(1),size=kernel_.arg(3);
+        if(key>0xffef){kernel_.result(0x80000100);return;}
+        if(offset>=0x200||offset+size>0x200){kernel_.result(0x800001fe);return;}
+        kernel_.result(0x80000108);
+    });
+    // sysmem+0x9838 copies 8 bytes (or zeroes them for NULL) into a sysmem record
+    // and sets its bit 0x80000; impose publishes its suspend parameters there.
+    kernel.bind("SysMemForKernel",0x2A8B8B2D,"SysMemForKernel_2A8B8B2D",[this]{
+        const auto in=kernel_.arg(0);
+        if(in&&!kernel_.memory.contains(in,8))throw psprecomp::Error("Invalid SysMemForKernel_2A8B8B2D record");
+        impose_record_={in?kernel_.memory.load32(in):0,in?kernel_.memory.load32(in+4):0};
+        kernel_.result(0);
+    });
+    // Only POPS/ISO image boots publish a disc image descriptor; UMD and flash boots have none.
+    kernel.bind("InitForKernel",0xA18A4A8B,"sceKernelInitDiscImage",[this]{kernel_.result(0);});
+    // No headphone, remote or microphone accessory is attached to the host console.
+    for(const auto [nid,name]:{std::pair{0x71B5FB67u,"sceHprmGetHpDetect"},{0x7E69EDA4u,"sceHprmIsHeadphoneExist"},
+                               {0x208DB1BDu,"sceHprmIsRemoteExist"},{0x219C58F1u,"sceHprmIsMicrophoneExist"}})
+        kernel.bind("sceHprm",nid,name,[this]{kernel_.result(0);});
     if(disc_present){
         kernel.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(0x200);});
         kernel.bind("InitForKernel",0x27932388,"sceKernelBootFrom",[this]{kernel_.result(0x20);});
@@ -323,11 +488,63 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         power_callbacks_[slot]=callback;kernel_.notify(callback,power_flags_);kernel_.result(requested==-1?slot:0);
     });
     kernel.bind("scePower",0xDFA8BAF8,"scePowerUnregisterCallback",[this]{const auto slot=kernel_.arg(0);if(slot>=16||!power_callbacks_[slot]){kernel_.result(0x80000102);return;}power_callbacks_[slot]=0;kernel_.result(0);});
+    // Power supply state matches power_flags_: AC adapter online, battery present,
+    // fully charged (100%) and therefore not charging. Kernel drivers reach these
+    // through the driver NIDs that power_01g exports at the same code addresses.
+    auto supply=[&](unsigned nid,const char* name,std::function<unsigned()> value){
+        kernel.bind("scePower",nid,name,[this,value]{kernel_.result(value());});
+    };
+    supply(0x0AFD0D8B,"scePowerIsBatteryExist",[this]{return (power_flags_&0x80)?1u:0u;});
+    supply(0x87440F5E,"scePowerIsPowerOnline",[this]{return (power_flags_&0x1000)?1u:0u;});
+    supply(0x1E490401,"scePowerIsBatteryCharging",[]{return 0u;});
+    supply(0xD3075926,"scePowerIsLowBattery",[]{return 0u;});
+    supply(0x2085D15D,"scePowerGetBatteryLifePercent",[this]{return power_flags_&0x7f;});
+    // power_01g: level 4 on AC, 3 on battery; the per-unit limit applies only while WLAN is active.
+    supply(0x442BFBAC,"scePowerGetBacklightMaximum",[this]{return (power_flags_&0x1000)?4u:3u;});
+    supply(0xFEE03A2F,"scePowerGetCpuClockFrequency",[this]{return kernel_.cpu_mhz;});
+    supply(0xFDB5BFE9,"scePowerGetCpuClockFrequencyInt",[this]{return kernel_.cpu_mhz;});
+    supply(0x478FE6F5,"scePowerGetBusClockFrequency",[this]{return kernel_.bus_mhz;});
+    supply(0xBD681969,"scePowerGetBusClockFrequencyInt",[this]{return kernel_.bus_mhz;});
+    supply(0xEA382A27,"scePowerGetPllClockFrequencyInt",[this]{return kernel_.pll_mhz;});
     auto power=[&](unsigned nid,const char* name,std::function<void()> function){
         if(nid==0x3E0271D3||nid==0xA569E425||nid==0xEADB1BD7||nid==0x3AEE7261)
             kernel.bind("sceSuspendForKernel",nid,name,function);
         kernel.bind("sceSuspendForUser",nid,name,std::move(function));
     };
+    // power+0x2E0C: a word handed to the suspend path (power+0x1AE8 copies it into the
+    // sleep parameters); suspend itself is not emulated, so it is only kept.
+    // power+0x2CA0: returns and clears the pending power-switch request word. Nothing
+    // in this runtime posts one (the switch thread is not modelled), so it stays 0.
+    kernel.bind("scePower",0xDB62C9CF,"scePowerCancelRequest",[this]{kernel_.result(std::exchange(power_request_,0u));});
+    kernel.bind("scePower",0x7FA406DD,"scePowerIsRequest",[this]{kernel_.result(power_request_);});
+    kernel.bind("scePower_driver",0xBA566CD0,"scePower_driver_BA566CD0",[this]{power_suspend_word_=kernel_.arg(0);kernel_.result(0);});
+    kernel.bind("scePower_driver",0x1BA2FCAE,"scePowerSetIdleCallback",[this]{
+        const auto slot=kernel_.arg(0);
+        if(slot>=idle_.size()){kernel_.result(0x80000102);return;}
+        auto& s=idle_[slot];
+        if(kernel_.arg(4)&&s.entry){kernel_.result(0x80000020);return;}
+        s={kernel_.arg(1),kernel_.arg(4),kernel_.machine.cpu().gpr[28],kernel_.arg(5),false,-1,
+           kernel_.now(),std::uint64_t(kernel_.arg(2))|(std::uint64_t(kernel_.arg(3))<<32)};
+        kernel_.result(0);
+    });
+    kernel.bind("scePower",0xEFD3C963,"scePowerTick",[this]{
+        const auto type=kernel_.arg(0);
+        for(unsigned i=0;i<idle_.size();++i){
+            auto& s=idle_[i];
+            if(!((type>>i)&1)&&(type||(s.flags&0x200)))continue;
+            if(!s.reset){s.reset=true;s.start=idle_now_;}
+        }
+        kernel_.power_idle_tick=kernel_.now();kernel_.result(0);
+    });
+    auto idle_enable=[this](bool enable){
+        const auto slot=kernel_.arg(0);
+        if(slot>=idle_.size()){kernel_.result(0x80000102);return;}
+        const auto previous=(idle_enabled_>>slot)&1;
+        idle_enabled_=enable?idle_enabled_|(1u<<slot):idle_enabled_&~(1u<<slot);
+        kernel_.result(previous);
+    };
+    kernel.bind("scePower",0x7F30B3B1,"scePowerIdleTimerEnable",[idle_enable]{idle_enable(true);});
+    kernel.bind("scePower",0x972CE941,"scePowerIdleTimerDisable",[idle_enable]{idle_enable(false);});
     power(0x090CCB3F,"sceKernelPowerTick",[this]{const auto type=kernel_.arg(0);if(type!=0&&type!=1&&type!=6){kernel_.result(0x80000107);return;}kernel_.power_idle_tick=kernel_.now();kernel_.result(0);});
     power(0xEADB1BD7,"sceKernelPowerLock",[this]{if(kernel_.arg(0)){kernel_.result(0x800200d2);return;}++power_locks_;kernel_.result(0);});
     power(0x3AEE7261,"sceKernelPowerUnlock",[this]{if(kernel_.arg(0)||!power_locks_){kernel_.result(0x800200d2);return;}--power_locks_;kernel_.result(0);});

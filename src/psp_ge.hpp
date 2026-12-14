@@ -80,7 +80,8 @@ private:
     struct Pending {unsigned entry{},value{},argument{},gp{},list{};};
     struct Vertex {float x{},y{},z{},u{},v{},nx{},ny{},nz{};unsigned color{};};
     // Attribute offsets of the vertex type in register 0x12, recomputed only when that register changes.
-    struct VertexLayout {unsigned type{~0u},stride{},weight{},uv{},color{},normal{},position{};};
+    // A morphed type stores `morphs` consecutive vertices of `single` bytes each; stride spans them all.
+    struct VertexLayout {unsigned type{~0u},stride{},weight{},uv{},color{},normal{},position{},morphs{1},single{};};
     VertexLayout vertex_layout_;
     Kernel& kernel_;
     DeviceReads reads_;
@@ -305,6 +306,12 @@ private:
     void rectangles(unsigned count);
     void geometry(unsigned type,unsigned count,const Vertex* mesh=nullptr);
     void bezier(unsigned value);
+    void spline(unsigned value);
+    // Control points of a patch, read in order or through the index buffer.
+    std::vector<Vertex> patch_controls(unsigned count);
+    // Tessellates a grid of evaluated patch points (row-major, columns x rows) into triangle strips.
+    void patch_mesh(const std::vector<Vertex>& grid,unsigned columns,unsigned rows);
+    void check_patch(const char* kind);
     void draw_line(const RasterLine& line,const FragmentState& fragments,const TextureState& textures,int min_x,int min_y,int max_x,int max_y,RasterCounters& counts);
     // Lighting vectors that depend only on registers and matrices, normalized at their first use in a draw (where
     // they may throw) and reused for its later vertices.

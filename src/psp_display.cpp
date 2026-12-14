@@ -23,6 +23,33 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
     });
     bind(0xDEA197D4,"sceDisplayGetMode",[this]{kernel_.memory.store32(kernel_.arg(0),0);kernel_.memory.store32(kernel_.arg(1),480);kernel_.memory.store32(kernel_.arg(2),272);kernel_.result(0);});
     bind(0xEEDA2E54,"sceDisplayGetFrameBuf",[this]{const auto sync=kernel_.arg(3);if(sync>1){kernel_.result(0x80000107);return;}const auto& buffer=sync&&latched_?pending_:framebuffer_;if(kernel_.arg(0))kernel_.memory.store32(kernel_.arg(0),buffer.address);if(kernel_.arg(1))kernel_.memory.store32(kernel_.arg(1),buffer.stride);if(kernel_.arg(2))kernel_.memory.store32(kernel_.arg(2),buffer.format);kernel_.result(0);});
+    // 6.61 display driver export (display_01g+0x1DE0) returning the state word that
+    // only its SM1 debugger path (sceKernelSm1ReferOperations) sets; zero on retail units.
+    kernel.bind("sceDisplay_driver",0x996881D2,"sceDisplay_driver_996881D2",[this]{kernel_.result(0);});
+    // Backlight affects the LCD, not the framebuffer; the host keeps only the state.
+    auto set_brightness=[this](unsigned level,unsigned mode){
+        if(level>100)return 0x800001ffu;
+        if(mode>1)return 0x80000107u;
+        brightness_=level;return 0u;
+    };
+    kernel.bind("sceDisplay_driver",0x60112E07,"sceDisplaySetBrightness",[this,set_brightness]{kernel_.result(set_brightness(kernel_.arg(0),kernel_.arg(1)));});
+    kernel.bind("sceDisplay_driver",0xE55F0D50,"sceDisplaySetBacklightSel",[this,set_brightness]{
+        const auto level=kernel_.arg(0);
+        if(level>100){kernel_.result(0x800001ff);return;}
+        // display_01g indexes its 5-entry table without a tighter bound.
+        if(level>4)throw psprecomp::Error("Backlight selection beyond the display table");
+        static constexpr unsigned table[]={0,24,40,72,100};
+        backlight_sel_=level;kernel_.result(set_brightness(table[level],kernel_.arg(1)));
+    });
+    auto pair_out=[this](unsigned value){
+        const auto first=kernel_.arg(0),second=kernel_.arg(1);
+        if((first&&!kernel_.memory.contains(first,4))||(second&&!kernel_.memory.contains(second,4))){kernel_.result(0x80000023);return;}
+        if(first)kernel_.memory.store32(first,value);
+        if(second)kernel_.memory.store32(second,0);
+        kernel_.result(0);
+    };
+    bind(0x31C4BAA8,"sceDisplayGetBrightness",[this,pair_out]{pair_out(brightness_);});
+    kernel.bind("sceDisplay_driver",0x96CFAC38,"sceDisplayGetBacklightSel",[this,pair_out]{pair_out(backlight_sel_);});
     auto intr=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("InterruptManager",nid,name,std::move(function));};
     intr(0xCA04A2B9,"sceKernelRegisterSubIntrHandler",[this]{
         const auto interrupt=kernel_.arg(0),sub=kernel_.arg(1),entry=kernel_.arg(2);

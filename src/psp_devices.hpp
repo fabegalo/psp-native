@@ -1,23 +1,71 @@
 #pragma once
 #include "psp_kernel.hpp"
 #include <array>
+#include <deque>
+#include <filesystem>
 #include <map>
 
 namespace pspnative {
+// Kernel driver services that original flash modules (VSH, impose, vshbridge)
+// import from drivers the runtime does not execute. Each service mirrors the
+// state of the corresponding 6.61 driver for the PSP-1000 (01g) variants; values a
+// driver reads from hardware at init are recorded with their source.
+class DriverServices {
+public:
+    explicit DriverServices(Kernel& kernel);
+    // codec_01g output state: volume step 0..30 (0 at power-on, silent until the
+    // firmware applies the registry volume), attenuation table row and mute.
+    unsigned codec_volume() const {return codec_volume_;}
+    bool codec_muted() const {return codec_muted_;}
+private:
+    Kernel& kernel_;
+    unsigned codec_volume_{},codec_row_{};
+    bool codec_muted_{};
+};
 class DeviceServices {
 public:
     DeviceServices(Kernel& kernel,bool disc_present);
     void savedata_kirk();
     void bind_vsh_boot();
+    // Media Engine boot control of me_wrapper. Codec work stays in the HLE media services;
+    // this tracks the booted ME image, which must exist in flash0.
+    void bind_media_engine(const std::filesystem::path& flash0);
+    // Ends the init boot phase: callbacks from sceKernelSetInitCallback, ordered by
+    // list (levels 0-3, then 4+) and level as init.prx runs them, as {entry, gp}.
+    std::vector<std::pair<unsigned,unsigned>> finish_init();
     void load_font_registry(const psprecomp::Elf32Image& vsh);
+    void pump();
 private:
     Kernel& kernel_;
     std::array<unsigned,16> power_callbacks_{};
     unsigned power_locks_{},power_flags_{0x1000|0x80|100},umd_callback_{},umd_error_{};
     bool disc_present_{},disc_active_{};
+    unsigned me_mode_{};
     std::array<int,10> system_parameters_{0,0,0,1,2,0,0,0,1,1};
+    // sceRtcSetConf words; original rtc local time is UTC plus words 2 and 3 in minutes.
+    std::optional<std::array<unsigned,4>> rtc_conf_;
+    std::optional<unsigned> rtc_callback_;
+    std::uint64_t rtc_alarm_{};
+    bool rtc_alarmed_{};
+    static std::uint64_t rtc_tick();
+    unsigned power_suspend_word_{},power_request_{};
     unsigned impose_language_{1},impose_buttons_{1};
+    std::array<unsigned,2> impose_record_{};
+    bool init_running_{};
+    unsigned umd_resume_mode_{};
+    struct InitCallback {unsigned entry,level,gp;};
+    std::vector<InitCallback> init_callbacks_;
     unsigned registry_users_{},next_category_{1};
+    // power_01g idle timers, evaluated by its VBlank subinterrupt handler: a slot
+    // calls entry(slot, elapsed, argument) once idle reaches threshold, and
+    // entry(slot, 0, argument) when activity follows. On AC power slots without
+    // flag 0x100 restart every VBlank; scePowerTick(0) skips flag 0x200.
+    struct IdleSlot {unsigned flags{},entry{},gp{},argument{};bool reset{};int fired{};std::uint64_t start{},threshold{};};
+    struct IdleCall {unsigned entry,slot,elapsed,gp,argument;};
+    std::array<IdleSlot,8> idle_{};
+    unsigned idle_enabled_{0xff};
+    std::uint64_t idle_now_{},idle_vblank_{};
+    std::deque<IdleCall> idle_calls_;
     std::map<unsigned,std::string> categories_;
     struct FontKey {std::string category,name;unsigned type,size,value;std::string text;};
     std::vector<FontKey> font_keys_;

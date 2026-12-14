@@ -210,6 +210,21 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
         require(ge.triangles==before+2*div*div);
         require((memory.device_load32(0x04000000+4*(12*64+12))&0xffffff)==0x654321);
     }
+    // A 4x4 spline whose u/v edges are both open (repeated end knots) is the
+    // same cubic as the Bezier patch; an indexed control grid reads identically.
+    const auto patch_indices=vertices+320;
+    for(unsigned i=0;i<16;++i)memory.store16(patch_indices+2*i,std::uint16_t(i));
+    memory.dcache_range(patch_indices,32,true,false);
+    for(const bool indexed:{false,true}){
+        const auto before=ge.triangles;const unsigned color=indexed?0x123456:0x0a0b0c;
+        command(0x55,color);command(0x12,indexed?0x801183:0x800183);
+        command(0x36,0x202);command(1,vertices&0xffffff);command(2,patch_indices&0xffffff);
+        command(6,0x404|(3u<<16)|(3u<<18));submit();
+        require(ge.triangles==before+8);
+        for(const unsigned at:{0u,23u*64+23,12u*64+20})require((memory.device_load32(0x04000000+4*at)&0xffffff)==color);
+        require((memory.device_load32(0x04000000+4*(25*64+25))&0xffffff)!=color);
+    }
+    command(0x12,0x800183);command(0x55,0x654321);
     // A stalled list must not prevent the controller register from changing.
     call(0xAB49E76A,{list,list,UINT32_MAX,0});require(call(0xB77905EA,{0x800})==0x1000);
     return memory.vram_bytes();

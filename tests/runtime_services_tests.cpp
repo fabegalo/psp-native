@@ -8,6 +8,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <filesystem>
+#include <fstream>
+#include <chrono>
 #include <set>
 #include <algorithm>
 #include <source_location>
@@ -316,6 +318,38 @@ int main(int argc,char** argv) {
         require(call(mgr,0x2E0911AA,{again})==again);
         require(load(0x300)==0);require(load(0x300)==0x80111102);
         require(load(0x301)==0);require(load(0x302)==0);require(load(0x303)==0);
+        {
+            // sceAtracReinit: ATRAC3plus IDs cost two of six units and come first; IDs in use block it.
+            const auto atrac="sceAtrac3plus";
+            auto id=[&](unsigned type){return call(atrac,0x780F88D1,{type});};
+            require(call(atrac,0x132F1ECA,{0,3})==0);
+            require(id(0x1000)==0&&id(0x1000)==1&&id(0x1000)==2&&id(0x1000)==0x80630003&&id(0x1001)==0x80630003);
+            require(call(atrac,0x132F1ECA,{4,2})==0x80000021);
+            for(unsigned i=0;i<3;++i)require(call(atrac,0x61EB33F5,{i})==0);
+            require(call(atrac,0x132F1ECA,{1,3})==0x80000022);
+            require(id(0x1001)==0x80630003&&id(0x1000)==0);
+            require(call(atrac,0x61EB33F5,{0})==0);
+            require(call(atrac,0x132F1ECA,{4,2})==0x80000022&&id(0x1001)==2&&id(0x1001)==3&&id(0x1001)==0x80630003);
+            require(call(atrac,0x61EB33F5,{2})==0&&call(atrac,0x61EB33F5,{3})==0);
+            require(call(atrac,0x132F1ECA,{2,2})==0);  // the module_start layout
+            require(id(0x1000)==0&&id(0x1001)==2&&call(atrac,0xE23E3A35,{2,0x08910000})==0x80630010);
+            require(call(atrac,0xE23E3A35,{6,0x08910000})==0x80630005);
+            require(id(0x1001)==3&&id(0x1001)==0x80630003);
+            for(unsigned i:{0u,2u,3u})require(call(atrac,0x61EB33F5,{i})==0);
+        }
+        {
+            // sceMeBootStart: modes 1-4; 2 and 3 share meimg; an absent image fails like sceIoOpen.
+            const auto flash=std::filesystem::temp_directory_path()/("psp-native-me-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            std::filesystem::create_directories(flash/"kd"/"resource");
+            std::ofstream(flash/"kd"/"resource"/"meimg.img")<<'x';
+            devices.bind_media_engine(flash);
+            const auto me="sceMeCore_driver";
+            require(call(me,0x5DFF5C50,{0})==0x80000102&&call(me,0x5DFF5C50,{5})==0x80000102);
+            require(call(me,0x5DFF5C50,{1})==0x80010002&&call(me,0x5DFF5C50,{3})==0);
+            std::filesystem::remove(flash/"kd"/"resource"/"meimg.img");
+            require(call(me,0x5DFF5C50,{2})==0&&call(me,0x5DFF5C50,{3})==0&&call(me,0x5DFF5C50,{4})==0x80010002);
+            std::filesystem::remove_all(flash);
+        }
         require(call("sceMpeg",0x682A619B,{})==0);
         require(call("sceMpeg",0xD7A29F46,{4})==4*2152);
         require(call("sceMpeg",0x37295ED8,{0x08910000,4,0x08920000,4*2152,0x08804000,123})==0);

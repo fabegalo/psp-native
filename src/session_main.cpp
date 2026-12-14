@@ -138,7 +138,7 @@ int wmain(int argc, wchar_t** argv) {
             if(window.take_raster_toggle()){
                 ge.toggle_parallel();std::cout<<"GE parallel="<<ge.parallel_enabled()<<" lists="<<ge.completed_lists<<" ge_ns="<<ge.pump_nanoseconds<<'\n';
             }
-            audio.pump();storage->pump();controller.pump();ge.pump();display.pump();const auto now=std::chrono::steady_clock::now();
+            audio.pump();storage->pump();controller.pump();ge.pump();display.pump();devices.pump();const auto now=std::chrono::steady_clock::now();
             if(now-last_perf.at>=std::chrono::seconds(1)){
                 const auto sample=perf_sample(now);const double wall=std::chrono::duration<double,std::milli>(sample.at-last_perf.at).count();
                 PROCESS_MEMORY_COUNTERS memory{};K32GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory));

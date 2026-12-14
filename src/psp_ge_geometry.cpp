@@ -255,56 +255,135 @@ GeServices::Bounds GeServices::finish_geometry(unsigned arena){
     deferred_pending_[arena]=deferred_used_[arena];
     return rows;
 }
-// Cubic tensor-product patches share a control row/column every three
-// points. Evaluate in object space, before the regular projection and clip.
-void GeServices::bezier(unsigned value) {
-    const unsigned width=value&255,height=(value>>8)&255;
+// Patches evaluate in object space, before the regular projection and clip.
+// Positions, texture coordinates and vertex colors follow the same basis.
+void GeServices::check_patch(const char* kind){
     const unsigned du=registers_[0x36]&255,dv=(registers_[0x36]>>8)&255;
     const auto type=registers_[0x12];
-    if(width<4||height<4||(width-1)%3||(height-1)%3||!du||!dv||
-       (registers_[0x37]&3)||(registers_[0x26]&1)||(registers_[0xd3]&1)||
-       ((type>>11)&3)||(type&0x7c)||!(type&3)||(registers_[0x17]&1))
-        unsupported("Unsupported GE Bezier layout "+psprecomp::hex32(type)+" division "+
+    // Generated normals (lit patches) and patch culling (PCE, 0x26) are not modelled.
+    if(!du||!dv||(registers_[0x37]&3)||(registers_[0xd3]&1)||(type&0x60)||(registers_[0x17]&1)||
+       (registers_[0x26]&1)||((type>>11)&3)==3)
+        unsupported(std::string("Unsupported GE ")+kind+" layout "+psprecomp::hex32(type)+" division "+
                     psprecomp::hex32(registers_[0x36])+" primitive "+psprecomp::hex32(registers_[0x37]));
+}
+std::vector<GeServices::Vertex> GeServices::patch_controls(unsigned count){
+    const auto context=live_context();
+    const auto index_kind=(registers_[0x12]>>11)&3;
+    std::vector<Vertex> controls(count);
+    for(auto& point:controls){
+        unsigned stride{},index=0;
+        if(index_kind){
+            hazard(index_address_,index_kind);
+            index=index_kind==1?kernel_.memory.device_load8(index_address_):read16(index_address_);
+            if(index_address_>UINT32_MAX-index_kind)unsupported("GE index address overflow");
+            index_address_+=index_kind;
+        }
+        point=vertex(context,carry_,vertex_address_,stride,index);
+        if(!index_kind)vertex_address_+=stride;
+    }
+    return controls;
+}
+namespace {
+// Weighted sum of four control points (positions, UVs and RGBA channels).
+// Templates on the vertex type: GeServices::Vertex is private to the service.
+template<class V> V blend_points(const V* const* points,const float* weights,unsigned count){
+    V out{};float color[4]{};
+    for(unsigned k=0;k<count;++k){
+        const auto& p=*points[k];const float w=weights[k];
+        out.x+=w*p.x;out.y+=w*p.y;out.z+=w*p.z;out.u+=w*p.u;out.v+=w*p.v;
+        for(unsigned ch=0;ch<4;++ch)color[ch]+=w*float((p.color>>(8*ch))&255);
+    }
+    for(unsigned ch=0;ch<4;++ch)out.color|=unsigned(std::clamp(std::lround(color[ch]),0l,255l))<<(8*ch);
+    return out;
+}
+// Basis weights of a cubic patch direction sampled `steps` times per segment:
+// each sample gives its first control index and four weights.
+// `param` is the global patch parameter (one unit per patch), used as the texture
+// coordinate when the control points carry none.
+struct PatchSamples {std::vector<unsigned> first;std::vector<std::array<float,4>> weights;std::vector<float> param;};
+PatchSamples bezier_samples(unsigned controls,unsigned steps){
+    PatchSamples out;
+    for(unsigned segment=0;segment+3<controls;segment+=3)for(unsigned i=segment?1:0;i<=steps;++i){
+        const float t=float(i)/float(steps),s=1-t;
+        out.first.push_back(segment);out.weights.push_back({s*s*s,3*t*s*s,3*t*t*s,t*t*t});out.param.push_back(float(segment/3)+t);
+    }
+    return out;
+}
+// Uniform cubic B-spline over `controls` points (controls-3 segments). Edge type bit 0
+// clamps the start knots and bit 1 the end knots ("open" edges interpolate the end point).
+PatchSamples spline_samples(unsigned controls,unsigned edges,unsigned steps){
+    const int n=int(controls),segments=n-3;
+    std::vector<float> knot(controls+4);
+    for(int i=0;i<n+4;++i)knot[i]=float(i-3);
+    if(edges&1)for(int i=0;i<3;++i)knot[i]=0;
+    if(edges&2)for(int i=n+1;i<n+4;++i)knot[i]=float(segments);
+    PatchSamples out;
+    for(int segment=0;segment<segments;++segment)for(unsigned i=segment?1:0;i<=steps;++i){
+        const float x=float(segment)+float(i)/float(steps);
+        const int k=std::min(segment+3,n-1);  // knot span [knot[k], knot[k+1])
+        float basis[4]{1},left[4]{},right[4]{};
+        for(int j=1;j<=3;++j){
+            left[j]=x-knot[k+1-j];right[j]=knot[k+j]-x;float saved=0;
+            for(int r=0;r<j;++r){
+                const float temp=basis[r]/(right[r+1]+left[j-r]);
+                basis[r]=saved+right[r+1]*temp;saved=left[j-r]*temp;
+            }
+            basis[j]=saved;
+        }
+        out.first.push_back(unsigned(k-3));out.weights.push_back({basis[0],basis[1],basis[2],basis[3]});out.param.push_back(x);
+    }
+    return out;
+}
+template<class V> std::vector<V> evaluate_patch(const std::vector<V>& controls,unsigned width,
+                                                const PatchSamples& u,const PatchSamples& v,bool generate_uv){
+    std::vector<V> grid;grid.reserve(u.first.size()*v.first.size());
+    for(std::size_t j=0;j<v.first.size();++j)for(std::size_t i=0;i<u.first.size();++i){
+        const V* points[16];float weights[16];
+        for(unsigned b=0;b<4;++b)for(unsigned a=0;a<4;++a){
+            points[b*4+a]=&controls[(v.first[j]+b)*width+u.first[i]+a];
+            weights[b*4+a]=u.weights[i][a]*v.weights[j][b];
+        }
+        grid.push_back(blend_points(points,weights,16));
+        if(generate_uv){grid.back().u=u.param[i];grid.back().v=v.param[j];}
+    }
+    return grid;
+}
+}
+void GeServices::patch_mesh(const std::vector<Vertex>& grid,unsigned columns,unsigned rows){
+    std::vector<Vertex> strip(columns*2);
+    for(unsigned j=1;j<rows;++j){
+        for(unsigned i=0;i<columns;++i){strip[2*i]=grid[(j-1)*columns+i];strip[2*i+1]=grid[j*columns+i];}
+        geometry(4,unsigned(strip.size()),strip.data());
+    }
+}
+// Cubic tensor-product Bezier patches share a control row/column every three points.
+void GeServices::bezier(unsigned value) {
+    const unsigned width=value&255,height=(value>>8)&255;
+    if(width<4||height<4||(width-1)%3||(height-1)%3)
+        unsupported("Unsupported GE Bezier size "+psprecomp::hex32(value));
+    check_patch("Bezier");
     prepare_raster_memory();
     ++draws;
-    const auto context=live_context();
-    std::vector<Vertex> controls(width*height);
-    for(auto& point:controls){
-        unsigned stride{};
-        point=vertex(context,carry_,vertex_address_,stride);
-        vertex_address_+=stride;
-    }
-    auto basis=[](unsigned i,unsigned n){
-        const float t=float(i)/float(n),s=1-t;
-        return std::array<float,4>{s*s*s,3*t*s*s,3*t*t*s,t*t*t};
-    };
-    std::vector<Vertex> previous(du+1),current(du+1),row(du*2+2);
-    for(unsigned y=0;y+3<height;y+=3)for(unsigned x=0;x+3<width;x+=3){
-        for(unsigned j=0;j<=dv;++j){
-            const auto v=basis(j,dv);
-            for(unsigned i=0;i<=du;++i){
-                const auto u=basis(i,du);
-                Vertex point{};
-                point.color=controls.front().color;
-                for(unsigned b=0;b<4;++b)for(unsigned a=0;a<4;++a){
-                    const auto& p=controls[(y+b)*width+x+a];
-                    const float weight=u[a]*v[b];
-                    point.x+=weight*p.x;point.y+=weight*p.y;point.z+=weight*p.z;
-                    point.u+=weight*p.u;point.v+=weight*p.v;
-                }
-                current[i]=point;
-                if(j){row[2*i]=previous[i];row[2*i+1]=point;}
-            }
-            if(j)geometry(4,unsigned(row.size()),row.data());
-            previous.swap(current);
-        }
-    }
+    const auto controls=patch_controls(width*height);
+    const auto u=bezier_samples(width,registers_[0x36]&255),v=bezier_samples(height,(registers_[0x36]>>8)&255);
+    patch_mesh(evaluate_patch(controls,width,u,v,!(registers_[0x12]&3)),unsigned(u.first.size()),unsigned(v.first.size()));
+}
+// Command 0x06: u/v counts in bits 0-15, u/v edge types in bits 16-19.
+void GeServices::spline(unsigned value) {
+    const unsigned width=value&255,height=(value>>8)&255;
+    if(width<4||height<4)unsupported("Unsupported GE spline size "+psprecomp::hex32(value));
+    check_patch("spline");
+    prepare_raster_memory();
+    ++draws;
+    const auto controls=patch_controls(width*height);
+    const auto u=spline_samples(width,(value>>16)&3,registers_[0x36]&255),v=spline_samples(height,(value>>18)&3,(registers_[0x36]>>8)&255);
+    patch_mesh(evaluate_patch(controls,width,u,v,!(registers_[0x12]&3)),unsigned(u.first.size()),unsigned(v.first.size()));
 }
 void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
     const bool clear=registers_[0xd3]&1;
     const bool through=registers_[0x12]&(1u<<23),textured=!clear&&(registers_[0x1e]&1);
-    const auto index_kind=(registers_[0x12]>>11)&3;
+    // An evaluated patch mesh is already in drawing order; its control points consumed the indices.
+    const auto index_kind=mesh?0u:(registers_[0x12]>>11)&3;
     if(index_kind==3)unsupported("Reserved GE index format");
     if(!clear&&(registers_[0x25]&1))unsupported("GE antialiased geometry requires implementation");
     const bool fogged=!through&&(registers_[0x1f]&1);

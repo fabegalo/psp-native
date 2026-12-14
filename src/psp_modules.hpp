@@ -18,6 +18,8 @@ public:
     bool audio_codec() const {return audio_started_||(loaded(0x300)&&!video_only_);}
     void provide(unsigned id,std::string name,std::function<void()> load,std::function<void()> unload);
     bool loaded(unsigned id) const;
+    // A provider the boot configuration (pspbtcnf) lists for the active mode: resident from power-on.
+    void boot_resident(unsigned id);
 private:
     struct Module {std::string name;std::function<void()> load,unload;bool resident{};};
     Kernel& kernel_;

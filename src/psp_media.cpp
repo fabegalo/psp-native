@@ -62,10 +62,23 @@ void MediaServices::restart_loop(Atrac& stream) {
 void MediaServices::register_atrac() {
     auto bind=[&](unsigned nid,const char* name,std::function<void()> function){kernel_.bind("sceAtrac3plus",nid,name,std::move(function));};
     auto free_id=[this](unsigned codec) {
-        const unsigned first=codec?0:2,last=codec?2:6;
-        for(unsigned id=first;id<last;++id)if(!atrac_.contains(id))return id;
+        for(unsigned id=0;id<atrac_slots_.size();++id)if(atrac_slots_[id]==codec&&!atrac_.contains(id))return id;
         return 0x80630003u;
     };
+    // libatrac3plus+0x0: IDs are assigned ATRAC3plus first, then ATRAC3, each reserving its codec
+    // memory from a 0x19000-byte eDRAM area; the first that does not fit ends the assignment with
+    // 0x80000022, keeping the earlier IDs. An ATRAC3plus context needs twice an ATRAC3 one, so the
+    // area holds six ATRAC3 units. (0,0) releases the area. IDs in use fail with 0x80000021.
+    bind(0x132F1ECA,"sceAtracReinit",[this]{
+        require_module(0x302);
+        if(!atrac_.empty()){kernel_.result(0x80000021);return;}
+        const auto at3=static_cast<int>(kernel_.arg(0)),at3plus=static_cast<int>(kernel_.arg(1));
+        atrac_slots_.fill(0xff);
+        int space=int(atrac_slots_.size());unsigned next=0;
+        for(int i=0;i<at3plus;++i){space-=2;if(space>=0)atrac_slots_[next++]=1;else break;}
+        for(int i=0;i<at3;++i){space-=1;if(space>=0)atrac_slots_[next++]=0;else break;}
+        kernel_.result(space>=0?0:0x80000022);
+    });
     bind(0x780F88D1,"sceAtracGetAtracID",[this,free_id]{
         require_module(0x302);const auto type=kernel_.arg(0);
         if(type!=0x1000&&type!=0x1001){kernel_.result(0x80630004);return;}
@@ -173,6 +186,12 @@ void MediaServices::register_atrac() {
         if(looping)restart_loop(*stream);
         kernel_.memory.store32(kernel_.arg(2),count);kernel_.memory.store32(kernel_.arg(3),end?1:0);
         kernel_.memory.store32(kernel_.arg(4),remaining(*stream));kernel_.result(0);
+    });
+    bind(0xE23E3A35,"sceAtracGetNextDecodePosition",[this]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        if(!stream->decoder){kernel_.result(0x80630010);return;}
+        if(stream->position>=stream->format.samples){kernel_.result(0x80630024);return;}
+        kernel_.memory.store32(kernel_.arg(1),stream->position);kernel_.result(0);
     });
     bind(0x9AE849A7,"sceAtracGetRemainFrame",[this]{
         auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;

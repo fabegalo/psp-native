@@ -81,8 +81,58 @@ void StorageServices::mount_flash(const std::filesystem::path& root){
     if(!flash_root_.empty()||!std::filesystem::is_directory(root))throw psprecomp::Error("Invalid flash mount");
     flash_root_=std::filesystem::canonical(root);
 }
+void StorageServices::mount_flash1(const std::filesystem::path& original,const std::filesystem::path& state){
+    if(!flash1_root_.empty()||!std::filesystem::is_directory(original)||!std::filesystem::is_directory(state))
+        throw psprecomp::Error("Invalid flash1 mount");
+    // The extracted firmware stays read-only: a console's first boot seeds its
+    // own mutable flash1 from it, and later boots keep their registry and themes.
+    if(std::filesystem::is_empty(state))
+        std::filesystem::copy(original,state,std::filesystem::copy_options::recursive);
+    flash1_root_=std::filesystem::canonical(state);
+}
+std::int64_t StorageServices::flash1_size(File& file){
+    auto* stream=file.host_write.get();
+    if(std::fseek(stream,0,SEEK_END))throw psprecomp::Error("Cannot size flash1 file");
+#ifdef _WIN32
+    const auto size=_ftelli64(stream);
+#else
+    const auto size=ftello(stream);
+#endif
+    if(size<0)throw psprecomp::Error("Cannot size flash1 file");
+    return size;
+}
 std::int64_t StorageServices::open(const std::string& original,unsigned flags,unsigned reserved) {
     const auto absolute=absolute_path(original);const auto device=fold(absolute.substr(0,absolute.find(':')));
+    if(device=="FLASH1"){
+        last_open=absolute;
+        if(flash1_root_.empty())return std::int32_t(0x80020321);
+        // 0x04000000 is set by the original registry on its system files; it
+        // does not change FAT semantics.
+        if(flags&~0x04000F03u)throw psprecomp::Error("Unsupported flash1 open flags "+psprecomp::hex32(flags));
+        const unsigned access=flags&3;
+        if(!access)return invalid;
+        if(!reserved&&files_.size()+directories_.size()>=1024)return std::int32_t(0x80010018);
+        const auto resolved=mounted_path(absolute);
+        std::error_code ec;
+        if(std::filesystem::is_directory(resolved,ec))return std::int32_t(0x80010015);
+        const bool exists=std::filesystem::is_regular_file(resolved,ec);
+        if(!exists&&!(flags&0x200))return not_found;
+        if(exists&&(flags&0xA00)==0xA00)return std::int32_t(0x80010011);
+        if(!std::filesystem::is_directory(resolved.parent_path(),ec))return not_found;
+        if((flags&0x600)&&access==1)return invalid;
+        const bool create=!exists||(flags&0x400);
+#ifdef _WIN32
+        auto* stream=_wfopen(resolved.c_str(),access==1?L"rb":create?L"w+b":L"r+b");
+#else
+        auto* stream=std::fopen(resolved.c_str(),access==1?"rb":create?"w+b":"r+b");
+#endif
+        if(!stream)return std::int32_t(errno==ENOSPC?0x8001001c:0x8001000d);
+        const auto fd=reserved?reserved:next_fd_++;
+        auto& file=files_[fd];
+        file.host_write.reset(stream);file.flash1_access=access;file.append=flags&0x100;
+        if(!reserved)file.priority=default_async_priority_;
+        return fd;
+    }
     if(device=="MSSTOR0P1"){
         last_open=absolute;
         if(fold(absolute)!="MSSTOR0P1:/"||!std::filesystem::is_directory(memory_stick_))return not_found;
@@ -151,7 +201,28 @@ std::int64_t StorageServices::open(const std::string& original,unsigned flags,un
 }
 std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned size) {
     auto it=files_.find(fd);if(it==files_.end())return bad_fd;
-    auto& file=it->second;if(file.busy())return async_busy;if(!file.source)return bad_fd;
+    auto& file=it->second;if(file.busy())return async_busy;
+    if(file.flash1_access){
+        if(!(file.flash1_access&1))return bad_fd;
+        const auto length=static_cast<std::uint64_t>(flash1_size(file));
+        const auto count=static_cast<unsigned>(std::min<std::uint64_t>(size,file.position>=length?0:length-file.position));
+        if(count&&!kernel_.memory.contains(destination,count))return std::int32_t(0x8001000e);
+        kernel_.memory.dcache_range(destination,count,true,true);
+#ifdef _WIN32
+        if(_fseeki64(file.host_write.get(),static_cast<std::int64_t>(file.position),SEEK_SET))throw psprecomp::Error("flash1 seek failed");
+#else
+        if(fseeko(file.host_write.get(),static_cast<off_t>(file.position),SEEK_SET))throw psprecomp::Error("flash1 seek failed");
+#endif
+        std::array<std::uint8_t,16384> bytes{};
+        unsigned total=0;
+        while(total<count){
+            const auto chunk=std::span(bytes).first(std::min<unsigned>(bytes.size(),count-total));
+            if(std::fread(chunk.data(),1,chunk.size(),file.host_write.get())!=chunk.size())throw psprecomp::Error("flash1 file changed during guest I/O");
+            kernel_.memory.device_copy_in(destination+total,chunk);total+=unsigned(chunk.size());
+        }
+        file.position+=total;read_bytes+=total;return total;
+    }
+    if(!file.source)return bad_fd;
     const auto length=file.length();
     const auto count=static_cast<unsigned>(std::min<std::uint64_t>(size,file.position>=length?0:length-file.position));
     if(count&&!kernel_.memory.contains(destination,count))return std::int32_t(0x8001000e);
@@ -175,8 +246,8 @@ std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned siz
 std::int64_t StorageServices::seek(unsigned fd,std::int64_t offset,unsigned whence) {
     auto it=files_.find(fd);if(it==files_.end())return bad_fd;
     if(whence>2)return invalid;
-    auto& file=it->second;if(file.busy())return async_busy;if(!file.source)return bad_fd;
-    const auto base=static_cast<std::int64_t>(whence==0?0:whence==1?file.position:file.length());
+    auto& file=it->second;if(file.busy())return async_busy;if(!file.source&&!file.flash1_access)return bad_fd;
+    const auto base=static_cast<std::int64_t>(whence==0?0:whence==1?file.position:file.flash1_access?flash1_size(file):file.length());
     if((offset>0&&base>INT64_MAX-offset)||(offset<0&&offset < -base))return invalid;
     file.position=static_cast<std::uint64_t>(base+offset);return base+offset;
 }
@@ -198,6 +269,12 @@ std::int64_t StorageServices::ioctl(unsigned fd,unsigned command,unsigned input,
         kernel_.memory.store32(output,command==0x02125009?locked:!locked);
         return 0;
     }
+    // lfatfs+0x43B8: 0x5001 synchronizes this file's buffers with flash.
+    if(file.flash1_access&&command==0x5001){
+        if(file.host_write&&std::fflush(file.host_write.get()))throw psprecomp::Error("flash1 file sync failed");
+        return 0;
+    }
+    if(file.flash1_access)throw psprecomp::Error("Unsupported flash1 ioctl "+psprecomp::hex32(command));
     if(!file.source)return bad_fd;
     if(command==0x04100010)return file.length();
     if(file.host_read)throw psprecomp::Error("Unsupported mounted file ioctl "+psprecomp::hex32(command));
@@ -281,7 +358,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         bool ok=true;
         // Commit closed writers here so a later device sync covers them too.
         if(auto* stream=it->second.host_write.release()){
-            ok=sync_writer(stream);
+            ok=it->second.flash1_access==1||sync_writer(stream);
             if(std::fclose(stream))ok=false;
         }
         files_.erase(it);kernel_.result(ok?0:0x80010005);
@@ -395,6 +472,17 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         kernel_.result(!rc?0:errno==EEXIST?0x80010011:errno==ENOENT?0x80010002:0x8001000d);
 #endif
     });
+    bind(0xF27A9C51,"sceIoRemove",[this]{
+        const auto name=absolute_path(kernel_.memory.read_c_string(kernel_.arg(0),1024));
+        const auto device=fold(name.substr(0,name.find(':')));
+        if(device!="FLASH1")throw psprecomp::Error("Unsupported sceIoRemove device "+device);
+        if(flash1_root_.empty()){kernel_.result(0x80020321);return;}
+        const auto path=mounted_path(name);
+        std::error_code ec;
+        if(std::filesystem::is_directory(path,ec)){kernel_.result(0x80010015);return;}
+        if(!std::filesystem::is_regular_file(path,ec)){kernel_.result(not_found);return;}
+        kernel_.result(std::filesystem::remove(path,ec)&&!ec?0:0x8001000d);
+    });
     bind(0xB29DDF9C,"sceIoDopen",[this]{kernel_.result(directory_open(kernel_.memory.read_c_string(kernel_.arg(0),1024)));});
     bind(0xE3EB004C,"sceIoDread",[this]{kernel_.result(directory_read(kernel_.arg(0),kernel_.arg(1)));});
     bind(0xEB092469,"sceIoDclose",[this]{kernel_.result(directories_.erase(kernel_.arg(0))?0:bad_fd);});
@@ -413,8 +501,16 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
             if(it==files_.end()){kernel_.result(bad_fd);return;}
             auto& file=it->second;
             if(file.busy()){kernel_.result(async_busy);return;}
-            if(!file.host_write){kernel_.result(read_only);return;}
+            if(!file.host_write||file.flash1_access==1){kernel_.result(file.flash1_access?bad_fd:read_only);return;}
             const auto address=kernel_.arg(1);
+            if(file.flash1_access){
+                if(file.append)file.position=static_cast<std::uint64_t>(flash1_size(file));
+#ifdef _WIN32
+                if(_fseeki64(file.host_write.get(),static_cast<std::int64_t>(file.position),SEEK_SET)){kernel_.result(0x80010005);return;}
+#else
+                if(fseeko(file.host_write.get(),static_cast<off_t>(file.position),SEEK_SET)){kernel_.result(0x80010005);return;}
+#endif
+            }
             if(size&&!kernel_.memory.contains(address,size)){kernel_.result(0x8001000e);return;}
             std::array<std::uint8_t,16384> bytes{};
             unsigned written=0;
@@ -444,7 +540,7 @@ std::filesystem::path StorageServices::memory_stick_path(std::string name) const
 }
 std::filesystem::path StorageServices::mounted_path(const std::string& name) const {
     const auto colon=name.find(':');const auto device=fold(name.substr(0,colon));
-    if(device!="MS0"&&device!="FATMS0"&&(device!="FLASH0"||flash_root_.empty()))
+    if(device!="MS0"&&device!="FATMS0"&&(device!="FLASH0"||flash_root_.empty())&&(device!="FLASH1"||flash1_root_.empty()))
         throw psprecomp::Error("Unimplemented filesystem device in directory request");
     std::vector<std::string> parts;
     for(std::size_t at=colon+1;at<name.size();) {
@@ -458,7 +554,7 @@ std::filesystem::path StorageServices::mounted_path(const std::string& name) con
         }
         if(next==name.npos)break;at=next+1;
     }
-    auto result=device=="FLASH0"?flash_root_:memory_stick_;
+    auto result=device=="FLASH0"?flash_root_:device=="FLASH1"?flash1_root_:memory_stick_;
     auto check=[](const std::filesystem::path& p){
 #ifdef _WIN32
         const auto attr=GetFileAttributesW(p.c_str());if(attr!=INVALID_FILE_ATTRIBUTES&&(attr&FILE_ATTRIBUTE_REPARSE_POINT))throw psprecomp::Error("Memory Stick reparse points are not allowed");
@@ -587,7 +683,7 @@ std::int64_t StorageServices::stat(const std::string& name,unsigned output) {
         const auto* entry=content_->find_entry(path(absolute));if(!entry)return not_found;
         disc_stat(*entry,output);return 0;
     }
-    if(device=="FLASH0"&&flash_root_.empty())return not_found;
+    if((device=="FLASH0"&&flash_root_.empty())||(device=="FLASH1"&&flash1_root_.empty()))return not_found;
     return host_stat(mounted_path(absolute),output);
 }
 void StorageServices::disc_stat(const Entry& entry,unsigned output) {
@@ -665,6 +761,14 @@ void StorageServices::wait_async(unsigned fd,unsigned output,bool poll,bool call
 void StorageServices::control() {
     const auto device=fold(kernel_.memory.read_c_string(kernel_.arg(0),128));
     const auto command=kernel_.arg(1),input=kernel_.arg(2),size=kernel_.arg(3);
+    // lfatfs+0x3178 (flash1: aliases flashfat1:): 0x100 and 0x5802 write every dirty
+    // FAT buffer back to flash.
+    if((device=="FLASH1:"||device=="FLASH1:/"||device=="FLASHFAT1:"||device=="FLASHFAT1:/")&&(command==0x100||command==0x5802)){
+        for(auto& [fd,file]:files_)
+            if(file.flash1_access&&file.host_write&&std::fflush(file.host_write.get()))
+                throw psprecomp::Error("flash1 flush failed");
+        kernel_.result(0);return;
+    }
     if(device=="MSSTOR0P1:/"&&command==0x02125802){
         const auto out=kernel_.arg(4);
         if(!out||kernel_.arg(5)<4||!kernel_.memory.contains(out,4)){kernel_.result(0x80220183);return;}
@@ -701,6 +805,12 @@ void StorageServices::control() {
         kernel_.result(0);return;
     }
     if(device=="MS0:"||device=="FATMS0:") {
+        // fatms+0x71F8: the long-name code page (impose selects it from the
+        // system language); host names stay UTF-8 and FAT aliases ASCII-only.
+        if(command==0x02425856) {
+            if(!input||size!=4||!kernel_.memory.contains(input,4)){kernel_.result(std::int32_t(0x80010016));return;}
+            fat_codepage_=kernel_.memory.load32(input);kernel_.result(0);return;
+        }
         if(command==0x02425818) {
             if(size<4||!kernel_.memory.contains(input,4)){kernel_.result(invalid);return;}
             const auto output=kernel_.memory.load32(input);

@@ -526,6 +526,20 @@ def verified_prx(identity):
     return None
 
 
+# Original 6.61 PSP-1000 flash modules for direct VSH startup, in pspbtcnf VSH order
+# (vshmain last among the boot images), at the guest bases the runtime places them.
+# Drivers absent here are served by shared HLE. opening_plugin and mpeg_vsh are
+# loaded by the firmware itself through sceKernelLoadModuleVSH.
+VSH_661_01G = (
+    (0x08330000, 'kd/registry.prx'), (0x08360000, 'kd/mgr.prx'), (0x08370000, 'kd/msaudio.prx'),
+    (0x08310000, 'kd/chkreg.prx'), (0x08300000, 'kd/chnnlsv.prx'), (0x08320000, 'kd/utility.prx'),
+    (0x08350000, 'kd/impose_01g.prx'), (0x08340000, 'kd/vshbridge.prx'), (0x08A00000, 'vsh/module/paf.prx'),
+    (0x08C10000, 'vsh/module/common_gui.prx'), (0x08C00000, 'vsh/module/common_util.prx'),
+    (0x08900000, 'vsh/module/vshmain.prx'), (0x09F90000, 'vsh/module/opening_plugin.prx'),
+    (0x09FD0000, 'kd/mpeg_vsh.prx'),
+)
+
+
 def prepare_prxs(args):
     """Prepare relocatable images by source and base, independently of any game."""
     cmake = shutil.which('cmake')
@@ -593,7 +607,12 @@ def prepare_prxs(args):
             candidates[root] = (root / (digest + extension), digest)
     command = [BUILD / ('psp-aot-check' + EXE)]
     if args.start_vsh:
-        command.extend(['--start-vsh', str(len(requests))])
+        # Boot images end with vshmain (btcnf VSH order); later --prx images are
+        # plugins that the original firmware loads itself through ModuleMgr.
+        names = [source.name.lower() for source, _ in requests]
+        if names.count('vshmain.prx') != 1:
+            raise ValueError('Direct VSH startup needs exactly one vshmain.prx')
+        command.extend(['--start-vsh', str(names.index('vshmain.prx') + 1)])
     elif args.start_prxs or args.cycle_prxs:
         command.extend(['--cycle' if args.cycle_prxs else '--start', str(len(requests))])
     if args.guest:
@@ -666,6 +685,8 @@ def main():
                            help='check-prx: probe original LISTLOAD initialization with utility.prx first')
     parser.add_argument('--savedata-roundtrip', action='store_true',
                         help='check-prx: verify original LISTSAVE then LISTLOAD on the same temporary stick')
+    parser.add_argument('--vsh-set', action='store_true',
+                        help='prepare-prx/check-prx: CONTENT is an extracted 6.61 flash0 root; use the VSH module set')
     parser.add_argument('--prx', nargs=2, action='append', default=[], metavar=('BASE', 'PATH'),
                         help='additional image to validate together with prepare-prx')
     parser.add_argument('content', type=Path, help='ISO, PBP, ELF or PRX file')
@@ -684,6 +705,12 @@ def main():
     parser.add_argument('--captures', action='store_true', help='keep periodic frame captures (diagnostics)')
     parser.add_argument('--input-file', type=Path, help='timed controller automation file (docs/testing.md)')
     args = parser.parse_args()
+    if args.vsh_set:
+        if args.command not in ('prepare-prx', 'check-prx') or args.prx or not args.content.is_dir():
+            raise ValueError('--vsh-set needs prepare-prx or check-prx with a flash0 directory and no --prx')
+        flash = args.content
+        args.load_base, args.content = VSH_661_01G[0][0], flash / VSH_661_01G[0][1]
+        args.prx = [(hex(b), str(flash / path)) for b, path in VSH_661_01G[1:]]
     base = args.load_base
     minimum = 0x08000000 if args.command in ('prepare-prx', 'check-prx') else 0x08800000
     if base & 3 or not minimum <= base < 0x0A000000:

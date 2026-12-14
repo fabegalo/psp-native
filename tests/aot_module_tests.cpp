@@ -139,26 +139,42 @@ int main(int argc,char** argv){
         SasServices sas(kernel,services);
         MpegServices mpeg(kernel,services);
         DeviceServices devices(kernel,disc.has_value());
+        std::optional<DriverServices> drivers;
+        if(vsh)drivers.emplace(kernel);
+        // Direct VSH: the first boot_count images follow the btcnf VSH order and
+        // end with vshmain; later images are plugins the firmware loads itself.
+        std::filesystem::path flash;
+        std::map<std::string,AotArtifact> flash_files;
+        std::size_t boot_count=artifacts.size();
         if(vsh){
-            const auto main=std::filesystem::canonical(artifacts.back().image);
-            const auto flash=main.parent_path().parent_path().parent_path();
+            boot_count=std::stoul(std::filesystem::path(argv[2]).string());
+            require(boot_count&&boot_count<=artifacts.size(),"Invalid VSH boot count");
+            const auto main=std::filesystem::canonical(artifacts[boot_count-1].image);
+            flash=main.parent_path().parent_path().parent_path();
             require(guest.empty()&&main==flash/"vsh"/"module"/"vshmain.prx","Expected original vshmain last");
             for(const auto& a:artifacts){
                 const auto path=std::filesystem::canonical(a.image).lexically_relative(flash);
                 require(!path.empty()&&*path.begin()!="..","Mixed firmware roots");
+                require(flash_files.emplace("flash0:/"+path.generic_string(),a).second,"Duplicate firmware path");
             }
-            const auto stick=std::filesystem::path(argv[3]);
-            require(std::filesystem::is_directory(stick)&&std::filesystem::is_empty(stick),"Expected disposable storage");
-            storage.emplace(kernel,nullptr,stick);
+            const auto state=std::filesystem::path(argv[3]);
+            require(std::filesystem::is_directory(state)&&std::filesystem::is_empty(state),"Expected disposable storage");
+            std::filesystem::create_directory(state/"flash1");
+            storage.emplace(kernel,nullptr,state/"ms0");
             storage->mount_flash(flash);
+            storage->mount_flash1(flash.parent_path()/"F1",state/"flash1");
             devices.load_font_registry(psprecomp::Elf32Image::from_file(main));
             devices.bind_vsh_boot();
+            devices.bind_media_engine(flash);
+            // VSH-mode pspbtcnf entries /kd/avcodec.prx and /kd/libatrac3plus.prx are HLE providers.
+            services.boot_resident(0x300);services.boot_resident(0x302);
         }
 #ifdef _WIN32
         AudioServices audio(kernel);
         HostWindow window;
         ControllerServices controller(kernel,window);
         DisplayServices display(kernel,window);
+        if(vsh)display.boot_mode();
 #endif
         GeServices ge(kernel,false,1,false);
         const auto initial=runtime.function_count();
@@ -203,6 +219,12 @@ int main(int argc,char** argv){
         require(!runtime.has_function(pc)&&runtime.function_count()==initial,"Stale dispatch after unload");
         runtime.memory().store32(pc,0);
         std::function<void()> reference;
+        if(vsh){
+            const auto bound=bind_firmware_aliases(kernel,flash,"_01g");
+            std::cout<<"Firmware driver aliases="<<bound.aliases<<" constant exports="<<bound.constants<<std::endl;
+            modules.bind_firmware(services,devices,flash_files);
+            artifacts.resize(boot_count);
+        }
         if(savedata){
             std::map<std::string,AotArtifact> files;
             const auto flash=artifacts.front().image.parent_path().parent_path();
@@ -229,7 +251,7 @@ int main(int argc,char** argv){
         std::vector<unsigned> ids;
         for(const auto& a:artifacts){
             const auto id=modules.load(a);
-            require(id!=first&&runtime.has_function(modules.entry(id)),"Stale PRX generation");
+            require(id!=first&&runtime.has_function(modules.code_address(id)),"Stale PRX generation");
             ids.push_back(id);
         }
         const auto links=modules.link();
@@ -254,6 +276,52 @@ int main(int argc,char** argv){
                 }
             };
 #endif
+            // After vshmain's module_start the firmware owns the session: run its
+            // threads with display, GE, input, audio and storage until the bound.
+            auto run_vsh=[&]()->int{
+                unsigned seconds=20;
+                if(const auto* text=std::getenv("PSP_NATIVE_VSH_SECONDS"))seconds=std::stoul(text);
+                require(seconds>=1&&seconds<=3600,"PSP_NATIVE_VSH_SECONDS must be 1-3600");
+                const auto deadline=kernel.now()+std::uint64_t(seconds)*1000000;
+                auto last_report=kernel.now();
+#ifdef _WIN32
+                std::uint64_t captures=0;
+                const bool capturing=capture_dir&&*capture_dir&&std::wstring_view(capture_dir)!=L"none";
+                std::uint64_t next_capture=0;
+#endif
+                kernel.pump=[&]{
+#ifdef _WIN32
+                    window.pump();audio.pump();controller.pump();display.pump();
+                    if(window.closing())runtime.stop("Host requested close");
+                    if(capturing&&display.nonzero_frames&&kernel.now()>=next_capture&&captures<8){
+                        window.capture(capture_dir);++captures;next_capture=kernel.now()+2500000;
+                    }
+#endif
+                    ge.pump();devices.pump();
+                    if(storage)storage->pump();
+                    if(kernel.now()-last_report>=1000000){
+                        last_report=kernel.now();
+                        std::cout<<"VSH t="<<(last_report/100000)/10.0<<" ge_lists="<<ge.completed_lists<<" draws="<<ge.draws
+#ifdef _WIN32
+                                 <<" display="<<display.presentations<<" nonzero="<<display.nonzero_frames<<" changed="<<display.changed_images
+#endif
+                                 <<" last_open="<<storage->last_open<<std::endl;
+                    }
+                    if(kernel.now()>deadline)runtime.stop("VSH probe duration reached");
+                };
+                std::cout<<"Running original VSH threads"<<std::endl;
+                do{runtime.run(runtime.cpu().pc,UINT64_MAX);}while(modules.service_request());
+#ifdef _WIN32
+                ge.drain();
+                if(capturing&&display.nonzero_frames)window.capture(capture_dir);
+                std::cout<<"Display nonzero frames="<<display.nonzero_frames<<" changed="<<display.changed_images<<" presented="<<display.presentations<<'\n';
+#endif
+                std::cout<<"GE lists="<<ge.completed_lists<<" draws="<<ge.draws<<" triangles="<<ge.triangles
+                         <<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<'\n';
+                std::cout<<"Last storage request: "<<storage->last_open<<'\n'<<kernel.thread_summary();
+                std::cout<<runtime.stop_reason()<<" pc="<<psprecomp::hex32(runtime.cpu().pc)<<std::endl;
+                return runtime.stop_reason()=="VSH probe duration reached"?0:1;
+            };
             for(unsigned step=0;step<(cycle?2*count:count);++step){
                 const bool starting=step<count;
                 const auto i=starting?step:2*count-step-1;
@@ -266,19 +334,42 @@ int main(int argc,char** argv){
                     if(savedata&&capture_dir&&(window.controls().buttons&0x2000))capture();
                     if(window.closing())runtime.stop("Host requested close");
 #endif
-                    ge.pump();
+                    ge.pump();devices.pump();
                     if(storage)storage->pump();
                     if(kernel.now()>deadline)runtime.stop("PRX probe timeout");
+                    // VSH modules leave resident threads; module_start itself must return.
+                    else if(vsh&&modules.transition_done(ids[i]))runtime.stop("module_start returned");
                 };
                 std::cout<<(starting?"Starting":"Stopping")<<" PRX at "<<psprecomp::hex32(modules.entry(ids[i]))<<std::endl;
                 modules.begin(ids[i],starting,32,256*1024,0x80000000);
                 kernel.tick();
                 reject([&]{modules.unload(ids[i]);});
-                runtime.run(runtime.cpu().pc,1000000);
+                do{runtime.run(runtime.cpu().pc,vsh?UINT64_MAX:1000000);}while(vsh&&modules.service_request());
                 auto result=modules.finish(ids[i]);
                 if(!result)throw std::runtime_error(runtime.stop_reason()+" pc="+psprecomp::hex32(runtime.cpu().pc));
                 std::cout<<(starting?"module_start":"module_stop")<<" returned "<<*result<<" ("<<runtime.stop_reason()<<")\n";
-                if(*result!=0||runtime.stop_reason()!="All PSP threads exited")return 1;
+                if(*result!=0)return 1;
+                if(runtime.stop_reason()!="All PSP threads exited"&&!(vsh&&runtime.stop_reason()=="module_start returned"))return 1;
+            }
+            if(vsh){
+                // init.prx runs the callbacks boot modules queued once loading ends.
+                for(const auto& [entry,gp]:devices.finish_init()){
+                    require(runtime.has_function(entry),"Unprepared init callback");
+                    const auto uid=kernel.start_call("init_callback",entry,gp,0,0,0,32,0x4000,1);
+                    kernel.pump=[&,uid]{
+#ifdef _WIN32
+                        window.pump();audio.pump();controller.pump();display.pump();
+#endif
+                        ge.pump();devices.pump();storage->pump();
+                        if(kernel.call_done(uid))runtime.stop("init callback returned");
+                    };
+                    kernel.tick();
+                    do{runtime.run(runtime.cpu().pc,UINT64_MAX);}while(modules.service_request());
+                    const auto status=kernel.collect_call(uid);
+                    if(!status)throw std::runtime_error(runtime.stop_reason()+" pc="+psprecomp::hex32(runtime.cpu().pc));
+                    std::cout<<"Init callback "<<psprecomp::hex32(entry)<<" returned "<<*status<<'\n';
+                }
+                return run_vsh();
             }
             if(savedata){
                 const auto pc=modules.resolve("sceUtility",0x50C4CD57);
@@ -428,7 +519,7 @@ int main(int argc,char** argv){
             try{modules.unload(*it);}
             catch(const psprecomp::Error& e){
                 if(!links||std::string_view(e.what())!="PRX still imported")throw;
-                require(runtime.has_function(modules.entry(*it)),"Referenced PRX was detached");
+                require(runtime.has_function(modules.code_address(*it)),"Referenced PRX was detached");
                 std::cout<<"Verified dependent PRX blocks unloading\n";
                 break;
             }

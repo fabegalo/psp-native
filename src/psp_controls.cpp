@@ -2,9 +2,16 @@
 #include "psp_clock.hpp"
 #include <algorithm>
 #include <cstdlib>
+#include "psprecomp/common.hpp"
 
 namespace pspnative {
 ControllerServices::ControllerServices(Kernel& kernel,HostWindow& window):kernel_(kernel),window_(window),next_(kernel.now()) {
+    kernel.bind("sceCtrl_driver",0xDF53E160,"sceCtrlSetSpecialButtonCallback",[this]{
+        const auto slot=kernel_.arg(0);
+        if(slot>=special_.size()){kernel_.result(0x80000102);return;}
+        special_[slot]={kernel_.arg(1),kernel_.arg(2),kernel_.machine.cpu().gpr[28],kernel_.arg(3)};
+        kernel_.result(0);
+    });
     kernel.bind("sceCtrl",0x1F4011E6,"sceCtrlSetSamplingMode",[this]{const auto mode=kernel_.arg(0);if(mode>1){kernel_.result(0x80000107);return;}kernel_.result(mode_);mode_=mode;});
     kernel.bind("sceCtrl",0x6A2774F3,"sceCtrlSetSamplingCycle",[this]{const auto cycle=kernel_.arg(0);if(cycle&&(cycle<5555||cycle>20000)){kernel_.result(0x80000107);return;}kernel_.result(cycle_);cycle_=cycle;next_=kernel_.now()+cycle;vblank_=vblank_index(kernel_.now());});
     kernel.bind("sceCtrl",0xA7144800,"sceCtrlSetIdleCancelThreshold",[this]{
@@ -55,5 +62,18 @@ void ControllerServices::pump() {
     if(state.buttons||(idle_reset_>=0&&movement>=idle_reset_))kernel_.power_idle_tick=now;
     // Catch-up samples share the host observation; consuming its tap midway loses it on latest-sample reads.
     while(cycle_?now>=next_:vblank_index(now)>vblank_){samples_.pop_front();if(unread_<64)++unread_;const auto timestamp=cycle_?next_:vblank_time(++vblank_);samples_.push_back({static_cast<unsigned>(timestamp),state});if(cycle_)next_+=cycle_;}
+    const auto buttons=state.buttons|state.special;
+    if(buttons!=special_previous_){
+        for(const auto& slot:special_)if(slot.entry&&((buttons^special_previous_)&slot.mask))
+            special_pending_.push_back({slot.entry,buttons,special_previous_,slot.argument,slot.gp});
+        special_previous_=buttons;
+    }
+    // One handler at a time; the next sample retries while the kernel is busy.
+    while(!special_pending_.empty()){
+        const auto& call=special_pending_.front();
+        if(!kernel_.machine.has_function(call.entry))throw psprecomp::Error("Unprepared special-button callback");
+        if(!kernel_.interrupt(call.entry,call.buttons,call.previous,call.gp,call.argument))break;
+        special_pending_.pop_front();
+    }
 }
 }

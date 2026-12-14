@@ -27,6 +27,9 @@ struct AudioServices::State {
     bool dma{};
     PcmTrace mix_tap,device_tap;
     std::array<PcmTrace,8> inputs;
+    // sceVaudio (vaudio.prx) settings; its ME-side ALC/effect output is not modelled.
+    int vaudio_alc{};
+    bool vaudio_dirty{};
     static constexpr unsigned lead=2048;
     void render(Kernel& kernel){
         AudioGrain grain;
@@ -234,6 +237,14 @@ AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_un
         const auto index=kernel_.arg(0),format=kernel_.arg(1);std::lock_guard lock(state_->mutex);
         if(index>=8){kernel_.result(0x80260003);return;}auto& channel=state_->channels[index];
         kernel_.result(channel.configure(format));
+    });
+    // vaudio+0x434: modes 0/1; a change marks the ME parameters dirty for the next output.
+    kernel.bind("sceVaudio",0xCBD4AC51,"sceVaudioSetAlcMode",[this]{
+        const auto mode=kernel_.arg(0);
+        if(mode>=2){kernel_.result(0x80000102);return;}
+        std::lock_guard lock(state_->mutex);
+        if(state_->vaudio_alc!=int(mode)){state_->vaudio_alc=int(mode);state_->vaudio_dirty=true;}
+        kernel_.result(0);
     });
     bind(0xB7E1D8E7,"sceAudioChangeChannelVolume",[this]{
         const auto index=kernel_.arg(0),left=kernel_.arg(1),right=kernel_.arg(2);std::lock_guard lock(state_->mutex);

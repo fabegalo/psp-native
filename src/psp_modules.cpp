@@ -145,5 +145,11 @@ void UtilityModules::provide(unsigned id,std::string name,std::function<void()> 
     if(!modules_.emplace(id,Module{std::move(name),std::move(load),std::move(unload),false}).second)
         throw psprecomp::Error("Duplicate utility module provider");
 }
+void UtilityModules::boot_resident(unsigned id) {
+    auto& module=modules_.at(id);
+    if(module.resident)throw psprecomp::Error("Boot module provider is already resident");
+    module.load();module.resident=true;
+    if(id==0x300)audio_started_=true;
+}
 bool UtilityModules::loaded(unsigned id) const {auto it=modules_.find(id);return it!=modules_.end()&&it->second.resident;}
 }

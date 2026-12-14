@@ -5,7 +5,8 @@
 #include <filesystem>
 
 namespace pspnative {
-struct ControllerState {unsigned buttons{};std::uint8_t x{128},y{128};};
+// special holds kernel-only buttons (HOME 0x10000) that user-mode reads never see.
+struct ControllerState {unsigned buttons{};std::uint8_t x{128},y{128};unsigned special{};};
 class HostWindow {
 public:
     HostWindow();

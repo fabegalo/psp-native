@@ -119,6 +119,8 @@ GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads
     bind(0x438A385A,"sceGeSaveContext",[context]{context(true);});
     bind(0x0BF608FB,"sceGeRestoreContext",[context]{context(false);});
     bind(0x1F6752AD,"sceGeEdramGetSize",[this]{kernel_.result(0x00200000);});
+    // ge+0x2AE0: the probed eDRAM size; the PSP-1000 has 2 MiB.
+    kernel.bind("sceGe_driver",0x547EC5F0,"sceGeEdramGetHwSize",[this]{kernel_.result(0x00200000);});
     bind(0xB77905EA,"sceGeEdramSetAddrTranslation",[this]{
         const auto width=kernel_.arg(0);
         if(width&&width!=0x200&&width!=0x400&&width!=0x800&&width!=0x1000){kernel_.result(0x800001fe);return;}
@@ -256,7 +258,8 @@ bool GeServices::execute(unsigned budget) {
         case 2:index_address_=relative(value);break;
         case 4:primitive(value);break;
         case 5:bezier(value);break;
-        case 6:case 7:case 9:throw psprecomp::Error("Unsupported GE geometry command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address));
+        case 6:spline(value);break;
+        case 7:case 9:throw psprecomp::Error("Unsupported GE geometry command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address));
         case 8:list.pc=relative(value)&~3u;break;
         case 10:if(list.stack.size()<2){list.stack.emplace_back(list.pc,offset_);list.pc=relative(value)&~3u;}break;
         case 11:if(list.stack.empty())throw psprecomp::Error("GE return stack underflow");list.pc=list.stack.back().first;offset_=list.stack.back().second;list.stack.pop_back();break;
@@ -314,13 +317,14 @@ bool GeServices::execute(unsigned budget) {
 }
 const GeServices::VertexLayout& GeServices::vertex_layout() {
     const auto type=registers_[0x12];if(type==vertex_layout_.type)return vertex_layout_;
-    if(type&(7u<<18))unsupported("GE morphed vertex contract requires implementation");
     unsigned offset=0,alignment=1;
     auto component=[&](unsigned count,unsigned kind){if(!kind)return 0u;const unsigned size=kind==3?4:kind;offset=(offset+size-1)&~(size-1);alignment=std::max(alignment,size);const auto start=offset;offset+=count*size;return start;};
     VertexLayout layout;layout.type=type;layout.weight=component(((type>>14)&7)+1,(type>>9)&3);layout.uv=component(2,type&3);
     if(const unsigned color_kind=(type>>2)&7){const unsigned size=color_kind==7?4:2;offset=(offset+size-1)&~(size-1);layout.color=offset;offset+=size;alignment=std::max(alignment,size);}
     layout.normal=component(3,(type>>5)&3);layout.position=component(3,(type>>7)&3);layout.stride=(offset+alignment-1)&~(alignment-1);
     if(!((type>>7)&3))throw psprecomp::Error("GE vertex has no position");
+    layout.single=layout.stride;layout.morphs=((type>>18)&7)+1;layout.stride*=layout.morphs;
+    if(layout.morphs>1&&((type>>9)&3))unsupported("GE morphed skinning requires implementation");
     return vertex_layout_=layout;
 }
 void GeServices::fail(const DrawContext& c,const std::string& message) const {
@@ -331,6 +335,26 @@ void GeServices::fail(const DrawContext& c,const std::string& message) const {
 }
 GeServices::Vertex GeServices::vertex(const DrawContext& c,Carry& carry,unsigned address,unsigned& stride,unsigned index,const std::uint8_t* raw,bool carry_only) {
     const auto& layout=c.layout;const auto type=layout.type;stride=layout.stride;
+    if(layout.morphs>1){
+        // Morph targets blend every attribute with the MW0-MW7 weights (float24 in 0x2c-0x33).
+        DrawContext one=c;one.layout.morphs=1;one.layout.stride=layout.single;
+        const auto base=raw?std::uint64_t(address):std::uint64_t(address)+std::uint64_t(index)*layout.stride;
+        if(base+layout.stride-1>UINT32_MAX)throw psprecomp::Error("GE vertex range exceeds physical memory");
+        Vertex out{};float color[4]{};const auto start=carry;
+        for(unsigned k=0;k<layout.morphs;++k){
+            const float w=std::bit_cast<float>(c.r[0x2c+k]<<8);
+            auto local=start;unsigned single{};
+            const auto t=vertex(one,local,unsigned(base)+k*layout.single,single,0,raw?raw+k*layout.single:nullptr,carry_only);
+            out.x+=w*t.x;out.y+=w*t.y;out.z+=w*t.z;out.u+=w*t.u;out.v+=w*t.v;out.nx+=w*t.nx;out.ny+=w*t.ny;out.nz+=w*t.nz;
+            for(unsigned ch=0;ch<4;++ch)color[ch]+=w*float((t.color>>(8*ch))&255);
+        }
+        if(type&3){carry.u=out.u;carry.v=out.v;}else{out.u=start.u;out.v=start.v;}
+        if((type>>5)&3){carry.normal={out.nx,out.ny,out.nz};}else{out.nx=start.normal[0];out.ny=start.normal[1];out.nz=start.normal[2];}
+        if((type>>2)&7){for(unsigned ch=0;ch<4;++ch)out.color|=unsigned(std::clamp(color[ch],0.0f,255.0f))<<(8*ch);}
+        else out.color=c.r[0x55]|((c.r[0x58]&255)<<24);
+        if(!finite(out.x)||!finite(out.y)||!finite(out.z))fail(c,"Nonfinite GE morphed vertex");
+        return out;
+    }
     const auto weight_kind=(type>>9)&3,weight_count=((type>>14)&7)+1,weight_offset=layout.weight;
     const auto uv_kind=type&3,uv_offset=layout.uv;const unsigned color_kind=(type>>2)&7,color_offset=layout.color;
     const auto normal_kind=(type>>5)&3,normal_offset=layout.normal;const auto position_kind=(type>>7)&3,position=layout.position;

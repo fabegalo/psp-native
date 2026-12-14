@@ -102,6 +102,7 @@ ControllerState HostWindow::controls() const {
     const auto keys=state_->keyboard.sample();
     const auto& map=state_->keymap.keys;
     for(unsigned i=0;i<KeyMap::buttons.size();++i)if(keys[map[i]])result.buttons|=KeyMap::buttons[i];
+    if(keys[map[KeyMap::Home]])result.special|=0x10000;
     if(state_->get_state){XINPUT_STATE pad{};if(state_->get_state(0,&pad)==ERROR_SUCCESS){
         constexpr std::pair<unsigned,unsigned> buttons[]={{XINPUT_GAMEPAD_BACK,1},{XINPUT_GAMEPAD_START,8},{XINPUT_GAMEPAD_DPAD_UP,16},{XINPUT_GAMEPAD_DPAD_RIGHT,32},{XINPUT_GAMEPAD_DPAD_DOWN,64},{XINPUT_GAMEPAD_DPAD_LEFT,128},{XINPUT_GAMEPAD_LEFT_SHOULDER,256},{XINPUT_GAMEPAD_RIGHT_SHOULDER,512},{XINPUT_GAMEPAD_Y,0x1000},{XINPUT_GAMEPAD_B,0x2000},{XINPUT_GAMEPAD_A,0x4000},{XINPUT_GAMEPAD_X,0x8000}};
         for(auto [key,button]:buttons)if(pad.Gamepad.wButtons&key)result.buttons|=button;

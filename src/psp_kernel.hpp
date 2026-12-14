@@ -16,8 +16,19 @@ public:
     explicit Kernel(psprecomp::Runtime& machine, const psprecomp::Elf32Image& image, unsigned base);
     ~Kernel();
     void boot(unsigned entry, std::string_view arguments);
+    // Firmware-internal calls on their own thread (init callbacks): entry(a0,a1,a2)
+    // with gp; collect_call returns the exit status once it ended and frees it.
+    unsigned start_call(std::string name,unsigned entry,unsigned gp,unsigned a0,unsigned a1,unsigned a2,
+                        unsigned priority,unsigned stack_size,unsigned partition);
+    bool call_done(unsigned uid) const;
+    std::optional<int> collect_call(unsigned uid);
     void bind(std::string library, unsigned nid, std::string name, std::function<void()> function);
+    // Binds library/nid to the service already bound as source_library/source_nid.
+    // Used only where the original firmware exports one code address under both NIDs.
+    bool alias(const std::string& library, unsigned nid, const std::string& source_library, unsigned source_nid);
     unsigned arg(unsigned index) const;
+    // printf-family text from a guest format string and arguments starting at register index first.
+    std::string format_guest(unsigned format,unsigned first) const;
     unsigned new_uid() {return next_id_++;}
     void result(std::uint64_t value);
     std::uint64_t now() const;
@@ -32,8 +43,13 @@ public:
     void wait_device(std::function<std::optional<unsigned>()> poll,bool callbacks=false,unsigned event=0,unsigned mask=0);
     void notify(unsigned callback, unsigned argument);
     bool has_callback(unsigned id) const {return callbacks_.contains(id);}
+    bool in_interrupt() const {return interrupt_thread_!=0;}
+    // One line per live thread (uid, name, state, wait and the call that made it wait) for probe reports.
+    std::string thread_summary() const;
+    // sceKernelGetUserLevel of the current thread (kernel 8, user 0, VSH 4, ...).
+    unsigned user_level() const {return (threads_.at(current_).attributes>>28)^8;}
     void invoke(unsigned entry, unsigned a0, unsigned a1, unsigned a2,std::function<void(unsigned)> finish={});
-    bool interrupt(unsigned entry,unsigned a0,unsigned a1,unsigned gp);
+    bool interrupt(unsigned entry,unsigned a0,unsigned a1,unsigned gp,unsigned a2=0);
     std::function<void()> pump;
     psprecomp::Runtime& machine;
     psprecomp::GuestMemory& memory;
@@ -47,14 +63,20 @@ public:
     std::vector<std::uint64_t> idle_waits;
     bool host_busy{};
     unsigned compiled_sdk{}, compiler_version{}, exit_callback{};
+    std::array<std::uint8_t,8> qtgp2{};
+    // Main interrupt handlers (interruptman+0x123C). Only sources listed in
+    // register_services() are accepted; none of them is raised yet.
+    struct MainInterrupt {unsigned entry{},argument{},gp{};bool enabled{};};
+    std::map<unsigned,MainInterrupt> main_interrupts;  // sceKernelSetQTGP2 record (strncpy of 8 bytes)
     unsigned pll_mhz{222},cpu_mhz{222},bus_mhz{111};
     std::uint64_t power_idle_tick{};
 private:
     friend class AotModules;
     std::map<unsigned,unsigned> prx_targets_;
+    std::map<std::pair<std::string,unsigned>,std::pair<std::string,std::function<void()>>> services_;
     static void prx_jump(psprecomp::Runtime&,psprecomp::AllegrexContext&);
     enum class State { Dormant, Ready, Running, Waiting, Dead };
-    enum class Wait { None=0, Sleep=1, Delay=2, Semaphore=3, Event=4, Mailbox=5, FixedPool=7, ThreadEnd=9, LwMutex=14, Device=-1 };
+    enum class Wait { None=0, Sleep=1, Delay=2, Semaphore=3, Event=4, Mailbox=5, VarPool=6, FixedPool=7, ThreadEnd=9, Mutex=13, LwMutex=14, Device=-1 };
     struct WaitState {
         Wait type{};unsigned id{},count{},mode{},out{},timeout{};std::uint64_t due{};bool callbacks{};
         std::function<std::optional<unsigned>()> poll;
@@ -87,6 +109,10 @@ private:
     struct Callback { unsigned owner{}, entry{}, argument{}, count{}, notify_arg{}; };
     struct Pool { unsigned base{}, stride{}, count{}, attributes{}, next{}; std::set<unsigned> free; };
     struct Mailbox { unsigned attributes{}; std::deque<unsigned> messages; };
+    // Variable-size pool: 8-byte granules, an 8-byte header per block, blocks
+    // taken from the top of the highest free range that fits.
+    struct VarPool { std::string name; unsigned base{}, size{}, attributes{}; std::map<unsigned,unsigned> free, used; };
+    struct Mutex { std::string name; unsigned attributes{}, owner{}, initial{}; int count{}; };
     std::map<unsigned, unsigned> free_;
     std::map<unsigned, std::pair<unsigned,unsigned>> blocks_;
     std::map<unsigned, std::pair<unsigned,unsigned>> prx_blocks_;
@@ -98,6 +124,8 @@ private:
     std::map<unsigned, Callback> callbacks_;
     std::map<unsigned, Pool> pools_;
     std::map<unsigned, Mailbox> mailboxes_;
+    std::map<unsigned, VarPool> vpls_;
+    std::map<unsigned, Mutex> mutexes_;
     std::set<std::string> traced_;
     bool dispatch_enabled_{true};
     unsigned current_{}, next_id_{0x100}, gp_{}, return_pc_{}, callback_return_pc_{};
@@ -114,6 +142,10 @@ private:
     void update_waiters();
     unsigned take_fpl(Pool& pool);
     void allocate_fpl(bool blocking,bool callbacks);
+    unsigned take_vpl(VarPool& pool,unsigned size);
+    void allocate_vpl(bool blocking,bool callbacks);
+    void lock_mutex(bool blocking,bool callbacks);
+    bool grant_mutex(Mutex& mutex,unsigned id);
     void wait(Wait type, unsigned id, unsigned count, unsigned mode, unsigned out, unsigned timeout, bool cb);
     void wake(Thread& thread, unsigned result);
     bool event_match(Event& event, Thread& thread);

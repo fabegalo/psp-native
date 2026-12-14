@@ -1,9 +1,12 @@
 #include "fixture_elf.hpp"
 #include "psp_kernel.hpp"
 #include <iostream>
+#include <source_location>
 #include <stdexcept>
 
-void require(bool value) {if(!value)throw std::runtime_error("Kernel thread ABI regression");}
+void require(bool value,std::source_location at=std::source_location::current()) {
+    if(!value)throw std::runtime_error("Kernel thread ABI regression at line "+std::to_string(at.line()));
+}
 void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&) {}
 int main() {
     try {
@@ -23,6 +26,11 @@ int main() {
         require(!runtime.stopped()&&thread_id&&cpu.gpr[2]==thread_id);
         runtime.invoke_import("ThreadManForKernel",0x293B45B8,cpu);
         require(!runtime.stopped()&&cpu.gpr[2]==thread_id);
+        // sceKernelCheckThreadStack: the stack still free below the caller's sp.
+        runtime.invoke_import("Kernel_Library",0xD13BDE95,cpu);const auto free_stack=cpu.gpr[2];
+        require(free_stack>=0x100&&free_stack<0x100000);
+        cpu.gpr[29]-=0x100;runtime.invoke_import("ThreadManForUser",0xD13BDE95,cpu);
+        require(cpu.gpr[2]==free_stack-0x100);cpu.gpr[29]+=0x100;
         cpu.gpr[4]=args;cpu.gpr[5]=0;cpu.gpr[6]=0;cpu.gpr[7]=1;
         runtime.invoke_import("ThreadManForKernel",0xD6DA4BA1,cpu);
         const auto sema=cpu.gpr[2];require(sema&&sema<0x80000000);

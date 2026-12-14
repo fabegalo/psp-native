@@ -10,6 +10,8 @@ class StorageServices {
 public:
     StorageServices(Kernel& kernel,Content* content,std::filesystem::path memory_stick);
     void mount_flash(const std::filesystem::path& root);
+    // flash1 is per-console mutable state seeded once from the original firmware tree.
+    void mount_flash1(const std::filesystem::path& original,const std::filesystem::path& state);
     void pump();
     std::uint64_t read_bytes{};
     std::string last_open;
@@ -24,7 +26,8 @@ private:
         int priority{-1};std::optional<unsigned> inherited_priority;unsigned request_priority{};
         std::function<std::int64_t()> operation;
         std::optional<std::int64_t> result;
-        bool retire{},stick_partition{};
+        bool retire{},stick_partition{},append{};
+        unsigned flash1_access{};  // PSP_O_RDONLY/WRONLY/RDWR of a flash1 handle; its stream lives in host_write
         bool busy() const {return bool(operation)||result.has_value();}
     };
     struct Directory {
@@ -37,9 +40,11 @@ private:
     Kernel& kernel_;
     Content* content_;
     std::filesystem::path memory_stick_;
-    std::filesystem::path flash_root_;
+    std::filesystem::path flash_root_,flash1_root_;
+    std::int64_t flash1_size(File& file);
     std::vector<unsigned> memory_stick_callbacks_;
     unsigned controller_counters_[4]{};
+    unsigned fat_codepage_{};
     unsigned next_fd_{3};
     unsigned savedata_status_{},savedata_request_{},savedata_size_{},savedata_mode_{};
     unsigned update_savedata();

@@ -5,6 +5,7 @@
 #include "psprecomp/program_analysis.hpp"
 #include "psprecomp/sha256.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <iostream>
 #ifdef _WIN32
@@ -55,8 +56,12 @@ unsigned AotModules::load(const AotArtifact& a){
         auto free=kernel.free_.upper_bound(a.base);
         if(free==kernel.free_.begin())throw Error("Unavailable PRX range");
         --free;
-        if(std::uint64_t(a.base)+size>std::uint64_t(free->first)+free->second)
-            throw Error("PRX overlaps a resident allocation");
+        if(std::uint64_t(a.base)+size>std::uint64_t(free->first)+free->second){
+            // Name the free user blocks so an offline base can be chosen from the guest's real layout.
+            std::string blocks;
+            for(const auto& [start,bytes]:kernel.free_)if(bytes>=size)blocks+=" "+psprecomp::hex32(start)+"+"+psprecomp::hex32(bytes);
+            throw Error("PRX "+psprecomp::hex32(a.base)+"+"+psprecomp::hex32(size)+" overlaps a resident allocation; free:"+blocks);
+        }
     }else{
         if(a.base+size>(a.base<0x08400000?0x08400000u:0x08800000u))throw Error("PRX crosses partition");
         for(auto [uid,range]:kernel.prx_blocks_)if(a.base<range.first+range.second&&range.first<a.base+size)
@@ -85,9 +90,11 @@ unsigned AotModules::load(const AotArtifact& a){
         if(relocation.invalid||relocation.unsupported)throw Error("Unsupported PRX relocation");
         const auto info=elf.find_module_info(memory,a.base);
         if(!info)throw Error("Missing PRX module information");
-        image.entry=elf.runtime_entry(a.base);
+        // An entry of 0xffffffff marks a library without module_start (for example mpeg_vsh.prx).
+        image.entry=elf.entry()==0xffffffffu?0:elf.runtime_entry(a.base);
         image.name=info->name;
         image.gp=info->gp;
+        image.attributes=info->attributes;
         image.exports=prx_functions(memory,*info);
         image.imports=elf.scan_imports(memory,*info);
         image.variables=prx_functions(memory,*info,true);
@@ -133,7 +140,7 @@ unsigned AotModules::load(const AotArtifact& a){
         }
         kernel.machine.attach_module(a.base,size,api->install);
         attached=true;
-        if(!kernel.machine.has_function(image.entry))throw Error("Missing AOT entry");
+        if(image.entry&&!kernel.machine.has_function(image.entry))throw Error("Missing AOT entry");
         return id;
     }catch(...){
         if(attached)kernel.machine.detach_module(a.base,size);
@@ -145,6 +152,117 @@ unsigned AotModules::load(const AotArtifact& a){
     }
 }
 unsigned AotModules::entry(unsigned id) const{return images.at(id).entry;}
+unsigned AotModules::code_address(unsigned id) const{
+    const auto& image=images.at(id);
+    if(image.entry)return image.entry;
+    const auto fn=std::find_if(image.exports.begin(),image.exports.end(),[](const auto& f){return !f.library.empty();});
+    if(fn==image.exports.end())throw Error("PRX has no translated code address");
+    return fn->address;
+}
+std::vector<FirmwareExport> firmware_exports(const psprecomp::Elf32Image& elf){
+    const auto& bytes=elf.bytes();
+    const auto& segments=elf.segments();
+    if(!elf.is_psp_prx()||segments.empty()||segments[0].type!=1)throw Error("Expected an original PRX");
+    // Map module-relative offsets of every loadable segment's file bytes.
+    auto locate=[&](unsigned offset,unsigned length)->const std::uint8_t*{
+        for(const auto& s:segments){
+            if(s.type!=1||offset<s.vaddr||offset-s.vaddr>s.file_size||length>s.file_size-(offset-s.vaddr))continue;
+            const auto at=std::uint64_t(s.offset)+(offset-s.vaddr);
+            if(at+length>bytes.size())break;
+            return bytes.data()+at;
+        }
+        throw Error("PRX export table outside file data");
+    };
+    auto word=[&](unsigned offset){
+        const auto* p=locate(offset,4);
+        return unsigned(p[0])|(unsigned(p[1])<<8)|(unsigned(p[2])<<16)|(unsigned(p[3])<<24);
+    };
+    auto text=[&](unsigned offset)->std::string{
+        if(!offset)return {};
+        std::string value;
+        for(unsigned i=0;i<64;++i){const auto c=*locate(offset+i,1);if(!c)return value;value.push_back(char(c));}
+        throw Error("Unterminated PRX library name");
+    };
+    // Interprets at most lui, ori/addiu, then jr ra plus its delay slot, on $v0/$v1.
+    auto constant_return=[&](unsigned offset)->std::optional<unsigned>{
+        std::optional<unsigned> regs[2];
+        bool returning=false;
+        for(unsigned i=0;i<4;++i){
+            unsigned w;
+            try{w=word(offset+4*i);}catch(const Error&){return {};}
+            const unsigned op=w>>26,rs=(w>>21)&31,rt=(w>>16)&31,rd=(w>>11)&31,imm=w&0xffff;
+            auto value=[&](unsigned r)->std::optional<unsigned>{return r==0?std::optional<unsigned>(0):r==2||r==3?regs[r-2]:std::nullopt;};
+            if(w==0x03e00008&&!returning){returning=true;continue;}
+            if(w==0){}
+            else if(op==0x0f&&(rt==2||rt==3))regs[rt-2]=imm<<16;
+            else if((op==0x0d||op==0x09)&&(rt==2||rt==3)){
+                const auto base=value(rs);if(!base)return {};
+                regs[rt-2]=op==0x0d?(*base|imm):*base+unsigned(std::int32_t(std::int16_t(imm)));
+            }
+            else if(op==0&&(w&0x3f)==0x21&&(rd==2||rd==3)){
+                const auto a=value(rs),b=value(rt);if(!a||!b)return {};
+                regs[rd-2]=*a+*b;
+            }
+            else return {};
+            if(returning)return regs[0];
+        }
+        return {};
+    };
+    const auto& first=segments[0];
+    const auto info=(first.paddr&0x7fffffffu)-first.offset+first.vaddr;
+    const auto begin=word(info+36),end=word(info+40);
+    if(end<begin||end-begin>0x10000)throw Error("Invalid PRX export range");
+    std::vector<FirmwareExport> out;
+    for(unsigned entry=begin;entry<end;){
+        const auto library=text(word(entry));
+        const auto size=*locate(entry+8,1)*4u;
+        const auto variables=*locate(entry+9,1);
+        const auto functions=unsigned(word(entry+8)>>16);
+        const auto table=word(entry+12);
+        if(size<16)throw Error("Invalid PRX export entry");
+        const auto count=functions+variables;
+        for(unsigned i=0;i<count;++i){
+            const auto offset=word(table+4*(count+i));
+            out.push_back({library,word(table+4*i),offset,i>=functions,{}});
+            if(i<functions)out.back().constant=constant_return(offset);
+        }
+        entry+=size;
+    }
+    return out;
+}
+FirmwareBindings bind_firmware_aliases(Kernel& kernel,const std::filesystem::path& flash,std::string_view model_suffix){
+    FirmwareBindings bound;
+    std::error_code error;
+    for(const auto& entry:std::filesystem::directory_iterator(flash/"kd",error)){
+        const auto name=entry.path().filename().string();
+        if(entry.path().extension()!=".prx")continue;
+        // Model variants end in _NNg; only the selected profile's variant applies.
+        const auto stem=entry.path().stem().string();
+        if(stem.size()>4&&stem[stem.size()-4]=='_'&&stem.back()=='g'&&
+           std::isdigit(static_cast<unsigned char>(stem[stem.size()-3]))&&
+           stem.compare(stem.size()-4,4,model_suffix)!=0)continue;
+        std::optional<psprecomp::Elf32Image> image;
+        try{image.emplace(psprecomp::Elf32Image::from_file(entry.path()));}catch(const Error&){continue;}
+        if(!image->is_psp_prx())continue;
+        std::vector<FirmwareExport> exports;
+        try{exports=firmware_exports(*image);}catch(const Error&){continue;}
+        std::map<unsigned,std::vector<const FirmwareExport*>> by_offset;
+        for(const auto& e:exports)if(!e.variable&&!e.library.empty())by_offset[e.offset].push_back(&e);
+        for(const auto& [offset,names]:by_offset)for(const auto* source:names){
+            if(!kernel.machine.has_hle(source->library,source->nid))continue;
+            for(const auto* target:names)
+                if(target!=source&&kernel.alias(target->library,target->nid,source->library,source->nid))++bound.aliases;
+        }
+        for(const auto& e:exports){
+            if(e.variable||e.library.empty()||!e.constant||kernel.machine.has_hle(e.library,e.nid))continue;
+            const auto value=*e.constant;
+            kernel.bind(e.library,e.nid,e.library+"_"+psprecomp::hex32(e.nid).substr(2)+"_constant",[&kernel,value]{kernel.result(value);});
+            ++bound.constants;
+        }
+    }
+    if(error)throw Error("Cannot list firmware kernel modules");
+    return bound;
+}
 namespace {
 constexpr auto boundary="Pending firmware module request";
 unsigned partition(unsigned address){
@@ -197,6 +315,34 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
         };
         kernel.machine.stop(boundary);
     });
+    // modulemgr+0x2FC8: only VSH-level threads (level 4) may load VSH plugins.
+    kernel.bind("ModuleMgrForKernel",0xD5DDAB1F,"sceKernelLoadModuleVSH",[this]{
+        if(kernel.in_interrupt()){kernel.result(0x80020064);return;}
+        if(kernel.user_level()!=4){kernel.result(0x80020149);return;}
+        const auto path=kernel.memory.read_c_string(kernel.arg(0),1024);
+        const auto option=kernel.arg(2);
+        auto it=firmware.find(path);
+        if(it==firmware.end())throw Error("No verified offline PRX for "+path);
+        const auto& artifact=it->second;
+        const auto part=partition(artifact.base);
+        // Partition ids may be 0 (the VSH default, partition 2). The low/high position
+        // is the allocator's placement; an AOT image always occupies its prepared base.
+        auto mpid=[&](unsigned at){const auto id=kernel.memory.load32(option+at);return id==0||id==part;};
+        if(part!=2||kernel.arg(1)||(option&&(!kernel.memory.contains(option,20)||kernel.memory.load32(option)!=20||
+           !mpid(4)||!mpid(8)||kernel.memory.load32(option+12)||
+           kernel.memory.load8(option+16)>1||kernel.memory.load8(option+17)!=1)))
+            throw Error("Unsupported VSH load options for "+path+(option&&kernel.memory.contains(option,20)?
+                " option="+psprecomp::hex32(kernel.memory.load32(option))+","+psprecomp::hex32(kernel.memory.load32(option+4))+","+
+                psprecomp::hex32(kernel.memory.load32(option+8))+","+psprecomp::hex32(kernel.memory.load32(option+12))+","+
+                psprecomp::hex32(kernel.memory.load32(option+16)):std::string()));
+        pending=[this,artifact]{
+            const auto id=load(artifact);
+            try{link();}catch(...){retire(id);throw;}
+            std::cout<<"Loaded PRX "<<images.at(id).name<<" base="<<psprecomp::hex32(artifact.base)<<'\n';
+            return id;
+        };
+        kernel.machine.stop(boundary);
+    });
     auto unload_module=[this]{
         const auto id=kernel.arg(0);
         if(!images.contains(id)){kernel.result(0x8002012e);return;}
@@ -209,9 +355,16 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
         if(!images.contains(id)){kernel.result(0x8002012e);return;}
         if((status&&((status&3)||!kernel.memory.contains(status,4)))||
            !kernel.memory.contains(opts,20)||kernel.memory.load32(opts)!=20||
-           kernel.memory.load32(opts+4)!=partition(images.at(id).base))
+           (kernel.memory.load32(opts+4)&&kernel.memory.load32(opts+4)!=partition(images.at(id).base)))
             throw Error("Unsupported firmware start/stop options");
         if(!kernel.interrupts_enabled||!kernel.dispatch_enabled()){kernel.result(0x800201a7);return;}
+        if(auto& image=images.at(id);!has_lifecycle(id,starting)){
+            if(image.thread||image.started==starting)throw Error("Invalid PRX lifecycle transition");
+            image.started=starting;
+            if(status)kernel.memory.store32(status,0);
+            std::cout<<(starting?"Started PRX ":"Stopped PRX ")<<image.name<<" (no lifecycle export)\n";
+            kernel.result(starting?id:0u);return;
+        }
         begin(id,starting,kernel.memory.load32(opts+12),kernel.memory.load32(opts+8),
               kernel.memory.load32(opts+16),kernel.arg(1),kernel.arg(2));
         kernel.wait_device([this,id,status,starting]()->std::optional<unsigned>{
@@ -247,6 +400,10 @@ bool AotModules::service_request(){
     cpu.pc=cpu.gpr[31];
     return true;
 }
+bool AotModules::has_lifecycle(unsigned id,bool start) const{
+    const auto& image=images.at(id);const unsigned nid=start?0xd632acdbu:0xcee8593cu;
+    return std::any_of(image.exports.begin(),image.exports.end(),[&](const auto& f){return f.library.empty()&&f.nid==nid;});
+}
 void AotModules::begin(unsigned id,bool start,unsigned priority,unsigned stack,unsigned attributes,
                        unsigned argument_size,unsigned argument){
     auto& image=images.at(id);
@@ -259,6 +416,13 @@ void AotModules::begin(unsigned id,bool start,unsigned priority,unsigned stack,u
         throw Error("Missing PRX lifecycle export "+psprecomp::hex32(nid));
     if(stack<512||(argument_size&&!kernel.memory.contains(argument,argument_size)))
         throw Error("Invalid PRX start/stop arguments");
+    // modulemgr+0x7264: kernel modules run their lifecycle on kernel threads; the others
+    // get the privilege level of their module attribute (VSH, APP, USB/WLAN, MS, user).
+    attributes&=0x0fffffffu;
+    if(!(image.attributes&0x1000)){
+        const unsigned level=image.attributes&0x1e00;
+        attributes|=level==0x800?0xc0000000u:level==0x600?0xb0000000u:level==0x400?0xa0000000u:level==0x200?0x90000000u:0x80000000u;
+    }
     const auto uid=kernel.new_thread(start?"module_start":"module_stop",fn->address,priority,stack,attributes,
                                      partition(image.base));
     if(uid>=0x80000000)throw Error("Cannot allocate PRX thread "+psprecomp::hex32(uid));
@@ -284,6 +448,12 @@ std::optional<int> AotModules::finish(unsigned id){
     kernel.threads_.erase(image.thread);
     image.thread=0;
     return result;
+}
+bool AotModules::transition_done(unsigned id) const{
+    const auto& image=images.at(id);
+    if(!image.thread)return false;
+    const auto t=kernel.threads_.find(image.thread);
+    return t!=kernel.threads_.end()&&t->second.state==Kernel::State::Dead;
 }
 std::set<std::pair<std::string,unsigned>> AotModules::unresolved() const{
     std::set<std::pair<std::string,unsigned>> missing;

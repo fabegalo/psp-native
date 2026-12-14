@@ -202,7 +202,16 @@ firmware/game transition. No host inherits another host's qualification.
 
 The independent host is currently opt-in. `scripts/psp.py prepare-prx`
 prepares each original at a specified guest base. `check-prx` rechecks the
-cache without compiling. For the savedata probe, supply `utility.prx` first,
+cache without compiling. `--vsh-set FLASH0` names the 6.61 01g VSH module set
+and bases (`VSH_661_01G`). With `check-prx --start-vsh` it boots them in btcnf
+order, runs the queued init callbacks and hands control to the original VSH threads.
+The display starts in its boot mode. HLE providers the VSH btcnf lists
+(avcodec, libatrac3plus) are resident from power-on. sceMeBootStart tracks the
+booted ME image, and libraries without module_start start without a thread.
+Without an IdStorage dump, the logical console has an unformatted IdStorage:
+chkreg, mgr and msaudio take their original error paths.
+`PSP_NATIVE_TRACE_ALL_HLE` logs every HLE call with its first arguments, caller
+and result for firmware bring-up. For the savedata probe, supply `utility.prx` first,
 additional `--prx BASE PATH` pairs from the same F0, `--guest` with the
 prepared game directory and `--savedata-catalog` with its UMD catalog entry.
 This executes firmware against a mapped game ELF and isolated Memory Stick.
