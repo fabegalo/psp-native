@@ -1,0 +1,58 @@
+--- a/include/psprecomp/decoder.hpp
++++ b/include/psprecomp/decoder.hpp
+@@ -23,6 +23,7 @@
+     Vflush,
+     Vfpu,
+     Unsupported,
++    Madd, Maddu, Msub, Msubu,
+ };
+ 
+ struct DecodedInstruction {
+--- a/src/decoder.cpp
++++ b/src/decoder.cpp
+@@ -78,6 +78,13 @@
+         case 0x19: d.kind = OpcodeKind::Multu; d.mnemonic = "multu"; break;
+         case 0x1A: d.kind = OpcodeKind::Div; d.mnemonic = "div"; break;
+         case 0x1B: d.kind = OpcodeKind::Divu; d.mnemonic = "divu"; break;
++        case 0x1C: case 0x1D: case 0x2E: case 0x2F:
++            if (d.rd || d.sa) { d.mnemonic = "special?"; break; }
++            if (fn == 0x1C) { d.kind = OpcodeKind::Madd; d.mnemonic = "madd"; }
++            if (fn == 0x1D) { d.kind = OpcodeKind::Maddu; d.mnemonic = "maddu"; }
++            if (fn == 0x2E) { d.kind = OpcodeKind::Msub; d.mnemonic = "msub"; }
++            if (fn == 0x2F) { d.kind = OpcodeKind::Msubu; d.mnemonic = "msubu"; }
++            break;
+         case 0x20: d.kind = OpcodeKind::Add; d.mnemonic = "add"; break;
+         case 0x21: d.kind = OpcodeKind::Addu; d.mnemonic = "addu"; break;
+         case 0x22: d.kind = OpcodeKind::Sub; d.mnemonic = "sub"; break;
+--- a/include/psprecomp/allegrex_context.hpp
++++ b/include/psprecomp/allegrex_context.hpp
+@@ -1461,6 +1461,15 @@
+         return true;
+     }
+ 
++    void accumulate_product(std::uint32_t a, std::uint32_t b, bool is_unsigned, bool subtract) noexcept {
++        const auto product = is_unsigned ? std::uint64_t(a) * b :
++            std::uint64_t(std::int64_t(std::int32_t(a)) * std::int32_t(b));
++        const auto accumulator = (std::uint64_t(hi) << 32) | lo;
++        const auto result = subtract ? accumulator - product : accumulator + product;
++        hi = std::uint32_t(result >> 32);
++        lo = std::uint32_t(result);
++    }
++
+     [[nodiscard]] bool execute_signed_add_immediate(std::uint32_t destination, std::uint32_t source,
+                                                     std::int16_t immediate) noexcept {
+         const std::int64_t value = static_cast<std::int32_t>(gpr[source & 31u]);
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -218,6 +218,11 @@
+     case psprecomp::OpcodeKind::Mflo: out << "    ctx.set_gpr(" << d.rd << ", ctx.lo);\n"; break;
+     case psprecomp::OpcodeKind::Mthi: out << "    ctx.hi = " << reg(d.rs) << ";\n"; break;
+     case psprecomp::OpcodeKind::Mtlo: out << "    ctx.lo = " << reg(d.rs) << ";\n"; break;
++    case K::Madd: case K::Maddu: case K::Msub: case K::Msubu:
++        out << "    ctx.accumulate_product(" << reg(d.rs) << ", " << reg(d.rt) << ", "
++            << (d.kind == K::Maddu || d.kind == K::Msubu) << ", "
++            << (d.kind == K::Msub || d.kind == K::Msubu) << ");\n";
++        break;
+     case psprecomp::OpcodeKind::Mult:
+         out << "    { const std::int64_t product = static_cast<std::int64_t>(static_cast<std::int32_t>(" << reg(d.rs) << ")) * "
+             << "static_cast<std::int64_t>(static_cast<std::int32_t>(" << reg(d.rt) << ")); "

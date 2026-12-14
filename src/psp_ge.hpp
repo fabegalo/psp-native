@@ -176,7 +176,7 @@ private:
     // referenced vertex from index `lowest` on.
     Bounds build(const DrawContext& c,Carry& carry,unsigned type,unsigned count,const std::uint16_t* indices,const std::uint8_t* run,unsigned run_stride,
         unsigned lowest,unsigned vertex_address,Scratch& scratch,std::vector<RasterTriangle>& out,std::uint64_t& triangle_count,std::uint64_t& culled,
-        std::vector<RasterLine>* lines=nullptr);
+        std::vector<RasterLine>* lines=nullptr,const Vertex* mesh=nullptr);
     // A batched draw whose geometry the lanes compute when its batch starts or flushes.
     struct DeferredDraw {
 #ifdef PSP_NATIVE_VULKAN
@@ -303,7 +303,8 @@ private:
     void enqueue(bool head);
     void primitive(unsigned value);
     void rectangles(unsigned count);
-    void geometry(unsigned type,unsigned count);
+    void geometry(unsigned type,unsigned count,const Vertex* mesh=nullptr);
+    void bezier(unsigned value);
     void draw_line(const RasterLine& line,const FragmentState& fragments,const TextureState& textures,int min_x,int min_y,int max_x,int max_y,RasterCounters& counts);
     // Lighting vectors that depend only on registers and matrices, normalized at their first use in a draw (where
     // they may throw) and reused for its later vertices.

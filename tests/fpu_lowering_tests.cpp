@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <iostream>
 #include "psprecomp/allegrex_context.hpp"
+#include "psprecomp/decoder.hpp"
 
 // PSPRecomp patch 0016 lowers MUL.S by testing the product and NaN tests by self-comparison;
 // both must select exactly what the classification calls did.
@@ -10,6 +11,19 @@ static float operand_tests(float fs,float ft){return (std::isinf(fs)&&ft==0.0f)|
 static float product_test(float fs,float ft){const float product=fs*ft;return product!=product&&fs==fs&&ft==ft?std::bit_cast<float>(0x7FC00000u):product;}
 int main(){
     psprecomp::AllegrexContext cpu{};
+    using K=psprecomp::OpcodeKind;
+    using psprecomp::decode_allegrex;
+    if(decode_allegrex(0x010b001c).kind!=K::Madd||decode_allegrex(0x010b001d).kind!=K::Maddu||
+       decode_allegrex(0x010b002e).kind!=K::Msub||decode_allegrex(0x010b002f).kind!=K::Msubu||
+       decode_allegrex(0x010b081c).kind!=K::Unsupported)return 1;
+    cpu.accumulate_product(UINT32_MAX,2,false,false);
+    if(cpu.hi!=UINT32_MAX||cpu.lo!=UINT32_MAX-1)return 1;
+    cpu.accumulate_product(UINT32_MAX,2,false,true);
+    if(cpu.hi||cpu.lo)return 1;
+    cpu.accumulate_product(UINT32_MAX,UINT32_MAX,true,false);
+    if(cpu.hi!=UINT32_MAX-1||cpu.lo!=1)return 1;
+    cpu.accumulate_product(UINT32_MAX,UINT32_MAX,true,true);
+    if(cpu.hi||cpu.lo)return 1;
     cpu.eat_vfpu_prefixes();
     const float special[]{-0.0f,std::bit_cast<float>(0x807fffffu),
                           std::bit_cast<float>(0xffc00001u),std::bit_cast<float>(0x7f800001u)};

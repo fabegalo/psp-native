@@ -64,6 +64,60 @@ GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads
 }()),threaded_(threaded),direct_memory_(direct_memory&&!std::getenv("PSPRECOMP_WATCH_WRITE")),raster_threads_(raster_threads) {
     auto bind=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("sceGe_user",nid,name,std::move(function));};
     bind(0xE47E40E4,"sceGeEdramGetAddr",[this]{kernel_.result(0x04000000);});
+    // Idle GE context. The firmware stores a replayable register list at
+    // byte 0x44, leaving the reserved words and tail in guest memory.
+    auto context=[this](bool save){
+        const auto p=kernel_.arg(0);
+        auto& mem=kernel_.memory;
+        if((p&3)||!mem.contains(p,2048)){kernel_.result(0x80000103);return;}
+        std::lock_guard lock(mutex_);
+        if(!queue_.empty()){kernel_.result(UINT32_MAX);return;}
+        // Stateful command ranges in the original firmware's context mask.
+        constexpr unsigned ranges[][2]={{0,2},{0x10,0x10},{0x12,0x28},{0x2c,0x33},{0x36,0x38},
+            {0x42,0x4d},{0x50,0x51},{0x53,0x58},{0x5b,0xb5},{0xb8,0xc3},{0xc5,0xd0},
+            {0xd2,0xe9},{0xeb,0xec},{0xee,0xee},{0xf0,0xf6},{0xf8,0xf9}};
+        constexpr unsigned groups[][3]={{0x2a,0,96},{0x3a,96,12},{0x3c,108,12},{0x3e,120,16},{0x40,136,12}};
+        auto reg=registers_;
+        auto matrix=matrices_;
+        unsigned cursor=p+0x44;
+        auto word=[&](unsigned op,unsigned value){
+            const auto addr=cursor;cursor+=4;
+            if(save){mem.store32(addr,(op<<24)|(value&0xffffff));return value;}
+            const auto encoded=mem.load32(addr);
+            if((encoded>>24)!=op)throw psprecomp::Error("Unsupported modified GE context at "+psprecomp::hex32(addr));
+            return encoded&0xffffffu;
+        };
+        for(auto [first,last]:ranges)for(unsigned op=first;op<=last;++op)reg[op]=word(op,reg[op]);
+        const auto clut=(reg[0xb0]&0xfffff0)|((reg[0xb1]&0xff0000)<<8);
+        const bool reload=mem.contains(clut,1);
+        if(reload)reg[0xc4]=word(0xc4,reg[0xc4]);
+        for(auto [op,start,count]:groups){
+            if(word(op,0)!=0)throw psprecomp::Error("Unsupported GE context matrix index");
+            for(unsigned i=start;i<start+count;++i)
+                matrix[i]=std::bit_cast<float>(word(op+1,std::bit_cast<unsigned>(matrix[i])>>8)<<8);
+        }
+        for(const auto& group:groups)reg[group[0]]=word(group[0],reg[group[0]]);
+        word(12,0);
+        if(save){
+            const unsigned pc=recent_count_?recent_commands_[(recent_count_-1)%16].first+4:0;
+            const unsigned header[]={0,pc,0,0,0,vertex_address_,index_address_,offset_,0,0};
+            for(unsigned i=0;i<10;++i)mem.store32(p+i*4,header[i]);
+            mem.dcache_range(p,cursor-p,true,true);
+        }else{
+            if(mem.load32(p))throw psprecomp::Error("Cannot restore active GE context");
+            if(reload){
+                const auto bytes=(reg[0xc4]&63)*32;
+                if(bytes>palette_.size()||!mem.contains(clut,bytes))throw psprecomp::Error("Invalid GE context CLUT");
+                if(bytes)mem.device_copy_out(clut,std::span(palette_).first(bytes));
+                palette_dirty_bytes_=std::max(palette_dirty_bytes_,bytes);
+            }
+            registers_=reg;matrices_=matrix;
+            vertex_address_=mem.load32(p+20);index_address_=mem.load32(p+24);offset_=mem.load32(p+28);
+        }
+        kernel_.result(0);
+    };
+    bind(0x438A385A,"sceGeSaveContext",[context]{context(true);});
+    bind(0x0BF608FB,"sceGeRestoreContext",[context]{context(false);});
     bind(0x1F6752AD,"sceGeEdramGetSize",[this]{kernel_.result(0x00200000);});
     bind(0xB77905EA,"sceGeEdramSetAddrTranslation",[this]{
         const auto width=kernel_.arg(0);
@@ -201,7 +255,8 @@ bool GeServices::execute(unsigned budget) {
         case 1:vertex_address_=relative(value);break;
         case 2:index_address_=relative(value);break;
         case 4:primitive(value);break;
-        case 5:case 6:case 7:case 9:throw psprecomp::Error("Unsupported GE geometry command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address));
+        case 5:bezier(value);break;
+        case 6:case 7:case 9:throw psprecomp::Error("Unsupported GE geometry command "+psprecomp::hex32(op)+" at "+psprecomp::hex32(address));
         case 8:list.pc=relative(value)&~3u;break;
         case 10:if(list.stack.size()<2){list.stack.emplace_back(list.pc,offset_);list.pc=relative(value)&~3u;}break;
         case 11:if(list.stack.empty())throw psprecomp::Error("GE return stack underflow");list.pc=list.stack.back().first;offset_=list.stack.back().second;list.stack.pop_back();break;

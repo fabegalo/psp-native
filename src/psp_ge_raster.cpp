@@ -302,7 +302,9 @@ void GeServices::rectangles(unsigned count) {
         const int x1=std::min(std::min(int(width),int(std::ceil(std::max(a.x,b.x)-0.5f))),std::min(int((clip2&1023)+1),int((region2&1023)+1)));
         const int y1=std::min(std::min(1024,int(std::ceil(std::max(a.y,b.y)-0.5f))),std::min(int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1)));
         const bool minifying=std::abs((b.u-a.u)/(b.x-a.x))>1||std::abs((b.v-a.v)/(b.y-a.y))>1;
-        const auto filter=(registers_[0xc6]>>(minifying?0:8))&7;
+        // With a single level both mip samples are level zero.
+        auto filter=(registers_[0xc6]>>(minifying?0:8))&7;
+        if(minifying&&(filter&4)&&!(registers_[0xc2]&0xff0000))filter&=1;
         if(textured&&filter>1)throw psprecomp::Error("GE mipmapped rectangle filtering requires implementation");
         // u depends only on the column and v only on the row: evaluate each expression once, unchanged.
         // Batched sprites keep their columns here until the batch rasterizes; jobs index it through a captured pointer.

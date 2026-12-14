@@ -287,7 +287,8 @@ def configure(cmake, aot='', reuse=False, optimization='release', source_module_
             raise ValueError(f'{BUILD} was configured by another generator; choose an empty build folder')
     else:
         args += ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_COMPILER=cl', '-DPSP_NATIVE_LAUNCHER=OFF']
-    args += ['-DPSP_NATIVE_VULKAN=' + ('ON' if os.environ.get('PSP_NATIVE_VULKAN') == '1' else 'OFF'),
+    args += ['-DPSP_NATIVE_SHARED_AOT=OFF', '-DPSP_NATIVE_PRX_DIRS=',
+             '-DPSP_NATIVE_VULKAN=' + ('ON' if os.environ.get('PSP_NATIVE_VULKAN') == '1' else 'OFF'),
              '-DPSP_NATIVE_AOT_DIR=' + (Path(aot).as_posix() if aot else ''), '-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=' + ('ON' if reuse else 'OFF'),
              '-DPSP_NATIVE_AOT_OPTIMIZATION=' + optimization, '-DPSP_NATIVE_SOURCE_MODULE_SHA256=' + source_module_sha]
     run(args)
@@ -506,10 +507,138 @@ def play(args):
     return code
 
 
+def prx_cache(identity):
+    return LOCAL / 'prx' / sha_text(identity)[:32]
+
+
+def verified_prx(identity):
+    root = prx_cache(identity)
+    try:
+        receipt = read_json(root / 'receipt.json')
+        digest = receipt['artifact_sha256']
+        if receipt['identity'] != identity or not re.fullmatch('[a-f0-9]{64}', digest):
+            return None
+        binary = root / (digest + identity['extension'])
+        if binary.is_file() and sha_file(binary) == digest:
+            return binary, digest
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
+def prepare_prxs(args):
+    """Prepare relocatable images by source and base, independently of any game."""
+    cmake = shutil.which('cmake')
+    checking = args.command == 'check-prx'
+    if not checking and (not cmake or not shutil.which('ninja')):
+        raise ValueError('PRX preparation needs CMake and Ninja')
+    sources = [(args.load_base, args.content)] + [(int(base, 0), Path(path)) for base, path in args.prx]
+    if len({base for base, _ in sources}) != len(sources):
+        raise ValueError('Duplicate PRX mapping')
+    for base, source in sources:
+        if base & 255 or not 0x08000000 <= base < 0x0A000000:
+            raise ValueError('Invalid PRX base')
+        with source.open('rb') as f:
+            header = f.read(18)
+            if header[:4] != b'\x7fELF' or header[16:] != b'\xa0\xff' or source.stat().st_size > MODULE_LIMIT:
+                raise ValueError('Expected an offline ELF PRX image')
+    config = [cmake, '-S', ROOT, '-B', BUILD, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+              '-DPSP_NATIVE_LAUNCHER=OFF', '-DPSP_NATIVE_SHARED_AOT=ON', '-DPSP_NATIVE_AOT_DIR=',
+              '-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=OFF']
+    if not checking:
+        if os.name == 'nt':
+            require_tools()
+            config += ['-DCMAKE_CXX_COMPILER=cl']
+        run(config + ['-DPSP_NATIVE_PRX_DIRS='])
+        build(cmake, args.jobs, 'psp_recomp', 'psp-aot-check')
+    generator = BUILD / 'external/psprecomp' / ('psp_recomp' + EXE)
+    core_id, prefix, extension = (BUILD / 'prx-abi.txt').read_text().split('|')
+    common = dict(abi=1, version=VERSION, core=core_id, extension=extension,
+                  generator=sha_file(generator), entry=sha_file(ROOT / 'src/aot_entry.cpp'),
+                  build=sha_file(ROOT / 'CMakeLists.txt'), fp_model=FP_MODEL, configuration='Release')
+    requests, pending = [], []
+    for address, source in sources:
+        base = f'0x{address:08X}'
+        identity = dict(common, source=sha_file(source), base=base)
+        requests.append((source.resolve(), identity))
+        if verified_prx(identity):
+            print('Reusing verified PRX:', source)
+            continue
+        if checking:
+            raise ValueError(f'Missing or stale PRX cache for {source}, run prepare-prx offline')
+        root = prx_cache(identity)
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as stage:
+            run([generator, source.resolve(), '--auto', stage, base, '0x4000'])
+            report = read_json(Path(stage) / 'auto_codegen_report.json')
+            if report['source_sha256'] != identity['source'] or report['load_base'] != base:
+                raise ValueError('PRX code generation identity mismatch')
+            sync_generated(Path(stage), root / 'generated')
+        pending.append((identity, 'prx_' + identity['source'] + '_' + base))
+    candidates = {}
+    if pending:
+        dirs = ';'.join((prx_cache(i) / 'generated').as_posix() for i, _ in pending)
+        run(config + ['-DPSP_NATIVE_PRX_DIRS=' + dirs])
+        build(cmake, args.jobs, *(target for _, target in pending))
+        for identity, target in pending:
+            root = prx_cache(identity)
+            binary = BUILD / (prefix + target + extension)
+            digest = sha_file(binary)
+            with tempfile.TemporaryDirectory(dir=root) as stage:
+                copy = Path(stage) / binary.name
+                shutil.copyfile(binary, copy)
+                if sha_file(copy) != digest:
+                    raise ValueError('PRX changed during publication')
+                os.replace(copy, root / (digest + extension))
+            candidates[root] = (root / (digest + extension), digest)
+    command = [BUILD / ('psp-aot-check' + EXE)]
+    if args.start_prxs or args.cycle_prxs:
+        command.extend(['--cycle' if args.cycle_prxs else '--start', str(len(requests))])
+    if args.guest:
+        receipt = read_json(args.guest / 'receipt.json')
+        command.extend(['--guest', args.guest / 'module.elf', receipt['source_module_sha256'], receipt['load_base']])
+    if args.savedata_catalog:
+        catalog = read_json(args.savedata_catalog)
+        if catalog['module']['sha256'] != receipt['source_module_sha256']:
+            raise ValueError('Savedata catalog does not match mapped ELF')
+        if catalog['kind'] != 'game' or catalog['container'] != 'iso9660' or sha_file(Path(catalog['path'])) != catalog['sha256']:
+            raise ValueError('Savedata probe requires the verified original UMD image')
+        sfo = catalog['sfo']
+        command[1:1] = ['--savedata', '1']
+        command.extend(['--sfo', sfo['DISC_ID'], str(sfo['PARENTAL_LEVEL']), sfo['PSP_SYSTEM_VER'],
+                        sfo.get('GAMEDATA_ID', ''), sfo.get('APP_VER', ''), str(sfo['BOOTABLE']),
+                        str(sfo.get('OPNSSMP_VER', 0)), catalog['path']])
+        stick_index = len(command)
+    for source, identity in requests:
+        artifact = candidates.get(prx_cache(identity)) or verified_prx(identity)
+        if not artifact or sha_file(source) != identity['source']:
+            raise ValueError('Unverified PRX before mapping')
+        binary, digest = artifact
+        command.extend([source, binary, identity['source'], digest, identity['base']])
+    if args.savedata_catalog:
+        with tempfile.TemporaryDirectory(dir=LOCAL) as stick:
+            command.insert(stick_index, stick)
+            run(command)
+    else:
+        run(command)
+    # Publish only after the host accepts the ABI, mappings and registration.
+    for identity, _ in pending:
+        root = prx_cache(identity)
+        write_json(root / 'receipt.json', dict(identity=identity, artifact_sha256=candidates[root][1]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--version', action='version', version='psp-native ' + VERSION)
-    parser.add_argument('command', choices=['identify', 'import', 'prepare', 'play'])
+    parser.add_argument('command', choices=['identify', 'import', 'prepare', 'prepare-prx', 'check-prx', 'play'])
+    lifecycle = parser.add_mutually_exclusive_group()
+    parser.add_argument('--guest', type=Path, help='check-prx: map the ELF of a prepared game without starting it')
+    lifecycle.add_argument('--start-prxs', action='store_true', help='check-prx: start in the supplied order')
+    lifecycle.add_argument('--cycle-prxs', action='store_true', help='check-prx: start then stop in reverse order')
+    lifecycle.add_argument('--savedata-catalog', type=Path,
+                           help='check-prx: probe original LISTLOAD initialization with utility.prx first')
+    parser.add_argument('--prx', nargs=2, action='append', default=[], metavar=('BASE', 'PATH'),
+                        help='additional image to validate together with prepare-prx')
     parser.add_argument('content', type=Path, help='ISO, PBP, ELF or PRX file')
     parser.add_argument('--optimization', choices=['auto', 'release', 'diagnostic'], default='auto',
                         help='auto prefers verified Release code and uses diagnostic AOT for a cold build')
@@ -527,7 +656,8 @@ def main():
     parser.add_argument('--input-file', type=Path, help='timed controller automation file (docs/testing.md)')
     args = parser.parse_args()
     base = args.load_base
-    if base & 3 or not 0x08800000 <= base < 0x0A000000:
+    minimum = 0x08000000 if args.command in ('prepare-prx', 'check-prx') else 0x08800000
+    if base & 3 or not minimum <= base < 0x0A000000:
         raise ValueError('Invalid user-module load base')
     if not 1 <= args.jobs <= 64 or not 0 <= args.volume <= 100 or not 1 <= args.scale <= 4 or not 0 <= args.seconds <= 3600:
         raise ValueError('Invalid --jobs, --volume, --scale or --seconds value')
@@ -535,6 +665,15 @@ def main():
         raise ValueError('--lanes must be from 1 to 8, or auto')
     if args.keymap and not re.fullmatch(r'[A-Za-z]+=\d{1,3}(,[A-Za-z]+=\d{1,3})*', args.keymap):
         raise ValueError('Invalid --keymap')
+    if args.savedata_catalog and not args.guest:
+        raise ValueError('--savedata-catalog requires --guest')
+    if (args.start_prxs or args.cycle_prxs or args.guest) and args.command != 'check-prx':
+        raise ValueError('PRX lifecycle checks require check-prx')
+    if args.command in ('prepare-prx', 'check-prx'):
+        prepare_prxs(args)
+        return 0
+    if args.prx:
+        raise ValueError('--prx requires prepare-prx or check-prx')
     if args.command == 'identify':
         print(json.dumps(identify(args.content), indent=2))
         return 0

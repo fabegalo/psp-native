@@ -117,6 +117,40 @@ int main(){try{
         path("ms0:/");require(call(0xACE946E8,{name,data})==0&&m.load32(data+4)==0x10);
         path("ms0:/../disc.iso");require(call(0xB29DDF9C,{name})==0x80010002);
         path("ms0:");m.store32(result,data);require(call(0x54F5FB11,{name,0x02425818,result,4,0,0})==0&&m.load32(data+4)<=m.load32(data)&&m.load32(data+12)==512&&m.load32(data+16)==64);
+        path("msstor0p1:/");
+        const auto partition=call(0x109F50BC,{name,1,0});
+        require(partition<0x80000000);
+        for(unsigned cmd:{0x02125008u,0x02125009u}){
+            m.store32(data,123);
+            require(call(0x63632449,{partition,cmd,0,0,data,3})==0x80220183&&m.load32(data)==123);
+            require(call(0x63632449,{partition,cmd,0,0,data,4})==0&&m.load32(data)==0);
+        }
+        require(call(0x810C4BC3,{partition})==0);
+        m.store32(data,123);
+        require(call(0x54F5FB11,{name,0x02125802,0,0,data,3})==0x80220183);
+        require(call(0x54F5FB11,{name,0x02125802,0,0,data,4})==0&&m.load32(data)==0);
+        path("mscmhc0:");
+        m.store32(data+4,123);
+        require(call(0x54F5FB11,{name,0x02015807,0,0,data,3})==0x80220081);
+        require(call(0x54F5FB11,{name,0x02015807,result,4,data,4})==0x80220081);
+        require(call(0x54F5FB11,{name,0x02015807,0,0,data,4})==0&&m.load32(data)==1&&m.load32(data+4)==123);
+        m.store32(result,7);m.store32(result+4,8);m.store32(result+16,2);
+        require(call(0x54F5FB11,{name,0x0201580b,result,20})==0);
+        m.store32(data+16,123);
+        require(call(0x54F5FB11,{name,0x0202580a,0,0,data,15})==0x80220081);
+        require(call(0x54F5FB11,{name,0x0202580a,0,0,data,16})==0);
+        require(!m.load32(data)&&m.load32(data+4)==8&&!m.load32(data+8)&&!m.load32(data+12)&&m.load32(data+16)==123);
+        std::filesystem::create_directories(root/"F0"/"vsh");
+        {std::ofstream out(root/"F0"/"vsh"/"sample.rco",std::ios::binary);out<<"test";}
+        storage.mount_flash(root/"F0");
+        path("flash0:/../disc.iso");
+        require(call(0x109F50BC,{name,1,0})==0x80010002);
+        path("flash0:/vsh/sample.rco");
+        require(call(0xACE946E8,{name,data})==0&&m.load32(data+8)==4);
+        require(call(0x109F50BC,{name,2,0})==0x8001001e);
+        const auto resource=call(0x109F50BC,{name,1,0});
+        require(resource<0x80000000&&call(0x6A638D83,{resource,data,16})==4);
+        require(m.load32(data)==0x74736574&&call(0x810C4BC3,{resource})==0);
         require(std::filesystem::file_size(root/"disc.iso")==iso.size());
         auto utility=[&](unsigned mode,bool mutate=false){
             m.store32(data+48,mode);

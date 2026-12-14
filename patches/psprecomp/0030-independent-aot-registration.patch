@@ -1,0 +1,113 @@
+--- a/include/psprecomp/runtime.hpp
++++ b/include/psprecomp/runtime.hpp
+@@ -19,15 +19,20 @@
+ // Diagnostics flip this once for the process and transparently fall back to the
+ // fully instrumented runtime lookup. Keeping this as a plain process-global bool
+ // makes the common branch one predictable load instead of a hook/table walk.
+-extern bool g_runtime_chain_observers_active;
++#if defined(_WIN32) && defined(PSPRECOMP_IMPORT_RUNTIME)
++#define PSPRECOMP_DATA __declspec(dllimport)
++#else
++#define PSPRECOMP_DATA
++#endif
++extern PSPRECOMP_DATA bool g_runtime_chain_observers_active;
+ // Fast-path copy of the scheduler cadence. It is configured before guest
+ // execution and lets compile-time direct AOT chains charge ordinary work
+ // without calling an out-of-line helper on every cross-unit edge.
+-extern std::uint64_t g_runtime_starvation_interval_fast;
++extern PSPRECOMP_DATA std::uint64_t g_runtime_starvation_interval_fast;
+ // Same idea for the thread-switch generation used by every compile-time direct
+ // chain. Keeping it as a public fast-path scalar avoids two out-of-line accessor
+ // calls per chain when the compiler cannot see through a giant generated unit.
+-extern std::uint64_t g_runtime_thread_switch_generation_fast;
++extern PSPRECOMP_DATA std::uint64_t g_runtime_thread_switch_generation_fast;
+ 
+ #if defined(_MSC_VER)
+ #define PSPRECOMP_RUNTIME_FORCEINLINE __forceinline
+@@ -81,6 +86,11 @@
+     const NidRegistry &nids() const noexcept;
+ 
+     void register_function(std::uint32_t address, RecompiledFunction function, std::string name);
++    // Independent modules use exact guest PCs. Unit indices and import slots
++    // in separately generated images each start at zero.
++    void attach_module(std::uint32_t base, std::uint32_t size, int (*install)(void *));
++    void detach_module(std::uint32_t base, std::uint32_t size);
++    [[nodiscard]] bool has_hle(std::string_view library, std::uint32_t nid) const;
+     void register_hle(std::string library, std::uint32_t nid, HleFunction function);
+     [[nodiscard]] bool has_function(std::uint32_t address) const;
+     [[nodiscard]] std::size_t function_count() const noexcept;
+@@ -320,6 +330,7 @@
+     // Consulted only while registering. An overlapping host/import entry poisons
+     // the whole unit for the fast path; calls then unwind to exact PC dispatch.
+     std::array<std::uint8_t, kGeneratedUnitFastCapacity> generated_unit_disabled_{};
++    std::uint32_t installing_base_{}, installing_size_{};
+     std::uint32_t generated_unit_base_{};
+     std::uint32_t generated_unit_span_{};
+     bool generated_unit_layout_valid_{true};
+--- a/src/runtime.cpp
++++ b/src/runtime.cpp
+@@ -403,7 +403,53 @@
+ NidRegistry &Runtime::nids() noexcept { return nids_; }
+ const NidRegistry &Runtime::nids() const noexcept { return nids_; }
+ 
++bool Runtime::has_hle(std::string_view library, std::uint32_t nid) const {
++    const auto it = hle_.find(library);
++    return it != hle_.end() && it->second.contains(nid);
++}
++
++void Runtime::attach_module(std::uint32_t base, std::uint32_t size, int (*install)(void *)) {
++    if (!install || installing_size_ || chain_depth_ || !size || ((base | size) & 3u) ||
++        memory_.canonical(base) != base || !memory_.contains(base, size))
++        throw Error("Invalid AOT module mapping");
++    for (const auto &[pc, entry] : functions_)
++        if (memory_.canonical(pc) - base < size) throw Error("AOT address collision");
++    // Dense buckets are relative to a single image. Keep exact dispatch even
++    // after unload, so no compact entry can outlive its native library.
++    generated_unit_layout_valid_ = false;
++    generated_units_.fill(nullptr);
++    generated_unit_entries_.fill(nullptr);
++    import_bindings_.clear();
++    installing_base_ = base;
++    installing_size_ = size;
++    const auto previous = functions_.size();
++    try {
++        if (install(this) != 0 || functions_.size() == previous)
++            throw Error("AOT registration failed");
++    } catch (...) {
++        installing_size_ = 0;
++        detach_module(base, size);
++        throw;
++    }
++    installing_size_ = 0;
++}
++
++void Runtime::detach_module(std::uint32_t base, std::uint32_t size) {
++    if (installing_size_ || chain_depth_ || generated_unit_layout_valid_)
++        throw Error("Unsafe AOT detach");
++    for (auto it = functions_.begin(); it != functions_.end();) {
++        const auto pc = it->first;
++        if (pc - base >= size) { ++it; continue; }
++        const auto index = (pc - direct_base_) / 4u;
++        if (index < direct_functions_.size()) direct_functions_[index] = nullptr;
++        if (index < direct_chainable_.size()) direct_chainable_[index] = nullptr;
++        it = functions_.erase(it);
++    }
++}
++
+ void Runtime::register_function(std::uint32_t address, RecompiledFunction function, std::string name) {
++    if (installing_size_ && ((address & 3u) || address - installing_base_ >= installing_size_))
++        throw Error("AOT function outside its module");
+     if (!function) throw Error("Attempted to register a null recompiled function");
+     functions_[address] = FunctionEntry{function, std::move(name)};
+     const std::uint32_t c = memory_.canonical(address);
+@@ -1156,6 +1202,10 @@
+ 
+ void Runtime::invoke_import_cached(std::uint32_t slot, std::string_view library,
+                                    std::uint32_t nid, AllegrexContext &ctx) {
++    if (!generated_unit_layout_valid_) {
++        invoke_import(library, nid, ctx);
++        return;
++    }
+     if (hle_histogram_enabled_) ++hle_histogram_[hle_key(library, nid)];
+ 
+     const HleFunction *bound = slot < import_bindings_.size() ? import_bindings_[slot] : nullptr;

@@ -6,7 +6,7 @@
 
 namespace pspnative {
 std::vector<PrxFunction> prx_functions(const psprecomp::GuestMemory& memory,
-                                       const psprecomp::PspModuleInfo& module) {
+                                       const psprecomp::PspModuleInfo& module,bool variables_only) {
     std::vector<PrxFunction> functions;
     const auto end=module.ent_end;
     if(module.ent_top==end)return functions;
@@ -25,9 +25,10 @@ std::vector<PrxFunction> prx_functions(const psprecomp::GuestMemory& memory,
         const auto table=memory.load32(entry+12),total=count+variables;
         if(total&&((table&3)||!memory.contains(table,total*8)))
             throw psprecomp::Error("Invalid PRX export table");
-        for(unsigned i=0;i<count;++i){
+        for(unsigned i=variables_only?count:0;i<(variables_only?total:count);++i){
             const auto address=memory.load32(table+4*(total+i));
-            if((address&3)||!memory.contains(address,4))throw psprecomp::Error("Invalid PRX function export");
+            if(variables_only?!memory.contains(address,1):((address&3)||!memory.contains(address,4)))
+                throw psprecomp::Error("Invalid PRX export address");
             functions.push_back({library,memory.load16(entry+4),memory.load16(entry+6),
                                  memory.load32(table+4*i),address});
         }
@@ -71,8 +72,9 @@ UtilityModules::UtilityModules(Kernel& kernel):kernel_(kernel) {
         it->second.unload();it->second.resident=false;kernel_.result(0);
     });
 }
-void UtilityModules::bind_disc(std::function<std::string(std::string_view)> digest) {
-    kernel_.bind("ModuleMgrForUser",0x977DE386,"sceKernelLoadModule",[this,digest=std::move(digest)]{
+void UtilityModules::bind_disc(std::function<std::string(std::string_view)> digest,
+                              std::function<void(bool)> firmware_transition,std::function<void()> firmware_unload) {
+    if(digest)kernel_.bind("ModuleMgrForUser",0x977DE386,"sceKernelLoadModule",[this,digest=std::move(digest)]{
         const auto path=kernel_.memory.read_c_string(kernel_.arg(0),1024);
         if(!path.starts_with("disc0:/"))throw psprecomp::Error("Unsupported module device: "+path);
         const auto opt=kernel_.arg(2);
@@ -97,10 +99,15 @@ void UtilityModules::bind_disc(std::function<std::string(std::string_view)> dige
         prx_.emplace(uid,Prx{part,provider});
         kernel_.result(uid);
     });
-    kernel_.bind("ModuleMgrForUser",0x50F0C1EC,"sceKernelStartModule",[this]{kernel_.result(transition(true));});
-    kernel_.bind("ModuleMgrForUser",0xD1FF982A,"sceKernelStopModule",[this]{kernel_.result(transition(false));});
-    kernel_.bind("ModuleMgrForUser",0x2E0911AA,"sceKernelUnloadModule",[this]{
+    auto dispatch=[this,firmware_transition](bool start){
+        if(firmware_transition&&!prx_.contains(kernel_.arg(0))){firmware_transition(start);return;}
+        kernel_.result(transition(start));
+    };
+    kernel_.bind("ModuleMgrForUser",0x50F0C1EC,"sceKernelStartModule",[dispatch]{dispatch(true);});
+    kernel_.bind("ModuleMgrForUser",0xD1FF982A,"sceKernelStopModule",[dispatch]{dispatch(false);});
+    kernel_.bind("ModuleMgrForUser",0x2E0911AA,"sceKernelUnloadModule",[this,firmware_unload]{
         const auto it=prx_.find(kernel_.arg(0));
+        if(it==prx_.end()&&firmware_unload){firmware_unload();return;}
         if(it==prx_.end()){kernel_.result(0x8002012e);return;}
         if(it->second.started){kernel_.result(0x80020137);return;}
         const auto uid=it->first;prx_.erase(it);kernel_.result(uid);

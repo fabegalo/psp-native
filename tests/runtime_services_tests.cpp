@@ -2,6 +2,7 @@
 #include "psp_media.hpp"
 #include "psp_mpeg.hpp"
 #include "psp_sas.hpp"
+#include "psp_devices.hpp"
 #include <initializer_list>
 #include <iostream>
 #include <stdexcept>
@@ -39,6 +40,26 @@ static void firmware_relocations(psprecomp::GuestMemory& memory) {
     memory.store32(base+0x140,0x12345678);memory.store32(base+0x148,base+0x20);
     const auto exports=pspnative::prx_functions(memory,*module);
     require(exports.size()==1&&exports.front().nid==0x12345678&&exports.front().address==base+0x20);
+    memory.store32(base+0x144,0x87654321);memory.store32(base+0x14c,base+0x50);
+    const auto variables=pspnative::prx_functions(memory,*module,true);
+    require(variables.size()==1&&variables[0].nid==0x87654321&&variables[0].address==base+0x50);
+    module->stub_top=base+0x200;module->stub_end=module->stub_top+24;
+    memory.store32(base+0x200,base+0x84);
+    memory.store32(base+0x208,0x106);
+    memory.store32(base+0x214,base+0x220);
+    memory.store32(base+0x220,base+0x230);memory.store32(base+0x224,0x87654321);
+    // R_MIPS_26 has already relocated both instruction addresses.
+    memory.store32(base+0x230,(5u<<26)|((base+0x40)>>2));
+    memory.store32(base+0x234,(6u<<26)|((base+0x44)>>2));
+    memory.store32(base+0x238,0);
+    memory.store32(base+0x40,0x3c020000);memory.store32(base+0x44,0x24420008);
+    const auto refs=image.variable_operands(memory,*module,base);
+    require(refs.size()==2&&refs[0].library=="kernel_test"&&refs[0].nid==variables[0].nid);
+    require(refs[0].site==base+0x40&&refs[1].site==base+0x44);
+    memory.store32(base+0x234,memory.load32(base+0x230));
+    bool duplicate=false;
+    try{(void)image.variable_operands(memory,*module,base);}catch(const std::exception&){duplicate=true;}
+    require(duplicate);
     memory.store32(module->ent_top+12,0xfffffffc);
     bool bad_table=false;
     try{(void)pspnative::prx_functions(memory,*module);}catch(const std::exception&){bad_table=true;}
@@ -100,12 +121,64 @@ int main(int argc,char** argv) {
         auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
         runtime.register_function(0x08804000,&entry,"entry");
         pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");
+        pspnative::DeviceServices devices(kernel,true);
         pspnative::UtilityModules modules(kernel);pspnative::MediaServices media(kernel,modules);pspnative::SasServices sas(kernel,modules);pspnative::MpegServices mpeg(kernel,modules);
         auto& memory=runtime.memory();
         auto call=[&](const char* library,unsigned nid,std::initializer_list<unsigned> args) {
             runtime.cpu().pc=0x08804010;runtime.cpu().gpr[31]=0x08804018;unsigned i=4;for(auto value:args)runtime.cpu().gpr[i++]=value;
             runtime.invoke_import(library,nid,runtime.cpu());require(!runtime.stopped());return runtime.cpu().gpr[2];
         };
+        {
+            const auto area=kernel.allocate(256,256,false);
+            memory.zero(area,256);
+            require(call("InitForKernel",0x7233B5BC,{})==0x200);
+            require(call("InitForKernel",0x27932388,{})==0x20);
+            const auto event=kernel.create_event("poll",0,3);
+            require(call("ThreadManForUser",0x30FD48F0,{event,1,0x20,area})==0&&memory.load32(area)==3);
+            require(call("ThreadManForUser",0x30FD48F0,{event,1,0,area})==0x800201af&&memory.load32(area)==2);
+            require(call("ThreadManForUser",0x30FD48F0,{event,3,1,area})==0);
+            require(call("ThreadManForUser",0xEF9E4C70,{event})==0);
+            require(call("sceRtc",0x3F7AD767,{area})==0&&memory.load32(area+4)>0);
+            require(call("sceRtc",0xE7C27D1B,{area})==0&&memory.load16(area+2)>=1&&memory.load16(area+2)<=12);
+            memory.store32(area,0x12345678);
+            require(call("sceDmac",0x617F3FE6,{area+64,area,4})==0&&memory.load32(area+64)==0x12345678);
+            require(call("sceSuspendForKernel",0x3E0271D3,{0,area,area+4})==0);
+            require(memory.load32(area)==0x08400000&&memory.load32(area+4)==0x400000);
+            const auto pool=call("ThreadManForUser",0xC07BB470,{area+32,5,0,64,2,0});
+            require(pool<0x80000000);
+            require(call("ThreadManForUser",0x623AE665,{pool,area,0})==0);
+            const auto address=memory.load32(area);
+            require(address>=0x08400000&&address<0x08800000);
+            require(call("SysMemUserForUser",0x2A3E5280,{address,area+8,area+12})==0);
+            require(memory.load32(area+8)==5);
+            require(call("ThreadManForUser",0xED1410E0,{pool})==0);
+            require(call("SysMemUserForUser",0x2A3E5280,{address,area+8,area+12})==0x800200cb);
+            require(call("sceSuspendForUser",0xA569E425,{0})==0&&!kernel.volatile_locked);
+            require(call("ThreadManForUser",0x19CFF145,{area,area+32,0x200,0,0})==0);
+            require(memory.load32(area+16)&&memory.load32(area+8)==0x200);
+            require(call("Kernel_Library",0xBEA46419,{area,2,0})==0);
+            require(call("Kernel_Library",0xDC692EE3,{area,1})==0&&memory.load32(area)==3);
+            require(call("Kernel_Library",0x15B6446B,{area,4})==0x800201ce);
+            require(call("Kernel_Library",0x15B6446B,{area,3})==0&&!memory.load32(area+4));
+            require(call("ThreadManForUser",0x60107536,{area})==0);
+            require(call("Kernel_Library",0xDC692EE3,{area,1})==0x800201ca);
+            for(unsigned handler:{area,area+64}){
+                memory.store32(handler,64);
+                memory.store32(handler+12,0x08804000);
+                require(call("sceSysEventForKernel",0xCD9E4BB5,{handler})==0);
+            }
+            require(memory.load32(area+64+24)==area);
+            require(call("sceSysEventForKernel",0xD7D3FDCD,{area})==0);
+            require(memory.load32(area+64+24)==0);
+            require(call("sceSysEventForKernel",0xD7D3FDCD,{area+64})==0);
+            memory.store32(area,0x43420041);
+            require(call("SysclibForKernel",0x52DF196C,{area})==1);
+            require(call("SysclibForKernel",0x10F3BB61,{area+8,0xff,4})==area+8);
+            require(call("SysclibForKernel",0xC0AB8932,{area,area+8})==unsigned(65-255));
+            require(call("SysclibForKernel",0xB49A7697,{area+8,area,4})==area+8);
+            require(memory.load32(area+8)==65&&call("SysclibForKernel",0xC0AB8932,{area,area+8})==0);
+            kernel.release(area,256);
+        }
         auto load=[&](unsigned id){return call("sceUtility",0x2A2B3DE0,{id});};
         require(load(0x500)==0&&modules.loaded(0x500)&&load(0x500)==0x80111102);
         require(call("scePspNpDrm_user",0xA1336091,{0})==0x80550902);

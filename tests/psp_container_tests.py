@@ -16,6 +16,41 @@ import psp
 
 
 class Containers(unittest.TestCase):
+    def test_check_prx_never_prepares_a_missing_module(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'sample.prx'
+            source.write_bytes(b'\x7fELF' + bytes(12) + b'\xa0\xff')
+            generator = root / 'external/psprecomp' / ('psp_recomp' + psp.EXE)
+            generator.parent.mkdir(parents=True)
+            generator.write_bytes(b'fixture')
+            (root / 'prx-abi.txt').write_text('a'*64 + '||.dll')
+            with patch.object(psp, 'LOCAL', root), patch.object(psp, 'BUILD', root), \
+                    patch.object(sys, 'argv', ['psp.py', 'check-prx', str(source)]), \
+                    patch.object(psp, 'run') as run, patch.object(psp, 'build') as build:
+                with self.assertRaisesRegex(ValueError, 'Missing or stale PRX'):
+                    psp.main()
+                run.assert_not_called()
+                build.assert_not_called()
+                self.assertFalse((root / 'prx').exists())
+
+    def test_prx_cache_identity(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)):
+            identity = dict(source='a'*64, abi=1, version='1.0.0', core='b'*64,
+                            base='0x09800000', extension='.dll')
+            directory = psp.prx_cache(identity)
+            directory.mkdir(parents=True)
+            data = b'fixture'
+            digest = hashlib.sha256(data).hexdigest()
+            artifact = directory / (digest + '.dll')
+            artifact.write_bytes(data)
+            psp.write_json(directory / 'receipt.json', dict(identity=identity, artifact_sha256=digest))
+            self.assertEqual(psp.verified_prx(identity), (artifact, digest))
+            for key in ('source', 'abi', 'version', 'core', 'base'):
+                self.assertIsNone(psp.verified_prx(dict(identity, **{key: 'changed'})))
+            artifact.write_bytes(b'changed')
+            self.assertIsNone(psp.verified_prx(identity))
+
     def test_vulkan_summary_preserves_stop_reason(self):
         stats = 'Vulkan GE: batches=0 triangles=0 inputs=0 software_batches=7187\n'
         with contextlib.redirect_stdout(io.StringIO()):

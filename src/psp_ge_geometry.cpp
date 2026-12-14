@@ -13,6 +13,11 @@
 namespace pspnative {
 namespace {
 using Channels=std::array<float,4>;
+// At max level zero both mip samples coincide. Bit zero still selects
+// nearest vs linear within that level. Modes 2 and 3 are reserved.
+bool supported_filter(unsigned filter,unsigned mode){
+    return (filter&6)!=2&&(!(filter&4)||!(mode&0xff0000))&&((filter>>8)&7)<=1;
+}
 inline unsigned vertex_color(const Channels& c){
     unsigned result=0;
     for(unsigned i=0;i<4;++i)result|=unsigned(std::min(std::max(c[i],0.0f),255.0f))<<(8*i);
@@ -50,7 +55,7 @@ std::array<int,4> scissor(const unsigned* r){
 }
 GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned type,unsigned count,const std::uint16_t* indices,const std::uint8_t* run,unsigned run_stride,
     unsigned lowest,unsigned vertex_address,Scratch& s,std::vector<RasterTriangle>& out,std::uint64_t& triangle_count,std::uint64_t& culled,
-    std::vector<RasterLine>* lines) {
+    std::vector<RasterLine>* lines,const Vertex* mesh) {
     const unsigned* r=c.r;
     const bool through=r[0x12]&(1u<<23),textured=!(r[0xd3]&1)&&(r[0x1e]&1);
     const bool fogged=!through&&(r[0x1f]&1);
@@ -72,7 +77,7 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
             if(s.stamps[index]==s.generation){order.push_back(s.slots[index]);continue;}
             s.stamps[index]=s.generation;s.slots[index]=unsigned(vertices.size());order.push_back(s.slots[index]);decoded_last=index;
         }
-        unsigned stride{};const auto input=vertex(c,carry,vertex_address,stride,index,run?run+std::size_t(indices?index-lowest:i)*run_stride:nullptr);if(!indices)vertex_address+=stride;
+        unsigned stride{};const auto input=mesh?mesh[i]:vertex(c,carry,vertex_address,stride,index,run?run+std::size_t(indices?index-lowest:i)*run_stride:nullptr);if(!indices)vertex_address+=stride;
         Transformed v;v.position={input.x,input.y,input.z,1};v.u=input.u;v.v=input.v;
         // Keep the index and strip parity, but never interpolate or project a
         // nonfinite endpoint. Attribute carry was already updated by vertex().
@@ -186,7 +191,7 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
             // Pairwise min/max: MSVC sends initializer lists through its vectorized dispatcher, per triangle.
             const int x0=std::max(min_x,int(std::ceil((std::min(a.x,std::min(b.x,d.x))-8)/16.0))),y0=std::max(min_y,int(std::ceil((std::min(a.y,std::min(b.y,d.y))-8)/16.0)));
             const int x1=std::min(max_x,int(std::ceil((std::max(a.x,std::max(b.x,d.x))-8)/16.0))),y1=std::min(max_y,int(std::ceil((std::max(a.y,std::max(b.y,d.y))-8)/16.0)));
-            const auto filter=r[0xc6];if(textured&&((filter&7)>1||((filter>>8)&7)>1))fail(c,"GE mipmapped triangle filtering requires implementation");
+            const auto filter=r[0xc6];if(textured&&!supported_filter(filter,r[0xc2]))fail(c,"GE mipmapped triangle filtering requires implementation");
             if(x0>=x1||y0>=y1)continue;
             out.push_back({a,b,d,area,{x0,y0,x1,y1},v2.color,v2.secondary});bounds.work+=std::uint64_t(x1-x0)*(y1-y0);
             bounds.x0=std::min(bounds.x0,x0);bounds.y0=std::min(bounds.y0,y0);bounds.x1=std::max(bounds.x1,x1);bounds.y1=std::max(bounds.y1,y1);
@@ -250,7 +255,53 @@ GeServices::Bounds GeServices::finish_geometry(unsigned arena){
     deferred_pending_[arena]=deferred_used_[arena];
     return rows;
 }
-void GeServices::geometry(unsigned type,unsigned count) {
+// Cubic tensor-product patches share a control row/column every three
+// points. Evaluate in object space, before the regular projection and clip.
+void GeServices::bezier(unsigned value) {
+    const unsigned width=value&255,height=(value>>8)&255;
+    const unsigned du=registers_[0x36]&255,dv=(registers_[0x36]>>8)&255;
+    const auto type=registers_[0x12];
+    if(width<4||height<4||(width-1)%3||(height-1)%3||!du||!dv||
+       (registers_[0x37]&3)||(registers_[0x26]&1)||(registers_[0xd3]&1)||
+       ((type>>11)&3)||(type&0x7c)||!(type&3)||(registers_[0x17]&1))
+        unsupported("Unsupported GE Bezier layout "+psprecomp::hex32(type)+" division "+
+                    psprecomp::hex32(registers_[0x36])+" primitive "+psprecomp::hex32(registers_[0x37]));
+    prepare_raster_memory();
+    ++draws;
+    const auto context=live_context();
+    std::vector<Vertex> controls(width*height);
+    for(auto& point:controls){
+        unsigned stride{};
+        point=vertex(context,carry_,vertex_address_,stride);
+        vertex_address_+=stride;
+    }
+    auto basis=[](unsigned i,unsigned n){
+        const float t=float(i)/float(n),s=1-t;
+        return std::array<float,4>{s*s*s,3*t*s*s,3*t*t*s,t*t*t};
+    };
+    std::vector<Vertex> previous(du+1),current(du+1),row(du*2+2);
+    for(unsigned y=0;y+3<height;y+=3)for(unsigned x=0;x+3<width;x+=3){
+        for(unsigned j=0;j<=dv;++j){
+            const auto v=basis(j,dv);
+            for(unsigned i=0;i<=du;++i){
+                const auto u=basis(i,du);
+                Vertex point{};
+                point.color=controls.front().color;
+                for(unsigned b=0;b<4;++b)for(unsigned a=0;a<4;++a){
+                    const auto& p=controls[(y+b)*width+x+a];
+                    const float weight=u[a]*v[b];
+                    point.x+=weight*p.x;point.y+=weight*p.y;point.z+=weight*p.z;
+                    point.u+=weight*p.u;point.v+=weight*p.v;
+                }
+                current[i]=point;
+                if(j){row[2*i]=previous[i];row[2*i+1]=point;}
+            }
+            if(j)geometry(4,unsigned(row.size()),row.data());
+            previous.swap(current);
+        }
+    }
+}
+void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
     const bool clear=registers_[0xd3]&1;
     const bool through=registers_[0x12]&(1u<<23),textured=!clear&&(registers_[0x1e]&1);
     const auto index_kind=(registers_[0x12]>>11)&3;
@@ -263,7 +314,8 @@ void GeServices::geometry(unsigned type,unsigned count) {
     // Direct mode checks a draw's vertices as one run and decodes them from one live pointer.
     const std::uint8_t* run=nullptr;unsigned run_stride=0;
     VertexLayout layout;
-    if(!index_kind&&count){
+    if(mesh)layout=vertex_layout();
+    else if(!index_kind&&count){
         layout=vertex_layout();run_stride=layout.stride;const auto bytes=std::uint64_t(count)*run_stride;
         if(vertex_address_+bytes-1<=UINT32_MAX&&kernel_.memory.contains(vertex_address_,bytes)&&(run=reads_.pointer(vertex_address_,unsigned(bytes))))hazard(vertex_address_,unsigned(bytes));
     }
@@ -372,7 +424,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
         build(live,carry_,type,count,index_kind?indices.data():nullptr,run,run_stride,index_kind?lowest:0,vertex_address_,*serial_scratch_,none,triangles,culled_triangles,&segments);
         if(!index_kind&&count)vertex_address_+=count*run_stride;
         if(segments.empty())return;
-        if(textured&&((filter&7)>1||((filter>>8)&7)>1))unsupported("GE mipmapped line filtering requires implementation");
+        if(textured&&!supported_filter(filter,registers_[0xc2]))unsupported("GE mipmapped line filtering requires implementation");
         flush_raster();  // lines draw on this thread, after every earlier primitive
         const auto fragments=fragment_state();const auto textures=texture_state();RasterCounters counts{};
         for(const auto& line:segments)draw_line(line,fragments,textures,min_x,min_y,max_x,max_y,counts);
@@ -382,7 +434,7 @@ void GeServices::geometry(unsigned type,unsigned count) {
     // Scratch storage reused across draws; batched triangles stay in the arena of their batch until it rasterizes.
     static thread_local std::array<std::vector<RasterTriangle>,2> triangle_arenas;auto& triangle_arena=triangle_arenas[arena_];if(batch_.empty())triangle_arena.clear();
     const auto first_triangle=triangle_arena.size();
-    const auto bounds=build(live,carry_,type,count,index_kind?indices.data():nullptr,run,run_stride,index_kind?lowest:0,vertex_address_,*serial_scratch_,triangle_arena,triangles,culled_triangles);
+    const auto bounds=build(live,carry_,type,count,index_kind?indices.data():nullptr,run,run_stride,index_kind?lowest:0,vertex_address_,*serial_scratch_,triangle_arena,triangles,culled_triangles,nullptr,mesh);
     if(!index_kind&&count)vertex_address_+=count*run_stride;
     const auto last_triangle=triangle_arena.size();if(last_triangle==first_triangle)return;
     raster_rows(bounds.y0,bounds.y1,bounds.x0,bounds.x1,body(&triangle_arena,first_triangle,last_triangle),bounds.work);

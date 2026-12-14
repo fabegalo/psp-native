@@ -1,6 +1,7 @@
 #include "psp_devices.hpp"
 #include "psprecomp/common.hpp"
 #include <algorithm>
+#include <ctime>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -89,6 +90,47 @@ void DeviceServices::register_registry(){
 }
 unsigned DeviceServices::umd_state() const {return disc_present_?(disc_active_?0x32:0x12):1;}
 DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel),disc_present_(disc_present),disc_active_(disc_present) {
+    auto rtc_clock=[this](bool local){
+        using namespace std::chrono;
+        const auto out=kernel_.arg(0);
+        if(!kernel_.memory.contains(out,16)){kernel_.result(0x800200d3);return;}
+        const auto now=system_clock::now();
+        const auto whole=floor<seconds>(now);
+        const auto stamp=system_clock::to_time_t(whole+minutes(local?0:int(kernel_.arg(1))));
+        std::tm date{};
+#ifdef _WIN32
+        const bool ok=(local?localtime_s(&date,&stamp):gmtime_s(&date,&stamp))==0;
+#else
+        const bool ok=(local?localtime_r(&stamp,&date):gmtime_r(&stamp,&date))!=nullptr;
+#endif
+        if(!ok)throw psprecomp::Error("Unsupported RTC calendar range");
+        const int parts[]={date.tm_year+1900,date.tm_mon+1,date.tm_mday,date.tm_hour,date.tm_min,date.tm_sec};
+        for(unsigned i=0;i<6;++i)kernel_.memory.store16(out+2*i,static_cast<unsigned short>(parts[i]));
+        kernel_.memory.store32(out+12,static_cast<unsigned>(duration_cast<microseconds>(now-whole).count()));
+        kernel_.result(0);
+    };
+    kernel.bind("sceRtc",0x4CFA57B0,"sceRtcGetCurrentClock",[rtc_clock]{rtc_clock(false);});
+    kernel.bind("sceRtc",0xE7C27D1B,"sceRtcGetCurrentClockLocalTime",[rtc_clock]{rtc_clock(true);});
+    kernel.bind("sceRtc",0x3F7AD767,"sceRtcGetCurrentTick",[this]{
+        using namespace std::chrono;
+        const auto out=kernel_.arg(0);
+        if(!kernel_.memory.contains(out,8)){kernel_.result(0x800200d3);return;}
+        constexpr auto offset=duration_cast<microseconds>(sys_days{}-sys_days{year{1}/January/1});
+        const auto ticks=(duration_cast<microseconds>(system_clock::now().time_since_epoch())+offset).count();
+        kernel_.memory.store32(out,unsigned(ticks));
+        kernel_.memory.store32(out+4,unsigned(ticks>>32));
+        kernel_.result(0);
+    });
+    // Only the retail PSP-1000 profile is executable.
+    kernel.bind("SysMemForKernel",0x07C586A1,"sceKernelGetModel",[this]{
+        if(kernel_.memory.size()!=0x02000000)throw psprecomp::Error("Unknown PSP hardware model");
+        kernel_.result(0);
+    });
+    kernel.bind("KDebugForKernel",0x47570AC5,"sceKernelIsToolMode",[this]{kernel_.result(0);});
+    if(disc_present){
+        kernel.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(0x200);});
+        kernel.bind("InitForKernel",0x27932388,"sceKernelBootFrom",[this]{kernel_.result(0x20);});
+    }
 #ifdef _WIN32
     constexpr std::pair<WORD,int> languages[]={{LANG_JAPANESE,0},{LANG_ENGLISH,1},{LANG_FRENCH,2},{LANG_SPANISH,3},{LANG_GERMAN,4},{LANG_ITALIAN,5},{LANG_DUTCH,6},{LANG_PORTUGUESE,7},{LANG_RUSSIAN,8},{LANG_KOREAN,9}};
     const auto language=GetUserDefaultUILanguage();for(auto [host,psp]:languages)if(PRIMARYLANGID(language)==host)system_parameters_[8]=psp;
@@ -102,9 +144,35 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     kernel.bind("sceUtility",0xA5DA2406,"sceUtilityGetSystemParamInt",[this]{const auto id=kernel_.arg(0),pointer=kernel_.arg(1);if(id<2||id>9||!kernel_.memory.contains(pointer,4)){kernel_.result(0x80110103);return;}kernel_.memory.store32(pointer,static_cast<unsigned>(system_parameters_[id]));kernel_.result(0);});
     kernel.bind("UtilsForUser",0x79D1C3FA,"sceKernelDcacheWritebackAll",[this]{kernel_.memory.dcache_all(true,false);kernel_.result(0);});
     kernel.bind("UtilsForUser",0xB435DEC5,"sceKernelDcacheWritebackInvalidateAll",[this]{kernel_.memory.dcache_all(true,true);kernel_.result(0);});
-    auto cache=[this](bool invalidate){const auto address=kernel_.arg(0),length=kernel_.arg(1);if(length&&!kernel_.memory.contains(address,length)){kernel_.result(0x800200d3);return;}kernel_.memory.dcache_range(address,length,true,invalidate);kernel_.result(0);};
-    kernel.bind("UtilsForUser",0x34B9FA9E,"sceKernelDcacheWritebackInvalidateRange",[cache]{cache(true);});
-    kernel.bind("UtilsForUser",0x3EE30821,"sceKernelDcacheWritebackRange",[cache]{cache(false);});
+    auto cache=[this](bool writeback,bool invalidate){
+        const auto address=kernel_.arg(0),length=kernel_.arg(1);
+        if(length&&!kernel_.memory.contains(address,length)){kernel_.result(0x800200d3);return;}
+        kernel_.memory.dcache_range(address,length,writeback,invalidate);
+        kernel_.result(0);
+    };
+    kernel.bind("UtilsForUser",0x34B9FA9E,"sceKernelDcacheWritebackInvalidateRange",[cache]{cache(true,true);});
+    kernel.bind("UtilsForUser",0x3EE30821,"sceKernelDcacheWritebackRange",[cache]{cache(true,false);});
+    kernel.bind("UtilsForUser",0xBFA98062,"sceKernelDcacheInvalidateRange",[cache]{cache(false,true);});
+    auto dma=[this]{
+        const auto dst=kernel_.arg(0),src=kernel_.arg(1),size=kernel_.arg(2);
+        auto& mem=kernel_.memory;
+        if(!size||!mem.contains(src,size)||!mem.contains(dst,size))
+            throw psprecomp::Error("Unsupported DMA range");
+        if(mem.canonical(dst)-mem.canonical(src)<size||mem.canonical(src)-mem.canonical(dst)<size)
+            throw psprecomp::Error("Overlapping DMA requires hardware transfer order");
+        // The device sees physical memory. Cache maintenance belongs to the caller.
+        std::array<std::uint8_t,4096> buffer;
+        for(unsigned offset=0;offset<size;){
+            const auto n=std::min<unsigned>(size-offset,buffer.size());
+            auto chunk=std::span(buffer).first(n);
+            mem.device_copy_out(src+offset,chunk);
+            mem.device_copy_in(dst+offset,chunk);
+            offset+=n;
+        }
+        kernel_.result(0);
+    };
+    kernel.bind("sceDmac",0x617F3FE6,"sceDmacMemcpy",dma);
+    kernel.bind("sceDmac",0xD97F94D8,"sceDmacTryMemcpy",dma);
     const auto set_clock=[this]{
         const auto pll=kernel_.arg(0),cpu=kernel_.arg(1),bus=kernel_.arg(2);
         if(pll<19||pll>333||!cpu||cpu>pll||!bus||bus>166||bus*2>pll){kernel_.result(0x80000107);return;}
@@ -122,16 +190,20 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         power_callbacks_[slot]=callback;kernel_.notify(callback,power_flags_);kernel_.result(requested==-1?slot:0);
     });
     kernel.bind("scePower",0xDFA8BAF8,"scePowerUnregisterCallback",[this]{const auto slot=kernel_.arg(0);if(slot>=16||!power_callbacks_[slot]){kernel_.result(0x80000102);return;}power_callbacks_[slot]=0;kernel_.result(0);});
-    auto power=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("sceSuspendForUser",nid,name,std::move(function));};
+    auto power=[&](unsigned nid,const char* name,std::function<void()> function){
+        if(nid==0x3E0271D3||nid==0xA569E425||nid==0xEADB1BD7||nid==0x3AEE7261)
+            kernel.bind("sceSuspendForKernel",nid,name,function);
+        kernel.bind("sceSuspendForUser",nid,name,std::move(function));
+    };
     power(0x090CCB3F,"sceKernelPowerTick",[this]{const auto type=kernel_.arg(0);if(type!=0&&type!=1&&type!=6){kernel_.result(0x80000107);return;}kernel_.power_idle_tick=kernel_.now();kernel_.result(0);});
     power(0xEADB1BD7,"sceKernelPowerLock",[this]{if(kernel_.arg(0)){kernel_.result(0x800200d2);return;}++power_locks_;kernel_.result(0);});
     power(0x3AEE7261,"sceKernelPowerUnlock",[this]{if(kernel_.arg(0)||!power_locks_){kernel_.result(0x800200d2);return;}--power_locks_;kernel_.result(0);});
     power(0x3E0271D3,"sceKernelVolatileMemLock",[this]{
         if(kernel_.arg(0)){kernel_.result(0x800200d2);return;}
         const auto address=kernel_.arg(1),size=kernel_.arg(2);
-        kernel_.wait_device([this,address,size]()->std::optional<unsigned>{if(volatile_locked_)return {};volatile_locked_=true;if(address)kernel_.memory.store32(address,0x08400000);if(size)kernel_.memory.store32(size,0x00400000);return 0;});
+        kernel_.wait_device([this,address,size]()->std::optional<unsigned>{if(kernel_.volatile_locked)return {};kernel_.volatile_locked=true;if(address)kernel_.memory.store32(address,0x08400000);if(size)kernel_.memory.store32(size,0x00400000);return 0;});
     });
-    power(0xA569E425,"sceKernelVolatileMemUnlock",[this]{if(kernel_.arg(0)||!volatile_locked_){kernel_.result(0x800200d2);return;}volatile_locked_=false;kernel_.result(0);});
+    power(0xA569E425,"sceKernelVolatileMemUnlock",[this]{if(kernel_.arg(0)||!kernel_.volatile_locked){kernel_.result(0x800200d2);return;}kernel_.volatile_locked=false;kernel_.result(0);});
     auto umd=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("sceUmdUser",nid,name,std::move(function));};
     umd(0x46EBB729,"sceUmdCheckMedium",[this]{kernel_.result(disc_present_?1:0);});
     umd(0x6B4A146C,"sceUmdGetDriveStat",[this]{kernel_.result(umd_state());});

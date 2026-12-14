@@ -7,6 +7,7 @@ namespace pspnative {
 class StorageServices {
 public:
     StorageServices(Kernel& kernel,Content* content,std::filesystem::path memory_stick);
+    void mount_flash(const std::filesystem::path& root);
     void pump();
     std::uint64_t read_bytes{};
     std::string last_open;
@@ -14,19 +15,22 @@ public:
 private:
     struct File {
         std::optional<Entry> source;std::uint64_t position{},order{};
+        std::optional<std::ifstream> flash;
         std::optional<std::vector<std::uint8_t>> authenticated;
         std::uint64_t length()const{return authenticated?authenticated->size():source->size;}
         int priority{-1};std::optional<unsigned> inherited_priority;unsigned request_priority{};
         std::function<std::int64_t()> operation;
         std::optional<std::int64_t> result;
-        bool retire{};
+        bool retire{},stick_partition{};
         bool busy() const {return bool(operation)||result.has_value();}
     };
     struct Directory {std::vector<std::filesystem::path> files;std::vector<Entry> disc;std::size_t index{};bool umd{};};
     Kernel& kernel_;
     Content* content_;
     std::filesystem::path memory_stick_;
+    std::filesystem::path flash_root_;
     std::vector<unsigned> memory_stick_callbacks_;
+    unsigned controller_counters_[4]{};
     unsigned next_fd_{3};
     unsigned savedata_status_{},savedata_request_{},savedata_size_{},savedata_mode_{};
     unsigned update_savedata();
@@ -35,6 +39,7 @@ private:
     std::map<unsigned,Directory> directories_;
     std::map<std::string,std::size_t> paths_;
     std::string absolute_path(std::string value) const;
+    std::filesystem::path mounted_path(const std::string& name) const;
     std::int64_t change_directory(std::string value);
     std::string path(std::string value) const;
     std::int64_t open(const std::string& name,unsigned flags,unsigned reserved=0);

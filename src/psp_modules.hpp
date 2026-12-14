@@ -8,12 +8,13 @@ struct PrxFunction {
     unsigned version,attributes,nid,address;
 };
 std::vector<PrxFunction> prx_functions(const psprecomp::GuestMemory& memory,
-                                       const psprecomp::PspModuleInfo& module);
+                                       const psprecomp::PspModuleInfo& module,bool variables_only=false);
 
 class UtilityModules {
 public:
     explicit UtilityModules(Kernel& kernel);
-    void bind_disc(std::function<std::string(std::string_view)> digest);
+    void bind_disc(std::function<std::string(std::string_view)> digest,
+                   std::function<void(bool)> firmware_transition={},std::function<void()> firmware_unload={});
     bool audio_codec() const {return audio_started_||(loaded(0x300)&&!video_only_);}
     void provide(unsigned id,std::string name,std::function<void()> load,std::function<void()> unload);
     bool loaded(unsigned id) const;

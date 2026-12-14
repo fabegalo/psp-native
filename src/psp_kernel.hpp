@@ -39,6 +39,7 @@ public:
     psprecomp::GuestMemory& memory;
     bool exited{};
     bool interrupts_enabled{true};
+    bool volatile_locked{};
     bool dispatch_enabled() const {return dispatch_enabled_;}
     std::uint64_t ticks{};
     std::vector<std::string> hle_names;std::vector<std::uint64_t> hle_calls;  // per bound import, in bind order
@@ -49,8 +50,11 @@ public:
     unsigned pll_mhz{222},cpu_mhz{222},bus_mhz{111};
     std::uint64_t power_idle_tick{};
 private:
+    friend class AotModules;
+    std::map<unsigned,unsigned> prx_targets_;
+    static void prx_jump(psprecomp::Runtime&,psprecomp::AllegrexContext&);
     enum class State { Dormant, Ready, Running, Waiting, Dead };
-    enum class Wait { None=0, Sleep=1, Delay=2, Semaphore=3, Event=4, Mailbox=5, FixedPool=7, ThreadEnd=9, Device=-1 };
+    enum class Wait { None=0, Sleep=1, Delay=2, Semaphore=3, Event=4, Mailbox=5, FixedPool=7, ThreadEnd=9, LwMutex=14, Device=-1 };
     struct WaitState {
         Wait type{};unsigned id{},count{},mode{},out{},timeout{};std::uint64_t due{};bool callbacks{};
         std::function<std::optional<unsigned>()> poll;
@@ -85,6 +89,9 @@ private:
     struct Mailbox { unsigned attributes{}; std::deque<unsigned> messages; };
     std::map<unsigned, unsigned> free_;
     std::map<unsigned, std::pair<unsigned,unsigned>> blocks_;
+    std::map<unsigned, std::pair<unsigned,unsigned>> prx_blocks_;
+    std::map<unsigned,unsigned> lwmutexes_; // kernel UID -> guest work area
+    std::deque<unsigned> system_events_; // newest handler first
     std::map<unsigned, Thread> threads_;
     std::map<unsigned, Semaphore> semaphores_;
     std::map<unsigned, Event> events_;
@@ -98,7 +105,9 @@ private:
     std::uint64_t order_{};
     std::chrono::steady_clock::time_point epoch_{std::chrono::steady_clock::now()},next_observation_{};
     static void idle_sleep(std::uint64_t microseconds);  // host sleep while every guest thread waits
-    unsigned new_thread(std::string name, unsigned entry, unsigned priority, unsigned stack_size, unsigned attributes);
+    unsigned new_thread(std::string name, unsigned entry, unsigned priority, unsigned stack_size, unsigned attributes,
+                        unsigned stack_partition=2);
+    unsigned allocate_firmware(unsigned partition,unsigned size,unsigned alignment,bool high);
     void start(unsigned id, unsigned size, unsigned pointer);
     void reserve(unsigned first, unsigned size);
     void schedule(bool rotate=false);

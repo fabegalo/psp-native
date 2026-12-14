@@ -1,0 +1,141 @@
+--- a/include/psprecomp/elf32.hpp
++++ b/include/psprecomp/elf32.hpp
+@@ -50,6 +50,11 @@
+     std::uint32_t stub_top{};
+     std::uint32_t stub_end{};
+     std::uint32_t address{};
++};
++
++struct PspVariableOperand {
++    std::string library;
++    std::uint32_t nid, site, kind;
+ };
+ 
+ struct PspImport {
+@@ -105,6 +110,8 @@
+ 
+     [[nodiscard]] std::optional<PspModuleInfo> find_module_info(
+         const GuestMemory &memory, std::uint32_t load_base = kDefaultPspUserLoadBase) const;
++    [[nodiscard]] std::vector<PspVariableOperand> variable_operands(
++        const GuestMemory &memory, const PspModuleInfo &module, std::uint32_t base) const;
+     [[nodiscard]] std::vector<PspImport> scan_imports(const GuestMemory &memory,
+                                                       const PspModuleInfo &module) const;
+     [[nodiscard]] std::uint32_t read_word_at_vaddr(std::uint32_t address) const;
+--- a/src/elf32.cpp
++++ b/src/elf32.cpp
+@@ -6,6 +6,7 @@
+ #include <cstring>
+ #include <fstream>
+ #include <limits>
++#include <set>
+ 
+ namespace psprecomp {
+ namespace {
+@@ -461,6 +462,52 @@
+     };
+ }
+ 
++std::vector<PspVariableOperand> Elf32Image::variable_operands(
++    const GuestMemory &memory, const PspModuleInfo &module, std::uint32_t base) const {
++    std::vector<PspVariableOperand> result;
++    std::set<std::uint32_t> sites;
++    auto check = [&](std::uint32_t addr, std::uint32_t bytes) {
++        for (const auto &seg : segments()) {
++            const auto offset = addr - base - seg.vaddr;
++            if (seg.type == 1 && offset < seg.memory_size && bytes <= seg.memory_size - offset &&
++                !(addr & 3u) && memory.contains(addr, bytes)) return;
++        }
++        throw Error("Invalid PRX variable table or site at " + hex32(addr));
++    };
++    if (!is_psp_prx()) return result;
++    for (auto p = module.stub_top; p < module.stub_end;) {
++        check(p, 20);
++        const auto bytes = std::max(20u, memory.load8(p + 8) * 4u);
++        if (bytes > module.stub_end - p) throw Error("Invalid import descriptor");
++        const auto count = memory.load8(p + 9);
++        if (count) {
++            if (bytes < 24) throw Error("Missing PRX variable table");
++            check(p, bytes);
++            const auto library = memory.read_c_string(memory.load32(p), 128);
++            auto table = memory.load32(p + 20);
++            check(table, count * 8u);
++            for (unsigned i = 0; i < count; ++i, table += 8) {
++                const auto nid = memory.load32(table + 4);
++                for (auto ref = memory.load32(table); ; ref += 4) {
++                    check(ref, 4);
++                    const auto word = memory.load32(ref);
++                    if (!word) break;
++                    const auto kind = word >> 26;
++                    const auto site = (word & 0x03ffffffu) * 4;
++                    check(site, 4);
++                    const auto op = memory.load32(site) >> 26;
++                    if (!((kind == 5 && op == 15) || (kind == 6 && (op == 9 || op == 35))))
++                        throw Error("Unsupported variable relocation at " + hex32(site));
++                    if (!sites.insert(site).second) throw Error("Duplicate PRX variable operand");
++                    result.push_back({library, nid, site, kind});
++                }
++            }
++        }
++        p += bytes;
++    }
++    return result;
++}
++
+ std::vector<PspImport> Elf32Image::scan_imports(const GuestMemory &memory, const PspModuleInfo &module) const {
+     std::vector<PspImport> imports;
+     std::uint32_t cursor = module.stub_top;
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -84,8 +84,14 @@
+     return "ctx.gpr[" + std::to_string(index) + "]";
+ }
+ 
++// AOT emits only the selected immediate as a load. The PRX linker fixes it before activation.
++std::set<std::uint32_t> variable_sites;
++
+ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t pc) {
+-    const auto imm = static_cast<std::int32_t>(d.immediate);
++    const auto operand = variable_sites.count(pc) ?
++        "rt.memory().load16(" + psprecomp::hex32(pc) + "u)" : std::string{};
++    const auto imm = operand.empty() ? std::to_string(static_cast<std::int32_t>(d.immediate)) :
++        "static_cast<std::int16_t>(" + operand + ")";
+     const auto uimm = static_cast<std::uint16_t>(d.immediate);
+     std::ostringstream out;
+     using K = psprecomp::OpcodeKind;
+@@ -117,7 +123,7 @@
+     case psprecomp::OpcodeKind::Andi: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " & " << uimm << "u);\n"; break;
+     case psprecomp::OpcodeKind::Ori: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " | " << uimm << "u);\n"; break;
+     case psprecomp::OpcodeKind::Xori: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " ^ " << uimm << "u);\n"; break;
+-    case psprecomp::OpcodeKind::Lui: out << "    ctx.set_gpr(" << d.rt << ", " << uimm << "u << 16u);\n"; break;
++    case psprecomp::OpcodeKind::Lui: out << "    ctx.set_gpr(" << d.rt << ", " << (operand.empty() ? std::to_string(uimm) + "u" : "static_cast<std::uint32_t>(" + operand + ")") << " << 16u);\n"; break;
+     case psprecomp::OpcodeKind::Add:
+         out << "    { const bool signed_ok = ctx.execute_signed_add(" << d.rd << "u, " << d.rs << "u, " << d.rt
+             << "u);\n"
+@@ -1232,7 +1238,12 @@
+     psprecomp::GuestMemory memory;
+     (void)elf.load_and_relocate(memory, load_base);
+     std::vector<psprecomp::PspImport> imports;
+-    if (const auto module = elf.find_module_info(memory, load_base)) imports = elf.scan_imports(memory, *module);
++    variable_sites.clear();
++    if (const auto module = elf.find_module_info(memory, load_base)) {
++        imports = elf.scan_imports(memory, *module);
++        for (const auto &ref : elf.variable_operands(memory, *module, load_base))
++            variable_sites.insert(ref.site);
++    }
+ 
+     std::ofstream out(output_path);
+     if (!out) throw psprecomp::Error("Cannot create generated source");
+@@ -1500,7 +1511,12 @@
+     psprecomp::GuestMemory memory;
+     (void)elf.load_and_relocate(memory, load_base);
+     std::vector<psprecomp::PspImport> imports;
+-    if (const auto module = elf.find_module_info(memory, load_base)) imports = elf.scan_imports(memory, *module);
++    variable_sites.clear();
++    if (const auto module = elf.find_module_info(memory, load_base)) {
++        imports = elf.scan_imports(memory, *module);
++        for (const auto &ref : elf.variable_operands(memory, *module, load_base))
++            variable_sites.insert(ref.site);
++    }
+     std::set<std::uint32_t> import_stubs;
+     for (const auto &import : imports) import_stubs.insert(import.stub_address);
+     const auto program = psprecomp::analyze_program(elf, memory, load_base);

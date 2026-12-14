@@ -1,5 +1,6 @@
 #include "fixture_elf.hpp"
 #include "psp_ge.hpp"
+#include <bit>
 #include <cstdlib>
 #include <iostream>
 #include <source_location>
@@ -32,6 +33,15 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
     }
     constexpr unsigned list=0x08900000,vertices=0x08901000,depth=0x18000;
     unsigned cursor=list;auto command=[&](unsigned op,unsigned value){memory.store32(cursor,(op<<24)|(value&0xffffff));cursor+=4;};
+    constexpr unsigned context=0x08904000;
+    memory.store32(context+40,0xdeadbeef);
+    require(call(0x438A385A,{context+1})==0x80000103);
+    require(call(0x438A385A,{context})==0);
+    require(memory.load32(context+40)==0xdeadbeef&&memory.load32(context+0x50)==0x10000000);
+    memory.store32(context+0x50,0x10080000);
+    require(call(0x0BF608FB,{context})==0&&call(0xDC93CFEF,{0x10})==0x80000);
+    memory.store32(context+0x50,0x10000000);
+    require(call(0x0BF608FB,{context})==0&&call(0xDC93CFEF,{0x10})==0);
     command(0xf6,0xff);command(0xf7,0xff);command(0xf0,0x123456);command(0xf8,0x78);
     command(15,0);command(12,0);memory.dcache_range(list,cursor-list,true,false);
     const auto no_handler=call(0xAB49E76A,{list,0,0,0});
@@ -162,6 +172,17 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
     if(const char* v=std::getenv("PSP_NATIVE_VULKAN");v&&std::string_view(v)=="1")require(ge.vulkan_batches()>=12);
 #endif
     // Exercise DECAL, BLEND and ADD in batches large enough to reach the GPU.
+    // With max level zero, all four mip modes collapse to their texel filter.
+    for(unsigned mode:{4u,5u,6u,7u}){
+        auto sample=[&](unsigned min){
+            command(0xc6,min|((mode&1)<<8));command(0x21,0);command(0x24,0);command(0x23,0);
+            command(1,vertices&0xffffff);command(4,(4<<16)|4);submit();
+            return memory.device_load32(0x04000000+4*pixel);
+        };
+        const auto plain=sample(mode&1);
+        require(sample(mode)==plain);
+    }
+    command(0xc6,0x101);
     command(0xca,0x7139b4);command(0x21,0);command(0x24,0);command(0x23,0);
     for(unsigned function:{1u,2u,4u})for(unsigned flags:{0u,0x100u,0x10000u,0x10100u}){
         command(0xc9,function|flags);
@@ -171,6 +192,24 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
 #ifdef PSP_NATIVE_VULKAN
     if(const char* v=std::getenv("PSP_NATIVE_VULKAN");v&&std::string_view(v)=="1")require(ge.vulkan_batches()>=24);
 #endif
+    // A flat cubic surface with uniformly spaced control points covers
+    // the same rectangle at each subdivision level.
+    for(unsigned i=0;i<16;++i){
+        const auto p=vertices+20*i;
+        memory.store32(p,0);memory.store32(p+4,0);
+        memory.store32(p+8,std::bit_cast<unsigned>(float(i%4)*8));
+        memory.store32(p+12,std::bit_cast<unsigned>(float(i/4)*8));
+        memory.store32(p+16,0);
+    }
+    memory.dcache_range(vertices,320,true,false);
+    command(0x12,0x800183);command(0x1e,0);command(0x55,0x654321);command(0x58,0xff);
+    command(0x1d,0);command(0x22,0);command(0x37,0);
+    for(unsigned div:{1u,4u}){
+        const auto before=ge.triangles;
+        command(0x36,div|(div<<8));command(1,vertices&0xffffff);command(5,0x404);submit();
+        require(ge.triangles==before+2*div*div);
+        require((memory.device_load32(0x04000000+4*(12*64+12))&0xffffff)==0x654321);
+    }
     // A stalled list must not prevent the controller register from changing.
     call(0xAB49E76A,{list,list,UINT32_MAX,0});require(call(0xB77905EA,{0x800})==0x1000);
     return memory.vram_bytes();

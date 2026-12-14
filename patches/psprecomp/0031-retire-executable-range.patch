@@ -1,0 +1,28 @@
+--- a/include/psprecomp/guest_memory.hpp
++++ b/include/psprecomp/guest_memory.hpp
+@@ -58,6 +58,7 @@
+         return address & 0x1FFFFFFFu;
+     }
+     [[nodiscard]] bool contains(std::uint32_t address, std::size_t length = 1u) const noexcept;
++    void unprotect_executable(std::uint32_t address, std::size_t length);
+     void protect_executable(std::uint32_t address, std::size_t length);
+     void enable_data_cache();
+     void cache_operation(std::uint32_t operation,std::uint32_t address);
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -545,6 +545,15 @@
+     if (overlaps_code(address, length))
+         throw Error("Unprepared executable write at " + hex32(address) + "; offline code variant required");
+ }
++void GuestMemory::unprotect_executable(std::uint32_t address, std::size_t length) {
++    const auto first = canonical(address);
++    const auto it = std::find_if(protected_code_.begin(), protected_code_.end(),
++        [&](const ProtectedCode &range) { return range.first == first && range.end - first == length; });
++    if (it == protected_code_.end()) throw Error("Unknown executable protection");
++    protected_code_.erase(it);
++    // Retain conservative page flags. They only select the exact range check
++    // and can be shared by an adjacent image or a still-guarded alias.
++}
+ void GuestMemory::protect_executable(std::uint32_t address, std::size_t length) {
+     const auto first = canonical(address);
+     if (first < kPhysicalBase || !contains(first, length) || length > bytes_.size())

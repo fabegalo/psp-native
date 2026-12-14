@@ -189,6 +189,25 @@ The same approval covers shared HLE for the required kernel and VSH services
 behind the original AOT dialog, PAF and slot-selection logic. Protected writes
 remain unavailable until verified.
 
+### A15: independent offline AOT modules
+
+The maintainer approved independent Windows DLLs and corresponding Linux and
+macOS shared libraries for original PRX code. Use a versioned C interface with
+verified source, load address, artifact and runtime compatibility identities.
+Firmware artifacts are reusable across games. A single PSPRecomp runtime owns
+dispatch, guest memory, kernel, GE, Media Engine and HLE. Resolve guest exports
+by library and NID, retire mappings before unloading and reject stale handles.
+Preparation stays offline. Qualify savedata first, followed by XMB and the
+firmware/game transition. No host inherits another host's qualification.
+
+The independent host is currently opt-in. `scripts/psp.py prepare-prx`
+prepares each original at a specified guest base. `check-prx` rechecks the
+cache without compiling. For the savedata probe, supply `utility.prx` first,
+additional `--prx BASE PATH` pairs from the same F0, `--guest` with the
+prepared game directory and `--savedata-catalog` with its UMD catalog entry.
+This executes firmware against a mapped game ELF and isolated Memory Stick.
+It does not run the game's code or qualify the interactive session.
+
 ### A13: shared kernel startup services
 
 On 2026-12-13 the maintainer authorized extending shared kernel HLE for

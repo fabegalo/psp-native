@@ -1,0 +1,318 @@
+#include "aot_module.hpp"
+#include <algorithm>
+#include "fixture_elf.hpp"
+#include "psprecomp/common.hpp"
+#include "psprecomp/sha256.hpp"
+#include "psp_devices.hpp"
+#include "psp_ge.hpp"
+#include "psp_storage.hpp"
+#include "psp_media.hpp"
+#include "psp_mpeg.hpp"
+#include "psp_sas.hpp"
+#ifdef _WIN32
+#include "psp_audio.hpp"
+#include "host_window.hpp"
+#include "psp_controls.hpp"
+#include "psp_display.hpp"
+#endif
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
+template<class F> void reject(F f){
+    try{f();}catch(const psprecomp::Error&){return;}
+    throw std::runtime_error("Invalid AOT input accepted");
+}
+}
+#ifdef _WIN32
+int wmain(int argc,wchar_t** argv){
+#else
+int main(int argc,char** argv){
+#endif
+    try{
+        using namespace pspnative;
+        const bool cycle=argc>1&&std::filesystem::path(argv[1])=="--cycle";
+        const bool savedata=argc>1&&std::filesystem::path(argv[1])=="--savedata";
+        const bool start=savedata||cycle||(argc>1&&std::filesystem::path(argv[1])=="--start");
+        int first_arg=start?3:1;
+        std::filesystem::path guest;
+        unsigned base=psprecomp::kDefaultPspUserLoadBase;
+        if(argc>first_arg+3&&std::filesystem::path(argv[first_arg])=="--guest"){
+            guest=argv[first_arg+1];
+            require(psprecomp::sha256_file(guest)==std::filesystem::path(argv[first_arg+2]).string(),"Guest source mismatch");
+            base=static_cast<unsigned>(std::stoul(std::filesystem::path(argv[first_arg+3]).string(),nullptr,0));
+            first_arg+=4;
+        }
+        const int sfo=first_arg;
+        if(savedata){
+            require(argc>first_arg+10&&std::filesystem::path(argv[first_arg])=="--sfo","Expected SFO metadata and isolated storage");
+            first_arg+=10;
+        }
+        if(argc<=first_arg||(argc-first_arg)%5)throw std::runtime_error("Expected PRX, library, source hash, library hash and base per module");
+        std::vector<AotArtifact> artifacts;
+        for(int i=first_arg;i<argc;i+=5){
+            auto text=[&](int offset){return std::filesystem::path(argv[i+offset]).string();};
+            artifacts.push_back({argv[i],argv[i+1],text(2),text(3),static_cast<unsigned>(std::stoul(text(4),nullptr,0))});
+        }
+        psprecomp::Runtime runtime;
+        auto game=guest.empty()?psprecomp::Elf32Image::from_bytes(fixture_elf()):psprecomp::Elf32Image::from_file(guest);
+        if(guest.empty())game.load_into(runtime.memory());
+        else{
+            const auto reloc=game.load_and_relocate(runtime.memory(),base);
+            require(!reloc.invalid&&!reloc.unsupported,"Guest relocation failed");
+            std::cout<<"Guest ELF mapped without executing game code\n";
+        }
+        runtime.memory().enable_data_cache();
+        Kernel kernel(runtime,game,base);
+        std::optional<Content> disc;
+        std::optional<StorageServices> storage;
+        std::string title;
+        if(savedata){
+            disc.emplace(std::filesystem::path(argv[sfo+8]));
+            storage.emplace(kernel,&*disc,std::filesystem::path(argv[sfo+9]));
+            auto text=[&](int offset){return std::filesystem::path(argv[sfo+offset]).string();};
+            title=text(1);
+            require(title.size()==9,"Unexpected disc ID length");
+            const auto info=kernel.allocate(256,256,true);
+            require(info!=0,"No memory for GameInfo");
+            auto& mem=runtime.memory();
+            mem.zero(info,256);
+            auto field=[&](unsigned offset,unsigned capacity,std::string value){
+                require(value.size()<capacity,"Invalid GameInfo field");
+                for(char ch:value)mem.store8(info+offset++,ch);
+            };
+            mem.store32(info,220);
+            mem.store32(info+4,0x100); // SFO fields present
+            field(68,16,title);
+            mem.store32(info+84,std::stoul(text(2)));
+            field(88,8,text(3));
+            field(180,16,text(4));
+            field(196,8,text(5));
+            mem.store32(info+212,std::stoul(text(6)));
+            mem.store32(info+216,std::stoul(text(7)));
+            kernel.bind("SysMemForKernel",0xEF29061C,"sceKernelGetGameInfo",[&kernel,info]{kernel.result(info);});
+        }
+        UtilityModules services(kernel);
+        MediaServices media(kernel,services);
+        SasServices sas(kernel,services);
+        MpegServices mpeg(kernel,services);
+        DeviceServices devices(kernel,disc.has_value());
+#ifdef _WIN32
+        AudioServices audio(kernel);
+        HostWindow window;
+        ControllerServices controller(kernel,window);
+        DisplayServices display(kernel,window);
+#endif
+        GeServices ge(kernel,false,1,false);
+        const auto initial=runtime.function_count();
+        AotModules modules(kernel);
+        // The utility owns this lock during an actual dialog. For isolated
+        // module cycles the caller reserves partition 5 through the same HLE.
+        const bool reserve_volatile=!savedata&&std::any_of(artifacts.begin(),artifacts.end(),
+            [](const auto& a){return a.base>=0x08400000&&a.base<0x08800000;});
+        auto volatile_call=[&](unsigned nid){
+            auto& cpu=runtime.cpu();
+            cpu.gpr[4]=cpu.gpr[5]=cpu.gpr[6]=0;
+            runtime.invoke_import("sceSuspendForUser",nid,cpu);
+            require(cpu.gpr[2]==0,"Volatile partition request failed");
+        };
+        if(reserve_volatile)volatile_call(0x3E0271D3);
+        auto bad=artifacts.front();
+        bad.library_hash[0]^=1;
+        reject([&]{modules.load(bad);});
+        bad=artifacts.front();bad.base+=0x1000;
+        reject([&]{modules.load(bad);});
+        require(runtime.function_count()==initial,"Failed load changed dispatch");
+        const auto first=modules.load(artifacts.front());
+        const auto pc=modules.entry(first);
+        require(runtime.has_function(pc),"Missing PRX entry");
+        const auto output=kernel.allocate(256,256,true);
+        require(output!=0,"No room for query result");
+        auto query=[&]{
+            auto& cpu=runtime.cpu();
+            cpu.gpr[4]=pc;
+            cpu.gpr[5]=0;
+            cpu.gpr[6]=output;
+            runtime.invoke_import("SysMemUserForUser",0x2A3E5280,cpu);
+            return cpu.gpr[2];
+        };
+        const bool user_visible=pc>=0x08400000;
+        require(query()==(user_visible?0:0x800200d3u),"Incorrect PRX memory visibility");
+        const auto block=user_visible?runtime.memory().load32(output):0;
+        reject([&]{modules.load(artifacts.front());});
+        reject([&]{runtime.memory().store32(pc,0);});
+        modules.unload(first);
+        require(query()==(user_visible?0x800200cbu:0x800200d3u),"PRX memory block survived unload");
+        require(!runtime.has_function(pc)&&runtime.function_count()==initial,"Stale dispatch after unload");
+        runtime.memory().store32(pc,0);
+        if(savedata){
+            std::map<std::string,AotArtifact> files;
+            const auto flash=artifacts.front().image.parent_path().parent_path();
+            require(flash.filename()=="F0","Expected a common firmware root");
+            storage->mount_flash(flash);
+            for(const auto& a:artifacts){
+                const auto path=a.image.lexically_relative(flash);
+                require(!path.empty()&&*path.begin()!="..","Mixed firmware roots");
+                require(files.emplace("flash0:/"+path.generic_string(),a).second,"Duplicate firmware path");
+            }
+            modules.bind_firmware(services,std::move(files));
+            artifacts.resize(1); // The firmware requests its own dependencies.
+        }
+        std::vector<unsigned> ids;
+        for(const auto& a:artifacts){
+            const auto id=modules.load(a);
+            require(id!=first&&runtime.has_function(modules.entry(id)),"Stale PRX generation");
+            ids.push_back(id);
+        }
+        const auto links=modules.link();
+        if(user_visible)require(query()==0&&runtime.memory().load32(output)!=block,"Stale memory block UID");
+        kernel.release(output,256);
+        const auto missing=modules.unresolved();
+        std::map<std::string,unsigned> counts;
+        for(const auto& [lib,nid]:missing)++counts[lib];
+        std::cout<<"Resident PRXs="<<ids.size()<<" linked stubs="<<links<<" unbound NIDs="<<missing.size()<<"\n";
+        for(const auto& [name,count]:counts)std::cout<<name<<" unbound="<<count<<"\n";
+        if(start){
+            // Isolated diagnostic thread, using the same options as Kernel::boot.
+            const auto count=std::stoul(std::filesystem::path(argv[2]).string());
+            require(count&&count<=ids.size(),"Invalid startup count");
+            for(unsigned step=0;step<(cycle?2*count:count);++step){
+                const bool starting=step<count;
+                const auto i=starting?step:2*count-step-1;
+                const auto deadline=kernel.now()+5000000;
+                kernel.pump=[&,deadline]{
+#ifdef _WIN32
+                    window.pump();audio.pump();controller.pump();display.pump();
+                    if(window.closing())runtime.stop("Host requested close");
+#endif
+                    ge.pump();
+                    if(storage)storage->pump();
+                    if(kernel.now()>deadline)runtime.stop("PRX probe timeout");
+                };
+                std::cout<<(starting?"Starting":"Stopping")<<" PRX at "<<psprecomp::hex32(modules.entry(ids[i]))<<std::endl;
+                modules.begin(ids[i],starting,32,256*1024,0x80000000);
+                kernel.tick();
+                reject([&]{modules.unload(ids[i]);});
+                runtime.run(runtime.cpu().pc,1000000);
+                auto result=modules.finish(ids[i]);
+                if(!result)throw std::runtime_error(runtime.stop_reason()+" pc="+psprecomp::hex32(runtime.cpu().pc));
+                std::cout<<(starting?"module_start":"module_stop")<<" returned "<<*result<<" ("<<runtime.stop_reason()<<")\n";
+                if(*result!=0||runtime.stop_reason()!="All PSP threads exited")return 1;
+            }
+            if(savedata){
+                const auto pc=modules.resolve("sceUtility",0x50C4CD57);
+                require(pc&&runtime.has_function(pc),"No original savedata export");
+                const auto request=kernel.allocate(2048);
+                require(request!=0,"Cannot allocate savedata request");
+                auto& mem=runtime.memory();
+                mem.zero(request,2048);
+                mem.store32(request,1536);
+                for(unsigned i=0;i<4;++i)mem.store32(request+12+4*i,32);
+                mem.store32(request+48,4); // LISTLOAD, isolated diagnostic input.
+                mem.store32(request+0x5ec,1); // Version 1 request has no title key.
+                auto field=[&](unsigned offset,std::string_view value){
+                    for(char ch:value)mem.store8(request+offset++,ch);
+                };
+                field(60,title);field(76,"00");field(1536,"00");field(100,"DATA.BIN");
+                mem.store32(request+96,request+1536);
+                mem.store32(request+116,request+1600);mem.store32(request+120,448);
+                // Act as the application's caller. All status, drawing,
+                // selection and shutdown logic remain in the original PRXs.
+                const auto caller=kernel.allocate(256);
+                require(caller!=0,"No room for probe return address");
+                static std::function<void()> poll;
+                runtime.register_function(caller,[](auto&,auto&){poll();},"savedata probe caller");
+                const auto status=modules.resolve("sceUtility",0x8874DBE0);
+                const auto update=modules.resolve("sceUtility",0xD4B95FFB);
+                const auto shutdown=modules.resolve("sceUtility",0x9790B33C);
+                require(status&&update&&shutdown,"Incomplete savedata exports");
+                unsigned next=pc,last=~0u;
+                bool closing=false,completed=false;
+                poll=[&]{
+                    if(!next){
+                        next=status;
+                        runtime.cpu().gpr[31]=caller;
+#ifdef _WIN32
+                        runtime.invoke_import("sceDisplay",0x984C27E7,runtime.cpu());
+#else
+                        kernel.delay(16683);
+#endif
+                        return;
+                    }
+                    const auto call=next;
+                    kernel.invoke(call,call==pc?request:call==update?1:0,0,0,[&,call](unsigned value){
+                        next=0;
+                        if(call!=status){
+                            if(value)runtime.stop("Savedata export failed "+psprecomp::hex32(value));
+                            return;
+                        }
+                        if(value!=last)std::cout<<"Original savedata status "<<value<<std::endl;
+                        last=value;
+                        if(value==2)next=update;
+                        else if(value==3&&!closing){next=shutdown;closing=true;}
+                        else if(value==0&&closing){completed=true;runtime.stop("Savedata shutdown complete");}
+                        else if(value>4)runtime.stop("Unexpected savedata status");
+                    });
+                };
+                kernel.boot(caller,"");
+#ifdef _WIN32
+                auto display_call=[&](unsigned nid,unsigned a,unsigned b,unsigned c){
+                    auto& cpu=runtime.cpu();
+                    cpu.gpr[4]=a;cpu.gpr[5]=b;cpu.gpr[6]=c;cpu.gpr[7]=0;cpu.gpr[31]=caller;
+                    runtime.invoke_import("sceDisplay",nid,cpu);
+                    require(!cpu.gpr[2],"Probe framebuffer setup failed");
+                };
+                display_call(0x0E20F177,0,480,272);
+                display_call(0x289D82FE,0x04000000,512,3);
+                // Utility draws into the application's current render target.
+                // Scanout alone does not initialize the GE.
+                const auto list=kernel.allocate(256);
+                require(list!=0,"No room for application GE state");
+                unsigned cursor=list;
+                for(unsigned word:{0x9c000000u,0x9d040200u,0xd2000003u,
+                                   0x15000000u,0x16000000u|479u|(271u<<10),
+                                   0xd4000000u,0xd5000000u|479u|(271u<<10),0x0f000000u,0x0c000000u}){
+                    mem.store32(cursor,word);cursor+=4;
+                }
+                mem.dcache_range(list,cursor-list,true,false);
+                auto& cpu=runtime.cpu();
+                cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;cpu.gpr[31]=caller;
+                runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);
+                require(cpu.gpr[2]<0x80000000,"Application GE setup failed");
+                ge.pump();ge.drain();
+                kernel.release(list,256);
+#endif
+                runtime.cpu().gpr[28]=modules.global_pointer(ids.front());
+                std::cout<<"Original sceUtilitySavedataInitStart at "<<psprecomp::hex32(pc)<<std::endl;
+                do{runtime.run(runtime.cpu().pc,1000000);}while(modules.service_request());
+                std::cout<<"GE lists="<<ge.completed_lists<<" draws="<<ge.draws<<" triangles="<<ge.triangles
+                         <<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<std::endl;
+                std::cout<<"Last storage request: "<<storage->last_open<<'\n';
+#ifdef _WIN32
+                std::cout<<"Display nonzero frames="<<display.nonzero_frames<<" changed="<<display.changed_images<<" presented="<<display.presentations<<'\n';
+                if(completed&&!display.nonzero_frames)throw std::runtime_error("Savedata closed without visible output");
+                if(const auto* path=_wgetenv(L"PSP_NATIVE_CAPTURE_DIR");path&&*path&&display.nonzero_frames&&std::wstring_view(path)!=L"none")
+                    window.capture(path);
+#endif
+                std::cout<<runtime.stop_reason()<<" pc="<<psprecomp::hex32(runtime.cpu().pc)<<std::endl;
+                std::cout<<"Savedata result "<<psprecomp::hex32(mem.load32(request+28))<<std::endl;
+                return completed&&mem.load32(request+28)==0x80110307?0:1;
+            }
+            if(!cycle)return 0;
+        }
+        for(auto it=ids.rbegin();it!=ids.rend();++it){
+            try{modules.unload(*it);}
+            catch(const psprecomp::Error& e){
+                if(!links||std::string_view(e.what())!="PRX still imported")throw;
+                require(runtime.has_function(modules.entry(*it)),"Referenced PRX was detached");
+                std::cout<<"Verified dependent PRX blocks unloading\n";
+                break;
+            }
+        }
+        if(!links)require(runtime.function_count()==initial,"Teardown left dispatch entries");
+        if(reserve_volatile&&runtime.function_count()==initial)volatile_call(0xA569E425);
+        std::cout<<"Verified independent AOT registration, collision rejection, unload and reload\n";
+        return 0;
+    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}

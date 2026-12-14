@@ -55,7 +55,7 @@ int main() {
         memory.store32(data+8,52);cpu.gpr[5]=data+8;runtime.invoke_import("ThreadManForUser",0xA66B0120,cpu);
         require(cpu.gpr[2]==0&&memory.load32(data+12)==0x7763&&memory.load32(data+44)==0x200);
         require(memory.load32(data+48)==1&&memory.load32(data+52)==3&&memory.load32(data+56)==0);
-        cpu.gpr[4]=data;cpu.gpr[5]=0x08804000;cpu.gpr[6]=16;cpu.gpr[7]=4096;cpu.gpr[8]=0;cpu.gpr[9]=0;
+        cpu.gpr[4]=data;cpu.gpr[5]=0x08804000;cpu.gpr[6]=16;cpu.gpr[7]=512;cpu.gpr[8]=0;cpu.gpr[9]=0;
         runtime.invoke_import("ThreadManForUser",0x446D8DE6,cpu);const auto child=cpu.gpr[2];require(child<0x80000000);
         runtime.invoke_import("Kernel_Library",0x092968F4,cpu);require(cpu.gpr[2]==1);
         runtime.invoke_import("Kernel_Library",0xB55249D2,cpu);require(cpu.gpr[2]==0);
@@ -64,11 +64,12 @@ int main() {
         runtime.invoke_import("ThreadManForUser",0x3AD58B8C,cpu);require(cpu.gpr[2]==1);
         runtime.invoke_import("ThreadManForUser",0x3AD58B8C,cpu);require(cpu.gpr[2]==0);
         runtime.invoke_import("Kernel_Library",0xB55249D2,cpu);require(cpu.gpr[2]==1);
-        kernel.working_directory()="disc0:/NEW/";cpu.gpr[4]=child;cpu.gpr[5]=0;cpu.gpr[6]=0;
+        kernel.working_directory()="disc0:/NEW/";cpu.gpr[4]=child;cpu.gpr[5]=12;cpu.gpr[6]=data;
         runtime.invoke_import("ThreadManForUser",0xF475845D,cpu);require(psprecomp::runtime_thread_uid()!=child);
         cpu.gpr[4]=0;runtime.invoke_import("ThreadManForUser",0x27E22EC2,cpu);require(psprecomp::runtime_thread_uid()!=child);
         cpu.gpr[4]=1;runtime.invoke_import("ThreadManForUser",0x27E22EC2,cpu);
         require(psprecomp::runtime_thread_uid()==child&&kernel.working_directory()=="disc0:/PARENT/");
+        require(cpu.gpr[4]==12&&memory.load32(cpu.gpr[5])==0x7763&&cpu.gpr[5]==cpu.gpr[29]+64);
         cpu.gpr[4]=data;cpu.gpr[5]=0;cpu.gpr[6]=0;cpu.gpr[7]=1;
         runtime.invoke_import("ThreadManForUser",0xD6DA4BA1,cpu);const auto semaphore=cpu.gpr[2];
         cpu.gpr[4]=semaphore;cpu.gpr[5]=1;cpu.gpr[6]=0;
@@ -103,6 +104,8 @@ int main() {
         }
         cpu.gpr[4]=0x03090500;runtime.invoke_import("SysMemUserForUser",0xEBD5C3E6,cpu);
         require(!runtime.stopped()&&cpu.gpr[2]==0&&kernel.compiled_sdk==0x03090500);
+        runtime.invoke_import("SysMemUserForUser",0xFC114573,cpu);
+        require(cpu.gpr[2]==kernel.compiled_sdk);
         cpu.gpr[4]=0x03080000;runtime.invoke_import("SysMemUserForUser",0x342061E5,cpu);
         require(runtime.stopped()&&kernel.compiled_sdk==0x03090500);
         std::cout<<"Thread-local ABI, copied arguments, partition reuse and SDK variant validation passed\n";return 0;

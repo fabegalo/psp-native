@@ -22,14 +22,23 @@ if (-not (Test-Path -LiteralPath $sdk)) {
 }
 $revision = & git -C $sdk rev-parse HEAD
 if ($LASTEXITCODE -or $revision -ne $dependency.revision) { throw 'Incorrect PSPRecomp revision; existing checkout was preserved' }
-$complete = $true
+$current = @{}
 foreach ($property in $dependency.source_sha256.PSObject.Properties) {
-    if ((Source-Hash (Join-Path $sdk $property.Name)) -ne $property.Value) { $complete = $false }
+    $current[$property.Name] = Source-Hash (Join-Path $sdk $property.Name)
+}
+# Recognize a checkout at an earlier complete patch boundary. An early patch's
+# after-hash may already have been superseded by another patch on that file.
+$expected = $current.Clone()
+foreach ($property in $dependency.source_sha256.PSObject.Properties) { $expected[$property.Name] = $property.Value }
+$prefix = $dependency.patches.Count
+while ($prefix -gt 0 -and ($expected.Keys | Where-Object { $expected[$_] -ne $current[$_] })) {
+    --$prefix
+    foreach ($file in $dependency.patches[$prefix].files) { $expected[$file.path] = $file.before_sha256 }
 }
 foreach ($patch in $dependency.patches) {
     $patchPath = Join-Path $root $patch.path
     if ((Get-FileHash -LiteralPath $patchPath).Hash.ToLowerInvariant() -ne $patch.sha256) { throw 'Unverified SDK patch' }
-    if ($complete) { continue }
+    if ($prefix -gt 0) { --$prefix; continue }
     $applied = $true
     foreach ($file in $patch.files) {
         $digest = Source-Hash (Join-Path $sdk $file.path)
