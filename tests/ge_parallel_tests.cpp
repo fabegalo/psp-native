@@ -342,7 +342,9 @@ std::vector<std::uint8_t> transfer_hazards(unsigned lanes,const char* reads="dir
     std::vector<std::uint8_t> image_bytes(0x200000);memory.device_copy_out(vram,image_bytes);return image_bytes;
 }
 // One list over twice the GE thread's 4096-command pacing budget: thousands of overlapping blended sprites and
-// deferred triangles, whose order decides every pixel, rendered on the lanes across several paced groups.
+// deferred triangles, whose order decides every pixel, rendered on the lanes across several paced groups. The list
+// also alternates two framebuffers and samples lower rows of the current one while drawing above them, where the
+// lanes start.
 std::vector<std::uint8_t> paced_list(unsigned lanes,bool threaded,std::uint64_t& groups,const char* reads="direct"){
 #ifdef _WIN32
     _putenv_s("PSP_NATIVE_GE_READS",reads);
@@ -360,10 +362,20 @@ std::vector<std::uint8_t> paced_list(unsigned lanes,bool threaded,std::uint64_t&
     unsigned cursor=list,vertex=vertices;auto command=[&](unsigned op,unsigned value){memory.store32(cursor,(op<<24)|(value&0xffffff));cursor+=4;};
     command(0x15,0);command(0x16,511|(271<<10));command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0xd4,0);command(0xd5,511|(271<<10));
     command(0x10,0x080000);command(0x12,0x80011c);command(0x21,1);command(0xdf,0x32);  // source alpha, one minus source alpha, add
+    for(unsigned y=0;y<64;++y)for(unsigned x=0;x<64;++x)memory.device_store32(vram+0x110000+y*row+x*4,0x80000000u|((x*4)<<16)|((y*4)<<8)|((x^y)*4));
     for(unsigned i=0;i<draws;++i){
-        const unsigned hash=(i+1)*0x9e3779b9u,color=0x80000000u|(hash&0xffffff),x=(hash>>8)%96,y=(hash>>16)%96;
+        const unsigned hash=(i+1)*0x9e3779b9u,color=0x80000000u|(hash&0xffffff),x=(hash>>8)%96,y=(hash>>16)%200;
         const bool sprite=i%2;const unsigned count=sprite?2:3;
         const unsigned corners[3][2]{{x,y},{x+(sprite?33u:40u),y+(sprite?17u:3u)},{x+5,y+37}};
+        if(i%300==0)command(0x9c,(i/300)%2?0x88000:0);
+        // Textured sprites keep their columns in the batch arena; one follows every framebuffer switch.
+        if(i%25==0||i%500==250){  // a fixed patterned texture, or the current framebuffer's 64x64 texels at row 160
+            command(0xa0,i%500==250?((i/300)%2?0x88000:0)+160*row:0x110000);command(0xa8,0x040200);command(0xb8,0x0606);command(0xc3,3);command(0xc6,0);command(0xc7,0);command(0xc9,0x100);
+            command(0x1e,1);command(0x12,0x80011e);command(1,vertex&0xffffff);
+            const unsigned sx=i%500==250?200:x,sy=i%500==250?0:y;
+            for(const auto& [vx,vy,uv]:{std::array{sx,sy,0u},std::array{sx+64,sy+64,64u}}){memory.device_store16(vertex,uv);memory.device_store16(vertex+2,uv);memory.device_store32(vertex+4,0xffffffff);memory.device_store16(vertex+8,vx);memory.device_store16(vertex+10,vy);memory.device_store16(vertex+12,0);vertex+=16;}
+            command(4,(6<<16)|2);command(0x1e,0);command(0x12,0x80011c);
+        }
         command(1,vertex&0xffffff);
         for(unsigned k=0;k<count;++k){memory.device_store32(vertex,color);memory.device_store16(vertex+4,corners[k][0]);memory.device_store16(vertex+6,corners[k][1]);memory.device_store16(vertex+8,0);memory.device_store16(vertex+10,0);vertex+=12;}
         command(4,((sprite?6u:3u)<<16)|count);
@@ -372,8 +384,8 @@ std::vector<std::uint8_t> paced_list(unsigned lanes,bool threaded,std::uint64_t&
     auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
     memory.dcache_range(list,cursor-list,true,false);runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);require(!runtime.stopped());
     if(threaded)ge.drain();else for(unsigned pump=0;pump<8;++pump)ge.pump();
-    require(ge.completed_lists==1&&ge.draws==draws&&(lanes==1||ge.deferred_draws==draws/2));groups=ge.parallel_jobs;
-    std::vector<std::uint8_t> image_bytes(row*136);memory.device_copy_out(vram,image_bytes);
+    require(ge.completed_lists==1&&ge.draws==draws+draws/25&&(lanes==1||ge.deferred_draws==draws/2));groups=ge.parallel_jobs;
+    std::vector<std::uint8_t> image_bytes(0x88000+row*272);memory.device_copy_out(vram,image_bytes);
     require(std::any_of(image_bytes.begin(),image_bytes.end(),[](std::uint8_t b){return b!=0;}));return image_bytes;
 }
 int main(){try{
