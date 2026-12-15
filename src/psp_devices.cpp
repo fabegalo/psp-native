@@ -131,7 +131,34 @@ void DeviceServices::load_idstorage(std::map<unsigned,std::vector<std::uint8_t>>
     if(leaves.size()>0x200)throw psprecomp::Error("IdStorage has more keys than its index");
     for(const auto& [key,leaf]:leaves)
         if(key>0xffef||leaf.size()!=0x200)throw psprecomp::Error("Invalid IdStorage leaf");
+    if(idstorage_source_!=IdStorageSource::absent)throw psprecomp::Error("The logical console already has IdStorage data");
+    if(leaves.empty())throw psprecomp::Error("Empty IdStorage");
     idstorage_=std::move(leaves);
+    idstorage_source_=IdStorageSource::original;
+}
+void DeviceServices::configure_region(const std::string& region){
+    // chkreg+0x0 reads keys 0x102-0x106 (each falling back to 0x122+i) into one 0xA00 buffer and takes the
+    // region table at +0xB0 (uOFW idstorage.h ..._OPEN_PSID_3_UMD_1_OFFSET_REGION_CODES): 256 (code, flags)
+    // words; the first (1, 0) or (1, 0x70000000) pair ends it. CheckRegion(+0x390) answers 1 for a pair
+    // (media type | region, 0x80000000). vshmain asks media type 0 for game discs (UMD type 0x10) and 0x20
+    // for video discs, region codes 0xF and 0-0xA, and needs a code whose bit is in the disc's PARAM.SFO
+    // REGION; retail game discs carry only bit 15, so every console that boots them lists (0xF, 0x80000000).
+    // Region 1 is North America (uOFW chkreg.h SCE_PSP_REGION_NORTH_AMERICA). The end pair's flags are 0;
+    // chkreg treats 0 and 0x70000000 alike and nothing else reads the table.
+    if(region!="us")throw psprecomp::Error("Unsupported logical console region: "+region);
+    if(idstorage_source_!=IdStorageSource::absent)throw psprecomp::Error("The logical console already has IdStorage data");
+    constexpr std::array<std::pair<unsigned,unsigned>,4> table{{{0x01,0x80000000},{0x0F,0x80000000},{0x21,0x80000000},{0x01,0}}};
+    std::vector<std::uint8_t> umd(5*0x200);
+    for(std::size_t i=0;i<table.size();++i)
+        for(unsigned b=0;b<4;++b){
+            umd[0xB0+i*8+b]=static_cast<std::uint8_t>(table[i].first>>(8*b));
+            umd[0xB0+i*8+4+b]=static_cast<std::uint8_t>(table[i].second>>(8*b));
+        }
+    for(unsigned i=0;i<5;++i){
+        std::vector<std::uint8_t> leaf(umd.begin()+i*0x200,umd.begin()+(i+1)*0x200);
+        idstorage_[0x102+i]=leaf;idstorage_[0x122+i]=std::move(leaf);
+    }
+    idstorage_source_=IdStorageSource::regional;
 }
 unsigned DeviceServices::read_idstorage_leaf(unsigned key,unsigned output,unsigned offset,unsigned size){
     if(idstorage_.empty())return 0x80000108;
@@ -504,11 +531,34 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         kernel_.result(0);
     });
     // Only the retail PSP-1000 profile is executable.
+    // sysmem+0x8F44 (vshbridge+0xAC0 passes it on): strncpy of the disc id (13 bytes to +0x44), a1 to +0x54,
+    // a2 (10 bytes to +0xB4), a3 (7 bytes to +0xC4), t0/t1 to +0xD4/+0xD8 and t2 (7 bytes to +0x58), each
+    // terminated, an empty string for a null pointer; flag bit 8 (+0x04) is set unless all are absent.
+    kernel.bind("SysMemForKernel",0x807179E7,"sceKernelSetGameInfo",[this]{
+        auto& info=kernel_.game_info;auto& m=kernel_.memory;
+        auto copy=[&](unsigned source,unsigned offset,unsigned length){
+            for(unsigned i=0;i<length;++i)info[offset+i]=0;
+            if(!source)return;
+            for(unsigned i=0;i<length;++i){const auto c=m.load8(source+i);info[offset+i]=c;if(!c)break;}
+            info[offset+length]=0;
+        };
+        auto word=[&](unsigned offset,unsigned value){for(unsigned b=0;b<4;++b)info[offset+b]=std::uint8_t(value>>(8*b));};
+        const auto disc=kernel_.arg(0),value=kernel_.arg(1),a2=kernel_.arg(2),a3=kernel_.arg(3),t2=kernel_.arg(6);
+        copy(disc,0x44,13);word(0x54,value);copy(a2,0xb4,10);copy(a3,0xc4,7);
+        word(0xd4,kernel_.arg(4));word(0xd8,kernel_.arg(5));copy(t2,0x58,7);
+        auto flags=unsigned(info[4])|unsigned(info[5])<<8|unsigned(info[6])<<16|unsigned(info[7])<<24;
+        flags=(!disc&&!value&&!(a2|a3|t2))?flags&~0x100u:flags|0x100u;word(4,flags);
+        kernel_.result(0);
+    });
     kernel.bind("SysMemForKernel",0x07C586A1,"sceKernelGetModel",[this]{
         if(kernel_.memory.size()!=0x02000000)throw psprecomp::Error("Unknown PSP hardware model");
         kernel_.result(0);
     });
     kernel.bind("KDebugForKernel",0x47570AC5,"sceKernelIsToolMode",[this]{kernel_.result(0);});
+    // sysmem+0xFCBC/+0xFCE4: DVD mode needs a development-tool DIP switch (low word bit 28 or 30) and the
+    // dipsw flag at +0x8D2; a retail console's switches are clear, so it is in UMD mode.
+    kernel.bind("KDebugForKernel",0x27B23800,"sceKernelIsUMDMode",[this]{kernel_.result(1);});
+    kernel.bind("KDebugForKernel",0xB41E2430,"sceKernelIsDVDMode",[this]{kernel_.result(0);});
     // mediaman+0xEE0 stores the mode and leaves $v0 as the caller had it.
     kernel.bind("sceUmd",0x816E656B,"sceUmdSetSuspendResumeMode",[this]{umd_resume_mode_=kernel_.arg(0);});
     kernel.bind("KDebugForKernel",0xB41E2430,"sceKernelIsDVDMode",[this]{kernel_.result(0);});
@@ -729,6 +779,38 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     umd(0x8EF08FCE,"sceUmdWaitDriveStat",[wait_umd]{wait_umd(false,false);});
     umd(0x56202973,"sceUmdWaitDriveStatWithTimer",[wait_umd]{wait_umd(true,false);});
     umd(0x4A9E5E29,"sceUmdWaitDriveStatCB",[wait_umd]{wait_umd(true,true);});
+    // mediaman+0x9A0: only the registered callback id unregisters (else 0x80010016); 0 for titles built with
+    // SDK > 3.0, the id for older ones.
+    umd(0xBD2BDE07,"sceUmdUnRegisterUMDCallBack",[this]{
+        const auto callback=kernel_.arg(0);
+        if(callback!=umd_callback_){kernel_.result(0x80010016);return;}
+        umd_callback_=0;kernel_.result(kernel_.compiled_sdk>0x3000000?0:callback);
+    });
+    // mediaman+0xEEC/+0xF1C call umdman's replace hook (+0xE368, registered at its start) with 1 or 2.
+    // umdman's start leaves disc replacement permitted (2) in the VSH and prohibited (1) for a disc title;
+    // prohibiting (+0xE39C) needs a ready drive (0x80210001 otherwise) and permitting (+0xE1DC) returns
+    // to 2. Each changes sysmem's allow-replace flag; calls in the other state change nothing.
+    auto replace_state=[this]()->unsigned&{
+        if(!umd_replace_)umd_replace_=kernel_.application_type==0x100?2u:1u;
+        return *umd_replace_;
+    };
+    umd(0x87533940,"sceUmdReplaceProhibit",[this,replace_state]{
+        auto& state=replace_state();
+        if(state==2){
+            if(!(umd_state()&0x20)){kernel_.result(0x80210001);return;}
+            state=1;
+        }
+        kernel_.result(0);
+    });
+    umd(0xCBE9F02A,"sceUmdReplacePermit",[this,replace_state]{
+        auto& state=replace_state();
+        if(state==1){
+            // A present disc with error 0x80210007 is first reset by umdman (+0x96F4, +0xD108).
+            if((umd_state()&2)&&umd_error_==0x80210007)throw psprecomp::Error("UMD replace permit after a drive error is not modelled");
+            state=2;
+        }
+        kernel_.result(0);
+    });
     umd(0xAEE7404D,"sceUmdRegisterUMDCallBack",[this]{const auto callback=kernel_.arg(0);if(!kernel_.has_callback(callback)){kernel_.result(0x800201a1);return;}umd_callback_=callback;kernel_.result(0);});
 }
 }

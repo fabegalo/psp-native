@@ -33,6 +33,11 @@ int main() {
                 runtime.invoke_import("sceDisplay_driver",nid,runtime.cpu());require(runtime.cpu().gpr[2]==previous);
             }
             require(display.summary().starts_with("lcd=on"));
+            // sceDisplaySetHoldMode only records the mode.
+            for(const char* library:{"sceDisplay_driver","sceDisplay"}){
+                runtime.cpu().gpr[4]=2;runtime.invoke_import(library,std::string(library)=="sceDisplay"?0x7ED59BC4u:0x3552AB11u,runtime.cpu());
+                require(!runtime.stopped()&&runtime.cpu().gpr[2]==0);
+            }
             auto call=[&](unsigned nid,unsigned a=0,unsigned b=0){auto& cpu=runtime.cpu();cpu.gpr[4]=a;cpu.gpr[5]=b;runtime.invoke_import("sceCtrl",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];};
             const auto output=kernel.allocate(256);
             runtime.memory().enable_data_cache();

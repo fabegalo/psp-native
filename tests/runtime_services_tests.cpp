@@ -222,6 +222,27 @@ int main(int argc,char** argv) {
             for(const auto [nid,value]:{std::pair{0x46EBB729u,1u},{0x6B4A146Cu,0x12u}}){
                 disc_machine.invoke_import("sceUmdUser",nid,disc_machine.cpu());require(!disc_machine.stopped()&&disc_machine.cpu().gpr[2]==value);
             }
+            // umdman's replace state starts permitted in the VSH; prohibiting needs a ready (activated) drive.
+            auto umd_call=[&](const char* library,unsigned nid,unsigned a0=0){
+                disc_machine.cpu().gpr[4]=a0;disc_machine.invoke_import(library,nid,disc_machine.cpu());
+                require(!disc_machine.stopped());return disc_machine.cpu().gpr[2];
+            };
+            require(umd_call("sceUmdUser",0xCBE9F02A)==0&&umd_call("sceUmdUser",0x87533940)==0x80210001);
+            for(unsigned i=0;i<7;++i)disc_machine.memory().store8(0x08920000+i,std::uint8_t("disc0:"[i]));
+            disc_machine.cpu().gpr[5]=0x08920000;require(umd_call("sceUmdUser",0xC6183D47,1)==0);
+            require(umd_call("sceUmdUser",0x87533940)==0&&umd_call("sceUmdUser",0x87533940)==0&&umd_call("sceUmdUser",0xCBE9F02A)==0);
+            // Unregistering needs the registered callback id.
+            require(umd_call("sceUmdUser",0xBD2BDE07,5)==0x80010016&&umd_call("sceUmdUser",0xBD2BDE07,0)==0);
+            // A retail console is in UMD mode, not DVD mode.
+            require(umd_call("KDebugForKernel",0x27B23800)==1&&umd_call("KDebugForKernel",0xB41E2430)==0);
+            // sysmem game information from the VSH: disc id, strings and words at their offsets.
+            for(unsigned i=0;i<10;++i)disc_machine.memory().store8(0x08920100+i,std::uint8_t("UCUS98653"[i]));
+            {auto& cpu=disc_machine.cpu();cpu.gpr[5]=9;cpu.gpr[6]=0;cpu.gpr[7]=0;cpu.gpr[8]=0x11;cpu.gpr[9]=0x22;cpu.gpr[10]=0;}
+            require(umd_call("SysMemForKernel",0x807179E7,0x08920100)==0);
+            const auto& info=disc_owner.game_info;
+            require(std::string(reinterpret_cast<const char*>(info.data()+0x44))=="UCUS98653"&&info[0x54]==9&&info[0xd4]==0x11&&info[0xd8]==0x22&&(info[5]&1));
+            {auto& cpu=disc_machine.cpu();cpu.gpr[5]=0;cpu.gpr[6]=0;cpu.gpr[7]=0;cpu.gpr[10]=0;}
+            require(umd_call("SysMemForKernel",0x807179E7,0)==0&&info[0x44]==0&&!(info[5]&1));
             // No IdStorage: region readers such as chkreg get idstorage's own key and unformatted errors.
             auto& disc_cpu=disc_machine.cpu();auto& disc_memory=disc_machine.memory();
             auto id_call=[&](unsigned nid,unsigned a0,unsigned a1=0,unsigned a2=0,unsigned a3=0){
@@ -245,6 +266,61 @@ int main(int argc,char** argv) {
             bool rejected=false;
             try{disc_devices.load_idstorage({{0x102,std::vector<std::uint8_t>(0x1FF)}});}catch(const std::exception&){rejected=true;}
             require(rejected&&id_call(0xFEFA40C2,0)==1);
+            // An original IdStorage and a regional configuration never mix.
+            rejected=false;
+            try{disc_devices.configure_region("us");}catch(const std::exception&){rejected=true;}
+            require(rejected&&disc_devices.idstorage_source()==pspnative::DeviceServices::IdStorageSource::original);
+        }
+        {
+            // A logical console created with region "us" and no original IdStorage.
+            psprecomp::Runtime region_machine;
+            auto region_fixture=psprecomp::Elf32Image::from_bytes(fixture_elf());region_fixture.load_into(region_machine.memory());
+            region_machine.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel region_owner(region_machine,region_fixture,0x08804000);region_owner.boot(0x08804000,"test");
+            pspnative::DeviceServices region_devices(region_owner,true);region_devices.bind_vsh_boot();
+            auto& cpu=region_machine.cpu();auto& memory=region_machine.memory();
+            auto id_call=[&](unsigned nid,unsigned a0,unsigned a1=0,unsigned a2=0,unsigned a3=0){
+                cpu.gpr[4]=a0;cpu.gpr[5]=a1;cpu.gpr[6]=a2;cpu.gpr[7]=a3;
+                region_machine.invoke_import("sceIdStorage_driver",nid,cpu);require(!region_machine.stopped());return cpu.gpr[2];
+            };
+            require(region_devices.idstorage_source()==pspnative::DeviceServices::IdStorageSource::absent);
+            bool rejected=false;
+            try{region_devices.configure_region("jp");}catch(const std::exception&){rejected=true;}
+            require(rejected&&region_devices.idstorage_source()==pspnative::DeviceServices::IdStorageSource::absent);
+            region_devices.configure_region("us");
+            require(region_devices.idstorage_source()==pspnative::DeviceServices::IdStorageSource::regional&&id_call(0xFEFA40C2,0)==1);
+            // chkreg's loader: keys 0x102-0x106 into one buffer (here from the copies too), table at +0xB0.
+            std::vector<std::uint8_t> umd,copy;
+            for(unsigned i=0;i<5;++i){
+                memory.zero(0x08910000,0x200);require(id_call(0xEB00C509,0x102+i,0x08910000)==0);
+                for(unsigned b=0;b<0x200;++b)umd.push_back(memory.load8(0x08910000+b));
+                memory.zero(0x08910000,0x200);require(id_call(0xEB00C509,0x122+i,0x08910000)==0);
+                for(unsigned b=0;b<0x200;++b)copy.push_back(memory.load8(0x08910000+b));
+            }
+            require(umd==copy&&std::all_of(umd.begin(),umd.begin()+0xB0,[](auto b){return b==0;}));
+            auto word=[&](unsigned at){return unsigned(umd[at])|unsigned(umd[at+1])<<8|unsigned(umd[at+2])<<16|unsigned(umd[at+3])<<24;};
+            unsigned count=0;
+            for(unsigned i=0;i<256&&!count;++i)
+                if(word(0xB0+i*8)==1&&(word(0xB4+i*8)==0||word(0xB4+i*8)==0x70000000))count=i+1;
+            require(count==4);
+            auto check_region=[&](unsigned media,unsigned region){
+                for(unsigned i=0;i<count;++i)if(word(0xB0+i*8)==(media|region)&&word(0xB4+i*8)==0x80000000)return 1;
+                return 0;
+            };
+            // Worldwide game discs (code 0xF) and North American games and videos start; other regions'
+            // videos and an unlisted worldwide video code keep their restriction.
+            require(check_region(0,0xF)==1&&check_region(0,1)==1&&check_region(0x20,1)==1);
+            for(const unsigned region:{0u,2u,3u,4u,5u,6u,7u,8u,9u,0xAu,0xFu})require(check_region(0x20,region)==0);
+            for(const unsigned region:{0u,2u,0xAu})require(check_region(0,region)==0);
+            // Only region keys exist: certificates, serials, MACs and other leaves keep the missing-key error.
+            for(const unsigned key:{0x100u,0x101u,0x120u,0x121u,0x107u,0x127u,0x050u,0x044u})require(id_call(0xEB00C509,key,0x08910000)==0x80000025);
+            require(id_call(0x6FE062D1,0x100,0x38,0x08910000,0xB8)==0x80000025&&id_call(0x6FE062D1,0x101,0x1D0,0x08910000,0x30)==0x80000025);
+            rejected=false;
+            try{region_devices.load_idstorage({{0x102,std::vector<std::uint8_t>(0x200)}});}catch(const std::exception&){rejected=true;}
+            require(rejected);
+            rejected=false;
+            try{region_devices.configure_region("us");}catch(const std::exception&){rejected=true;}
+            require(rejected&&region_devices.idstorage_source()==pspnative::DeviceServices::IdStorageSource::regional);
         }
         {
             psprecomp::Runtime machine;

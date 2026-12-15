@@ -36,6 +36,15 @@ int main(){try{
         require(devctl(0,8)==0x80010016&&devctl(out,7)==0x80010016&&!runtime.stopped());
         if(umd_data.ends_with("|G")){
             require(devctl(out,8)==0&&!runtime.stopped()&&runtime.memory().load32(out)==8&&runtime.memory().load32(out+4)==0x10);
+            // Drive region validation (devctl 0x01E18030): a null input is invalid; a disc's own region area is
+            // not in an ISO image, so the request stops instead of answering.
+            auto validate=[&](unsigned input){auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;
+                cpu.gpr[4]=name;cpu.gpr[5]=0x01E18030;cpu.gpr[6]=input;cpu.gpr[7]=16;cpu.gpr[8]=0;cpu.gpr[9]=0;
+                runtime.invoke_import("IoFileMgrForUser",0x54F5FB11,cpu);return cpu.gpr[2];};
+            require(validate(0)==0x80010016&&!runtime.stopped());
+            runtime.memory().store32(out,16);runtime.memory().store32(out+4,0);runtime.memory().store32(out+8,0xF);
+            bool stopped=false;try{validate(out);}catch(const std::exception&){stopped=true;}
+            require(stopped||runtime.stopped());
         }else{
             // Video/audio discs and discs without UMD_DATA.BIN have no verified media class yet.
             bool stopped=false;try{devctl(out,8);}catch(const std::exception&){stopped=true;}

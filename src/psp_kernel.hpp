@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include "psp_cost.hpp"
 #include "psprecomp/elf32.hpp"
 #include "psprecomp/runtime.hpp"
@@ -73,6 +74,8 @@ public:
     // power.prx's tick handler (scePowerTick), which sysmem's sceKernelPowerTick forwards to.
     std::function<void(unsigned)> power_tick;
     unsigned application_type{};  // InitForKernel sceKernelApplicationType: 0x100 VSH, 0x200 game, 0 unset
+    // sysmem's game information (+0x4AC), byte for byte; the VSH fills it before starting a title.
+    std::array<std::uint8_t,0x100> game_info{};
 private:
     friend class AotModules;
     std::map<unsigned,unsigned> prx_targets_;
@@ -107,7 +110,7 @@ private:
         bool replace_context{};
         unsigned wait_hle{UINT32_MAX};  // import whose call made this thread wait
     };
-    struct Semaphore { int count{}, maximum{}; unsigned attributes{}; };
+    struct Semaphore { int count{}, maximum{}; unsigned attributes{}; int initial{}; };
     struct Event { unsigned bits{}, attributes{},initial{};std::string name; };
     struct Callback { unsigned owner{}, entry{}, argument{}, count{}, notify_arg{}; };
     struct Pool { unsigned base{}, stride{}, count{}, attributes{}, next{}; std::set<unsigned> free; };

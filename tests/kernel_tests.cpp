@@ -102,6 +102,22 @@ int main() {
         kernel.notify(callback,9);runtime.invoke_import("ThreadManForUser",0xEDBA5844,cpu);
         require(!runtime.stopped()&&cpu.gpr[2]==0&&!kernel.has_callback(callback)&&kernel.exit_callback==0);
         runtime.invoke_import("ThreadManForUser",0xEDBA5844,cpu);require(cpu.gpr[2]==0x800201a1);
+        {
+            // sceKernelCancelSema: a negative count restores the creation count, one above the maximum is
+            // illegal, the woken count is reported.
+            cpu.gpr[4]=data;cpu.gpr[5]=0;cpu.gpr[6]=1;cpu.gpr[7]=3;
+            runtime.invoke_import("ThreadManForUser",0xD6DA4BA1,cpu);const auto cancel=cpu.gpr[2];
+            cpu.gpr[4]=cancel;cpu.gpr[5]=1;runtime.invoke_import("ThreadManForUser",0x58B1F937,cpu);require(cpu.gpr[2]==0);
+            memory.store32(data+0x40,7);cpu.gpr[4]=cancel;cpu.gpr[5]=unsigned(-1);cpu.gpr[6]=data+0x40;
+            runtime.invoke_import("ThreadManForUser",0x8FFDF9A2,cpu);require(cpu.gpr[2]==0&&memory.load32(data+0x40)==0);
+            cpu.gpr[4]=cancel;cpu.gpr[5]=2;runtime.invoke_import("ThreadManForUser",0x58B1F937,cpu);require(cpu.gpr[2]==0x800201ad);
+            cpu.gpr[4]=cancel;cpu.gpr[5]=1;runtime.invoke_import("ThreadManForUser",0x58B1F937,cpu);require(cpu.gpr[2]==0);
+            cpu.gpr[4]=cancel;cpu.gpr[5]=4;cpu.gpr[6]=0;runtime.invoke_import("ThreadManForUser",0x8FFDF9A2,cpu);require(cpu.gpr[2]==0x800201bd);
+            cpu.gpr[4]=cancel;cpu.gpr[5]=3;runtime.invoke_import("ThreadManForUser",0x8FFDF9A2,cpu);require(cpu.gpr[2]==0);
+            cpu.gpr[4]=cancel;cpu.gpr[5]=3;runtime.invoke_import("ThreadManForUser",0x58B1F937,cpu);require(cpu.gpr[2]==0);
+            cpu.gpr[4]=0x7fff;runtime.invoke_import("ThreadManForUser",0x8FFDF9A2,cpu);require(cpu.gpr[2]==0x80020199);
+            cpu.gpr[4]=cancel;runtime.invoke_import("ThreadManForUser",0x28B6489C,cpu);
+        }
         runtime.invoke_import("SysMemUserForUser",0xACBD88CA,cpu);
         const auto partition_size=cpu.gpr[2];
         require(!runtime.stopped()&&partition_size==memory.size()-0x800000u);

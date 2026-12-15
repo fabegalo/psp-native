@@ -255,15 +255,34 @@ CheckRegion never reads the certificate. The certificate paths (Lookup of key 0x
 need the KIRK's built-in verification key; psp-native carries none and stops there,
 so importing IdStorage alone does not make those paths pass.
 
-Regional configuration proposal (pending validation, not adopted): since the game
-discs carry only bit 15, any retail console that boots them must list code 0xF. A
-console-owned setting could therefore describe only the region table (codes, from
-which keys 0x102-0x106 would be represented as (code, 0x80000000) pairs and an end
-pair), never keys 0x100, serials, MACs or certificates. Open points before adoption:
-the real retail table layout, end pair and codes per region need comparison with a
-user dump; a formatted storage that lacks other keys answers 0x80000025 where a
-console without IdStorage answers 0x80000108; and UMD Video uses the console's own
-code, not 0xF.
+Logical console region (maintainer decision 2026-12-15). A console state without an
+original IdStorage is created with a region, fixed from then on and never taken from
+the inserted disc (`console.json`; `--console-region`, default `us`: PSP-1000 01g,
+North America; `none` keeps a console without IdStorage). The runtime then holds
+only chkreg's region table in keys 0x102-0x106 and their copies 0x122-0x126: zero
+bytes except the table at +0xB0 (uOFW idstorage.h, matching chkreg's 0xA00-byte buffer
+and its certificate buffer right after it), pairs (0x01, 0x80000000) game North
+America, (0x0F, 0x80000000) game code 0xF, (0x21, 0x80000000) video North America and
+the end pair (0x01, 0). Region 1 is uOFW chkreg.h's SCE_PSP_REGION_NORTH_AMERICA;
+media types 0 (game) and 0x20 (video) are what vshmain asks for UMD types 0x10 and
+0x20. Code 0xF is proven by the firmware itself: vshmain accepts a disc only for a
+code whose bit is in its PARAM.SFO REGION and CheckRegion answers only for pairs with
+flags 0x80000000, so every retail console that starts these discs (REGION 0x8000)
+lists (0x0F, 0x80000000); uOFW leaves its name open. Video discs of other regions,
+and worldwide video, stay refused. The end pair's flags are not certified against a
+retail dump: chkreg accepts 0 or 0x70000000 alike and nothing else reads the table.
+Every other key (certificates, serials, MACs, keys 0x100/0x101) is absent, so readers
+get 0x80000025 where an absent IdStorage answers 0x80000108; such a console is
+partial, never a complete or valid IdStorage, and the user's own import replaces it
+without mixing. chkreg then accepts the GoW disc for code 0xF and vshmain asks the
+drive to validate the same media type and code (umd9660 devctl 0x01E18030, umdman
+sceUmdManValidateUMD +0x49EC). The drive compares them with (code, flags) pairs it
+reads from the disc itself at insertion (+0x14DC: an ATAPI read of 8 sectors outside
+the ISO 9660 user data); an ISO image does not contain that area, so the runtime stops
+there instead of answering. A disposable experiment that answered the drive request
+(not committed) showed the rest of the original launch: sceUmdReplaceProhibit,
+gameboot.pmf through mpeg_vsh and avcodec, sysmem game information, display hold mode
+and LoadExecForKernel 0x120 (sceKernelLoadExecVSHDisc), the next unimplemented step.
 `PSP_NATIVE_TRACE_ALL_HLE` logs every HLE call with its first arguments, caller
 and result for firmware bring-up. For the savedata probe, supply `utility.prx` first,
 additional `--prx BASE PATH` pairs from the same F0, `--guest` with the

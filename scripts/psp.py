@@ -631,10 +631,15 @@ def vsh_index(flash):
 
 # IdStorage: the user's own PSP leaves (512 bytes per key), read-only from the user's dump and kept with
 # the one logical console they were imported into, never in Git or releases. idstorage.prx mirrors keys
-# 0x100-0x11F at 0x120-0x13F. chkreg reads the UMD region table from 0x102-0x106, each leaf falling back
-# to its copy, and accepts it only when a (1, 0) or (1, 0x70000000) pair appears among its first 256
-# (code, flags) pairs; key 0x100 holds the certificate only chkreg's KIRK 0x12 paths read.
-IDSTORAGE_LEAF, IDSTORAGE_INDEX = 0x200, 0x200
+# 0x100-0x11F at 0x120-0x13F. chkreg reads keys 0x102-0x106, each leaf falling back to its copy, and
+# takes the UMD region table at +0xB0 of them, accepting it only when a (1, 0) or (1, 0x70000000) pair
+# appears among its 256 (code, flags) pairs; key 0x100 holds the certificate only chkreg's KIRK 0x12
+# paths read.
+IDSTORAGE_LEAF, IDSTORAGE_INDEX, IDSTORAGE_REGION_TABLE = 0x200, 0x200, 0xB0
+# A logical console without an original IdStorage is created with a region (chkreg's UMD region table
+# only, built by the runtime; see DeviceServices::configure_region). The region belongs to the console,
+# never to the inserted disc, and stays fixed like a retail console's.
+CONSOLE_REGIONS = {'us': 'PSP-1000 (01g) North America', 'none': 'no IdStorage'}
 IDSTORAGE_NAME = re.compile(r'(?:0x)?([0-9a-fA-F]{1,4})(?:\.bin)?')
 
 
@@ -665,7 +670,7 @@ def idstorage_leaves(source):
     if any(region):
         if not all(region):
             raise ValueError('Incomplete IdStorage region table (keys 0x102-0x106 or their copies)')
-        pairs = struct.iter_unpack('<II', b''.join(region)[:256 * 8])
+        pairs = struct.iter_unpack('<II', b''.join(region)[IDSTORAGE_REGION_TABLE:IDSTORAGE_REGION_TABLE + 256 * 8])
         if not any(code == 1 and flags in (0, 0x70000000) for code, flags in pairs):
             raise ValueError('IdStorage region table has no end pair chkreg accepts')
     return leaves
@@ -687,6 +692,22 @@ def console_idstorage(console):
             {int(key, 16): (root / f'{key}.bin').read_bytes() for key in manifest['leaves']}):
         raise ValueError('Console IdStorage does not match its manifest')
     return root
+
+
+def console_settings(console, region):
+    """The logical console's persistent settings; a region is chosen once, when the console is created."""
+    path = console / 'console.json'
+    settings = read_json(path) if path.exists() else None
+    if settings is None:
+        settings = dict(model='01g', region=region or 'us')
+        if settings['region'] not in CONSOLE_REGIONS:
+            raise ValueError(f'Unknown console region: {settings["region"]}')
+        write_json(path, settings)
+    elif settings.get('model') != '01g' or settings.get('region') not in CONSOLE_REGIONS:
+        raise ValueError('Invalid console settings')
+    elif region and region != settings['region']:
+        raise ValueError(f'This logical console was created with region {settings["region"]}; use another console state')
+    return settings
 
 
 def import_idstorage(console, source):
@@ -847,12 +868,25 @@ def prepare_prxs(args):
             console.mkdir(parents=True, exist_ok=True)
             if args.import_idstorage:
                 import_idstorage(console, args.import_idstorage)
+            settings = console_settings(console, args.console_region)
             if idstorage := console_idstorage(console):
+                # The user's own factory IdStorage replaces the regional configuration; they never mix.
                 env.update(PSP_NATIVE_IDSTORAGE=str(idstorage.resolve()))
                 print('Console IdStorage: imported', flush=True)
+            elif settings['region'] != 'none':
+                env.update(PSP_NATIVE_CONSOLE_REGION=settings['region'])
+                print('Console IdStorage: regional configuration,', CONSOLE_REGIONS[settings['region']], flush=True)
+            else:
+                print('Console IdStorage: absent', flush=True)
             command.insert(3, console)
             run(command, env=env)
         else:
+            region = args.console_region or 'us'
+            if region == 'none':
+                print('Console IdStorage: absent', flush=True)
+            else:
+                env.update(PSP_NATIVE_CONSOLE_REGION=region)
+                print('Console IdStorage: regional configuration,', CONSOLE_REGIONS[region], flush=True)
             with tempfile.TemporaryDirectory(dir=LOCAL) as stick:
                 command.insert(3, stick)
                 run(command, env=env)
@@ -881,6 +915,8 @@ def main():
                         help='check-prx --start-vsh: keep flash1 and ms0 in the persistent console state instead of disposable storage')
     parser.add_argument('--umd', type=Path,
                         help='check-prx --start-vsh: insert this original game ISO in the UMD drive')
+    parser.add_argument('--console-region', choices=sorted(CONSOLE_REGIONS),
+                        help='region of a new logical console without an original IdStorage (default us); fixed once created')
     parser.add_argument('--import-idstorage', type=Path, metavar='DIR',
                         help='check-prx --start-vsh --console-state: import your own PSP\'s IdStorage leaves (one 512-byte file per key) into the console')
     parser.add_argument('--decrypted-index', type=Path,
@@ -937,6 +973,8 @@ def main():
         raise ValueError('--console-state requires --start-vsh')
     if args.import_idstorage and not args.console_state:
         raise ValueError('--import-idstorage requires --start-vsh --console-state')
+    if args.console_region and not args.start_vsh:
+        raise ValueError('--console-region requires --start-vsh')
     if args.umd and not (args.start_vsh and args.umd.is_file() and args.umd.suffix.lower() == '.iso'):
         raise ValueError('--umd requires --start-vsh and an ISO file')
     if (args.start_prxs or args.cycle_prxs or args.start_vsh or args.guest) and args.command != 'check-prx':

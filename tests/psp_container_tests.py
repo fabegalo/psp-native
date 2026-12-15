@@ -84,7 +84,7 @@ class Containers(unittest.TestCase):
         def leaf(fill):
             return bytes([fill]) * 0x200
         table = (0xF).to_bytes(4, 'little') + (0x80000000).to_bytes(4, 'little') + (1).to_bytes(4, 'little') + (0x70000000).to_bytes(4, 'little')
-        region = table + bytes(0x200 - len(table))
+        region = bytes(psp.IDSTORAGE_REGION_TABLE) + table + bytes(0x200 - psp.IDSTORAGE_REGION_TABLE - len(table))
 
         def dump(root, leaves):
             root.mkdir(parents=True)
@@ -139,6 +139,24 @@ class Containers(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 psp.import_idstorage(fresh, dump(tmp / 'plain', {'0x0050.bin': leaf(5)}))
             self.assertIn('region table absent; certificate leaf absent', output.getvalue())
+
+    def test_console_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            console = Path(tmp)
+            # A new console takes the default region once; later boots keep it whatever disc is inserted.
+            self.assertEqual(psp.console_settings(console, None), dict(model='01g', region='us'))
+            self.assertEqual(psp.console_settings(console, None)['region'], 'us')
+            self.assertEqual(psp.console_settings(console, 'us')['region'], 'us')
+            with self.assertRaisesRegex(ValueError, 'created with region us'):
+                psp.console_settings(console, 'none')
+            # A console created without IdStorage stays without it.
+            other = console / 'other'
+            other.mkdir()
+            self.assertEqual(psp.console_settings(other, 'none')['region'], 'none')
+            self.assertEqual(psp.console_settings(other, None)['region'], 'none')
+            (other / 'console.json').write_text('{"model": "01g", "region": "jp"}')
+            with self.assertRaisesRegex(ValueError, 'Invalid console settings'):
+                psp.console_settings(other, None)
 
     def test_prx_cache_identity(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)):

@@ -273,7 +273,11 @@ void MediaServices::register_avcodec() {
         if(!v.width)throw psprecomp::Error("AVC decode before sceVideocodecSetMemory");
         if(drain)for(auto& frame:v.decoder->drain())v.pending.push_back(std::move(frame));
         unsigned published=0;unsigned width=v.width,height=v.height;
-        while(published<count&&!v.pending.empty()) {
+        // A decode call outputs at most one picture (one access unit in, H.264 DPB bumping out); only Stop
+        // drains the remaining pictures, up to the descriptor count. mpeg_vsh+0x1290 converts every
+        // published picture into its own output list sized by that rule.
+        const unsigned limit=drain?count:std::min(count,1u);
+        while(published<limit&&!v.pending.empty()) {
             auto frame=std::move(v.pending.front());v.pending.pop_front();
             if(frame.width>v.width||frame.height>v.height)throw psprecomp::Error("Decoded AVC picture exceeds the configured geometry");
             const PictureLayout layout(v.width,v.height);const auto base=v.pictures[v.next];v.next=(v.next+1)%4;

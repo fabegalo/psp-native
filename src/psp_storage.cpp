@@ -792,6 +792,15 @@ void StorageServices::control() {
         }
         kernel_.memory.store32(out+4,type);kernel_.result(0);return;
     }
+    // umd9660+0x4958 into umdman's sceUmdManValidateUMD (+0x49EC): the input words 1 and 2 are a media type
+    // and region code chkreg accepted; the drive matches them against (code, flags) pairs the drive reads
+    // from the disc itself (+0x14DC, 8 sectors at power on; +0x2F48 needs flags bit 31). An ISO image holds
+    // only the user data area, not that disc region area, so a disc cannot answer.
+    if((device=="UMD0:"||device=="UMD0:/")&&command==0x01E18030){
+        if(!input||!content_){kernel_.result(0x80010016);return;}
+        kernel_.machine.stop("UMD drive region validation needs the disc's region area, which an ISO image does not contain");
+        return;
+    }
     if(device=="MSSTOR0P1:/"&&command==0x02125802){
         const auto out=kernel_.arg(4);
         if(!out||kernel_.arg(5)<4||!kernel_.memory.contains(out,4)){kernel_.result(0x80220183);return;}

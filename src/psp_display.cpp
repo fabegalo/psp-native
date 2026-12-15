@@ -30,6 +30,11 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
     // display_01g+0x1CE8/+0x1D04 request the LCD on or off (bytes +0x66/+0x67, which its vblank handler
     // applies through GPIO, DMAC+ and the backlight PWM) and return the previous request. Its
     // module_start leaves the LCD on.
+    // display+0x1D7C stores the hold mode (user callers 0 or 1) and returns 0; nothing in display reads it back.
+    for(const auto [library,nid]:{std::pair{"sceDisplay_driver",0x3552AB11u},{"sceDisplay",0x7ED59BC4u}})
+        kernel.bind(library,nid,"sceDisplaySetHoldMode",[this,user=std::string(library)=="sceDisplay"]{
+            hold_mode_=user?(kernel_.arg(0)?1u:0u):kernel_.arg(0);kernel_.result(0);
+        });
     kernel.bind("sceDisplay_driver",0x117C3E2C,"sceDisplay_driver_117C3E2C",[this]{kernel_.result(lcd_on_?1:0);lcd_on_=true;});
     kernel.bind("sceDisplay_driver",0x33B620AF,"sceDisplay_driver_33B620AF",[this]{kernel_.result(lcd_on_?1:0);lcd_on_=false;});
     // Backlight affects the LCD, not the framebuffer; the host keeps only the state.

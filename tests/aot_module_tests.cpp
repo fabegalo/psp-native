@@ -167,7 +167,8 @@ int main(int argc,char** argv){
             require(std::filesystem::is_directory(state),"Expected console storage");
             for(const auto& entry:std::filesystem::directory_iterator(state))
                 require(entry.is_directory()&&(entry.path().filename()=="flash1"||entry.path().filename()=="ms0"||
-                        entry.path().filename()=="idstorage"),"Unexpected console state entry");
+                        entry.path().filename()=="idstorage")||entry.is_regular_file()&&entry.path().filename()=="console.json",
+                        "Unexpected console state entry");
             std::filesystem::create_directory(state/"flash1");
             storage.emplace(kernel,disc?&*disc:nullptr,state/"ms0");
             storage->mount_flash(flash);
@@ -197,6 +198,8 @@ int main(int argc,char** argv){
                 }
                 devices.load_idstorage(std::move(leaves));
             }
+            // Or the console's regional configuration (scripts/psp.py keeps it in console.json).
+            if(const char* region=std::getenv("PSP_NATIVE_CONSOLE_REGION"))devices.configure_region(region);
             media.bind_media_engine(flash);
             // VSH-mode pspbtcnf entries /kd/avcodec.prx and /kd/libatrac3plus.prx are HLE providers.
             services.boot_resident(0x300);services.boot_resident(0x302);

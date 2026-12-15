@@ -1022,10 +1022,20 @@ void Kernel::register_services() {
     tm(0xE81CAF8F,"sceKernelCreateCallback",[this]{memory.read_c_string(arg(0),32);const auto id=next_id_++;callbacks_[id]={current_,arg(1),arg(2),0,0};result(id);});
     tm(0xEDBA5844,"sceKernelDeleteCallback",[this]{const auto id=arg(0);if(!callbacks_.erase(id)){result(0x800201a1);return;}if(exit_callback==id)exit_callback=0;result(0);});
     tm(0x349D6D6C,"sceKernelCheckCallback",[this]{check_callbacks();});
-    tm(0xD6DA4BA1,"sceKernelCreateSema",[this]{if(int(arg(2))<0||!arg(3)||arg(2)>arg(3)){result(illegal);return;}const auto id=next_id_++;semaphores_[id]={int(arg(2)),int(arg(3)),arg(1)};result(id);});
+    tm(0xD6DA4BA1,"sceKernelCreateSema",[this]{if(int(arg(2))<0||!arg(3)||arg(2)>arg(3)){result(illegal);return;}const auto id=next_id_++;semaphores_[id]={int(arg(2)),int(arg(3)),arg(1),int(arg(2))};result(id);});
     tm(0x3F53E640,"sceKernelSignalSema",[this]{auto it=semaphores_.find(arg(0));if(it==semaphores_.end()){result(bad_sema);return;}if(!arg(1)||std::uint64_t(it->second.count)+arg(1)>unsigned(it->second.maximum)){result(0x800201ae);return;}it->second.count+=arg(1);result(0);});
     tm(0x4E3A1105,"sceKernelWaitSema",[this]{auto it=semaphores_.find(arg(0));if(it==semaphores_.end()){result(bad_sema);return;}if(!arg(1)||arg(1)>unsigned(it->second.maximum)){result(illegal);return;}if(it->second.count>=int(arg(1))){it->second.count-=arg(1);result(0);}else wait(Wait::Semaphore,arg(0),arg(1),0,0,arg(2),false);});
     tm(0x58B1F937,"sceKernelPollSema",[this]{auto it=semaphores_.find(arg(0));if(it==semaphores_.end()){result(bad_sema);return;}if(it->second.count<int(arg(1))){result(0x800201ad);return;}it->second.count-=arg(1);result(0);});
+    // Waiters return the cancel error; a negative count restores the creation count, one above the
+    // maximum is illegal.
+    tm(0x8FFDF9A2,"sceKernelCancelSema",[this]{
+        auto it=semaphores_.find(arg(0));if(it==semaphores_.end()){result(bad_sema);return;}
+        const int count=static_cast<int>(arg(1));if(count>it->second.maximum){result(bad_count);return;}
+        unsigned woken=0;
+        for(auto& [uid,t]:threads_)if(t.state==State::Waiting&&t.wait==Wait::Semaphore&&t.wait_id==arg(0)){wake(t,wait_cancel);++woken;}
+        if(arg(2))memory.store32(arg(2),woken);
+        it->second.count=count<0?it->second.initial:count;result(0);
+    });
     tm(0x28B6489C,"sceKernelDeleteSema",[this]{const auto id=arg(0);if(!semaphores_.erase(id)){result(bad_sema);return;}for(auto& [uid,t]:threads_)if(t.wait==Wait::Semaphore&&t.wait_id==id)wake(t,deleted);result(0);});
     tm(0x55C20A00,"sceKernelCreateEventFlag",[this]{result(create_event(memory.read_c_string(arg(0),32),arg(1),arg(2)));});
     tm(0xA66B0120,"sceKernelReferEventFlagStatus",[this]{

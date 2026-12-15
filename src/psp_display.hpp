@@ -20,6 +20,7 @@ private:
     Framebuffer framebuffer_,pending_;
     std::vector<std::uint32_t> pixels_=std::vector<std::uint32_t>(480*272);
     bool latched_{},mode_set_{},lcd_on_{true};
+    unsigned hold_mode_{};
     std::map<unsigned,Interrupt> handlers_;
     std::uint64_t blank_{};
     std::uint64_t vcount_{};

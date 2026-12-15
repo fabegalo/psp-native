@@ -3,6 +3,8 @@
 #include <array>
 #include <deque>
 #include <map>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace pspnative {
@@ -36,6 +38,12 @@ public:
     // The console's own IdStorage leaves (512 bytes per key), imported by the user from their PSP.
     // Without them the logical console reports unformatted IdStorage.
     void load_idstorage(std::map<unsigned,std::vector<std::uint8_t>> leaves);
+    // The logical console's regional configuration when it holds no original IdStorage: only chkreg's UMD
+    // region table (keys 0x102-0x106 and copies 0x122-0x126). No certificate, serial, MAC or other key exists,
+    // so their readers keep the missing-key error. "us": PSP-1000 (01g) North America.
+    void configure_region(const std::string& region);
+    enum class IdStorageSource{absent,regional,original};
+    IdStorageSource idstorage_source()const{return idstorage_source_;}
     // Media Engine boot control of me_wrapper. Codec work stays in the HLE media services;
     // this tracks the booted ME image, which must exist in flash0.
     // Ends the init boot phase: callbacks from sceKernelSetInitCallback, ordered by
@@ -48,11 +56,14 @@ private:
     std::array<unsigned,16> power_callbacks_{};
     unsigned power_locks_{},power_flags_{0x1000|0x80|100},umd_callback_{},umd_error_{};
     bool disc_present_{},disc_active_{};
+    // umdman's disc replacement state (-0x5A58): 1 prohibited, 2 permitted.
+    std::optional<unsigned> umd_replace_;
     // usb.prx without a cable: the bus driver can start and stop, its state stays 0x111 (deactivated, cable
     // disconnected, no connection) and one state callback may be registered.
     bool usb_bus_started_{};
     std::vector<std::pair<std::vector<std::uint8_t>,std::vector<std::uint8_t>>> decrypted_resources_;
     std::map<unsigned,std::vector<std::uint8_t>> idstorage_;
+    IdStorageSource idstorage_source_{IdStorageSource::absent};
     unsigned read_idstorage_leaf(unsigned key,unsigned output,unsigned offset,unsigned size);
     std::optional<unsigned> usb_callback_;
     std::array<int,10> system_parameters_{0,0,0,1,2,0,0,0,1,1};
