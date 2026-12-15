@@ -284,7 +284,10 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
                     return;
                 }
         }
-        kernel.machine.stop("KIRK caller outside savedata firmware");
+        // chkreg+0x20C verifies the IdStorage certificate (key 0x100, 0xB8 bytes from +0x38) with KIRK 0x12,
+        // whose verification key is built into the KIRK; psp-native carries none, so the call stops.
+        if(kernel.arg(4)==0x12)kernel.machine.stop("KIRK 0x12 certificate verification needs the KIRK's built-in key material");
+        else kernel.machine.stop("KIRK caller outside savedata firmware");
     });
     kernel.bind("ModuleMgrForKernel",0xD86DD11B,"sceKernelSearchModuleByName",[this]{
         const auto name=kernel.memory.read_c_string(kernel.arg(0),32);

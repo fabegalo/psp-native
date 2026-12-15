@@ -223,10 +223,28 @@ int main(int argc,char** argv) {
                 disc_machine.invoke_import("sceUmdUser",nid,disc_machine.cpu());require(!disc_machine.stopped()&&disc_machine.cpu().gpr[2]==value);
             }
             // No IdStorage: region readers such as chkreg get idstorage's own key and unformatted errors.
-            for(const auto [key,value]:{std::pair{0x100u,0x80000108u},{0xfff0u,0x80000100u},{0x1fff0u,0x80000100u}}){
-                disc_machine.cpu().gpr[4]=key;disc_machine.invoke_import("sceIdStorage_driver",0xEB00C509,disc_machine.cpu());
-                require(!disc_machine.stopped()&&disc_machine.cpu().gpr[2]==value);
-            }
+            auto& disc_cpu=disc_machine.cpu();auto& disc_memory=disc_machine.memory();
+            auto id_call=[&](unsigned nid,unsigned a0,unsigned a1=0,unsigned a2=0,unsigned a3=0){
+                disc_cpu.gpr[4]=a0;disc_cpu.gpr[5]=a1;disc_cpu.gpr[6]=a2;disc_cpu.gpr[7]=a3;
+                disc_machine.invoke_import("sceIdStorage_driver",nid,disc_cpu);require(!disc_machine.stopped());return disc_cpu.gpr[2];
+            };
+            for(const auto [key,value]:{std::pair{0x100u,0x80000108u},{0xfff0u,0x80000100u},{0x1fff0u,0x80000100u}})
+                require(id_call(0xEB00C509,key,0x08910000)==value);
+            require(id_call(0xFEFA40C2,0)==0&&id_call(0x6FE062D1,0x102,0,0x08910000,8)==0x80000108);
+            // An imported IdStorage (synthetic leaves): region table present, certificate leaf absent.
+            std::vector<std::uint8_t> region(0x200),serial(0x200,0x5A);
+            for(unsigned i=0;i<0x200;++i)region[i]=std::uint8_t(i);
+            disc_devices.load_idstorage({{0x102,region},{0x050,serial}});
+            require(id_call(0xFEFA40C2,0)==1);
+            disc_memory.zero(0x08910000,0x210);
+            require(id_call(0xEB00C509,0x102,0x08910000)==0&&disc_memory.load8(0x08910000+0x1FF)==0xFF&&disc_memory.load8(0x08910000+0x200)==0);
+            disc_memory.zero(0x08910000,0x210);
+            require(id_call(0x6FE062D1,0x102,0x38,0x08910000,8)==0&&disc_memory.load32(0x08910000)==0x3B3A3938&&disc_memory.load8(0x08910008)==0);
+            require(id_call(0x6FE062D1,0x100,0x38,0x08910000,0xB8)==0x80000025&&id_call(0xEB00C509,0x122,0x08910000)==0x80000025);
+            require(id_call(0x6FE062D1,0x102,0x1F8,0x08910000,9)==0x800001fe&&id_call(0x6FE062D1,0xFFF0,0,0x08910000,8)==0x80000100);
+            bool rejected=false;
+            try{disc_devices.load_idstorage({{0x102,std::vector<std::uint8_t>(0x1FF)}});}catch(const std::exception&){rejected=true;}
+            require(rejected&&id_call(0xFEFA40C2,0)==1);
         }
         {
             psprecomp::Runtime machine;

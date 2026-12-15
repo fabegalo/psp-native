@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -628,6 +629,89 @@ def vsh_index(flash):
     return container, version, 'provisional version.txt'
 
 
+# IdStorage: the user's own PSP leaves (512 bytes per key), read-only from the user's dump and kept with
+# the one logical console they were imported into, never in Git or releases. idstorage.prx mirrors keys
+# 0x100-0x11F at 0x120-0x13F. chkreg reads the UMD region table from 0x102-0x106, each leaf falling back
+# to its copy, and accepts it only when a (1, 0) or (1, 0x70000000) pair appears among its first 256
+# (code, flags) pairs; key 0x100 holds the certificate only chkreg's KIRK 0x12 paths read.
+IDSTORAGE_LEAF, IDSTORAGE_INDEX = 0x200, 0x200
+IDSTORAGE_NAME = re.compile(r'(?:0x)?([0-9a-fA-F]{1,4})(?:\.bin)?')
+
+
+def idstorage_leaves(source):
+    """The validated {key: leaf} of an IdStorage dump directory (one file per key)."""
+    if not source.is_dir():
+        raise ValueError('IdStorage source must be a directory of leaves')
+    leaves = {}
+    for path in sorted(source.iterdir()):
+        match = IDSTORAGE_NAME.fullmatch(path.name)
+        if not path.is_file() or not match:
+            raise ValueError(f'Unexpected IdStorage entry: {path.name}')
+        key = int(match[1], 16)
+        if key > 0xFFEF:
+            raise ValueError(f'IdStorage key 0x{key:04X} is outside the index range')
+        if key in leaves:
+            raise ValueError(f'Duplicate IdStorage key 0x{key:04X}')
+        data = path.read_bytes()
+        if len(data) != IDSTORAGE_LEAF:
+            raise ValueError(f'IdStorage leaf 0x{key:04X} has {len(data)} bytes, not {IDSTORAGE_LEAF}')
+        leaves[key] = data
+    if not leaves or len(leaves) > IDSTORAGE_INDEX:
+        raise ValueError('IdStorage must hold between 1 and 512 keys')
+    for key in range(0x100, 0x120):
+        if key in leaves and key + 0x20 in leaves and leaves[key] != leaves[key + 0x20]:
+            raise ValueError(f'IdStorage leaf 0x{key:04X} differs from its copy 0x{key + 0x20:04X}')
+    region = [leaves.get(key, leaves.get(key + 0x20)) for key in range(0x102, 0x107)]
+    if any(region):
+        if not all(region):
+            raise ValueError('Incomplete IdStorage region table (keys 0x102-0x106 or their copies)')
+        pairs = struct.iter_unpack('<II', b''.join(region)[:256 * 8])
+        if not any(code == 1 and flags in (0, 0x70000000) for code, flags in pairs):
+            raise ValueError('IdStorage region table has no end pair chkreg accepts')
+    return leaves
+
+
+def idstorage_manifest(leaves):
+    hashes = {f'{key:04X}': hashlib.sha256(data).hexdigest() for key, data in sorted(leaves.items())}
+    return dict(leaf_size=IDSTORAGE_LEAF, leaves=hashes, set_sha256=sha_text(hashes))
+
+
+def console_idstorage(console):
+    """The verified IdStorage directory of a logical console, or None when it has none."""
+    root = console / 'idstorage'
+    if not root.exists():
+        return None
+    manifest = read_json(root / 'manifest.json')
+    files = {path.name for path in root.iterdir()} - {'manifest.json'}
+    if files != {f'{key}.bin' for key in manifest['leaves']} or manifest != idstorage_manifest(
+            {int(key, 16): (root / f'{key}.bin').read_bytes() for key in manifest['leaves']}):
+        raise ValueError('Console IdStorage does not match its manifest')
+    return root
+
+
+def import_idstorage(console, source):
+    """Copy a validated dump into the console; a console never takes another console's IdStorage."""
+    leaves = idstorage_leaves(source)
+    manifest = idstorage_manifest(leaves)
+    if console_idstorage(console):
+        if read_json(console / 'idstorage' / 'manifest.json')['set_sha256'] != manifest['set_sha256']:
+            raise ValueError('This logical console already holds a different IdStorage; use another console state')
+    else:
+        pending = Path(tempfile.mkdtemp(dir=console, prefix='idstorage-'))
+        try:
+            for key, data in leaves.items():
+                (pending / f'{key:04X}.bin').write_bytes(data)
+            write_json(pending / 'manifest.json', manifest)
+            os.replace(pending, console / 'idstorage')
+        except BaseException:
+            shutil.rmtree(pending, ignore_errors=True)
+            raise
+    # Only structure, never leaf contents, hashes or identifiers.
+    region = 'present' if any(key in leaves or key + 0x20 in leaves for key in range(0x102, 0x107)) else 'absent'
+    certificate = 'present' if 0x100 in leaves or 0x120 in leaves else 'absent'
+    print(f'IdStorage imported: {len(leaves)} leaves; region table {region}; certificate leaf {certificate}', flush=True)
+
+
 def prepare_prxs(args):
     """Prepare relocatable images by source and base, independently of any game."""
     cmake = shutil.which('cmake')
@@ -758,9 +842,14 @@ def prepare_prxs(args):
             env.update(PSP_NATIVE_VSH_UMD=str(args.umd.resolve()))
             print('UMD inserted:', args.umd.name, flush=True)
         if args.console_state:
-            # One console keeps its flash1 (registry, themes) and memory stick across boots.
+            # One console keeps its flash1 (registry, themes), memory stick and IdStorage across boots.
             console = LOCAL / 'state' / 'console'
             console.mkdir(parents=True, exist_ok=True)
+            if args.import_idstorage:
+                import_idstorage(console, args.import_idstorage)
+            if idstorage := console_idstorage(console):
+                env.update(PSP_NATIVE_IDSTORAGE=str(idstorage.resolve()))
+                print('Console IdStorage: imported', flush=True)
             command.insert(3, console)
             run(command, env=env)
         else:
@@ -792,6 +881,8 @@ def main():
                         help='check-prx --start-vsh: keep flash1 and ms0 in the persistent console state instead of disposable storage')
     parser.add_argument('--umd', type=Path,
                         help='check-prx --start-vsh: insert this original game ISO in the UMD drive')
+    parser.add_argument('--import-idstorage', type=Path, metavar='DIR',
+                        help='check-prx --start-vsh --console-state: import your own PSP\'s IdStorage leaves (one 512-byte file per key) into the console')
     parser.add_argument('--decrypted-index', type=Path,
                         help='prepare-prx --vsh-set: import index_<model>.dat decrypted elsewhere, checked against the flash container')
     parser.add_argument('--vsh-set', action='store_true',
@@ -844,6 +935,8 @@ def main():
         raise ValueError('--decrypted-index requires --vsh-set')
     if args.console_state and not args.start_vsh:
         raise ValueError('--console-state requires --start-vsh')
+    if args.import_idstorage and not args.console_state:
+        raise ValueError('--import-idstorage requires --start-vsh --console-state')
     if args.umd and not (args.start_vsh and args.umd.is_file() and args.umd.suffix.lower() == '.iso'):
         raise ValueError('--umd requires --start-vsh and an ISO file')
     if (args.start_prxs or args.cycle_prxs or args.start_vsh or args.guest) and args.command != 'check-prx':

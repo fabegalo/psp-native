@@ -126,6 +126,22 @@ std::vector<std::pair<unsigned,unsigned>> DeviceServices::finish_init(){
     for(const auto& c:queued)calls.push_back({c.entry,c.gp});
     return calls;
 }
+void DeviceServices::load_idstorage(std::map<unsigned,std::vector<std::uint8_t>> leaves){
+    // idstorage's index holds 512 keys of at most 0xFFEF.
+    if(leaves.size()>0x200)throw psprecomp::Error("IdStorage has more keys than its index");
+    for(const auto& [key,leaf]:leaves)
+        if(key>0xffef||leaf.size()!=0x200)throw psprecomp::Error("Invalid IdStorage leaf");
+    idstorage_=std::move(leaves);
+}
+unsigned DeviceServices::read_idstorage_leaf(unsigned key,unsigned output,unsigned offset,unsigned size){
+    if(idstorage_.empty())return 0x80000108;
+    // idstorage+0x474: a key missing from the index.
+    const auto leaf=idstorage_.find(key);
+    if(leaf==idstorage_.end())return 0x80000025;
+    if(size&&!kernel_.memory.contains(output,size))throw psprecomp::Error("IdStorage output outside guest memory");
+    for(unsigned i=0;i<size;++i)kernel_.memory.store8(output+i,leaf->second[offset+i]);
+    return 0;
+}
 void DeviceServices::savedata_kirk(){
     constexpr unsigned bytes=20;
     const auto out=kernel_.arg(0),capacity=kernel_.arg(1),in=kernel_.arg(2);
@@ -496,20 +512,21 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     // mediaman+0xEE0 stores the mode and leaves $v0 as the caller had it.
     kernel.bind("sceUmd",0x816E656B,"sceUmdSetSuspendResumeMode",[this]{umd_resume_mode_=kernel_.arg(0);});
     kernel.bind("KDebugForKernel",0xB41E2430,"sceKernelIsDVDMode",[this]{kernel_.result(0);});
-    // The logical console has no IdStorage (no factory NAND area): it reports itself
-    // unformatted, so certificate/region readers such as chkreg take their original
-    // error paths (idstorage+0x1914 validates the request before the format check).
-    kernel.bind("sceIdStorage_driver",0xFEFA40C2,"sceIdStorageIsFormatted",[this]{kernel_.result(0);});
+    // Without an imported IdStorage the logical console has no factory NAND area: it reports itself
+    // unformatted, so certificate/region readers such as chkreg take their original error paths.
+    kernel.bind("sceIdStorage_driver",0xFEFA40C2,"sceIdStorageIsFormatted",[this]{kernel_.result(idstorage_.empty()?0:1);});
     kernel.bind("sceIdStorage_driver",0xEB830733,"sceIdStorageGetLeafSize",[this]{kernel_.result(0x200);});
+    // idstorage+0x1914: key and range checks, the format check, then the leaf (+0x8E4) or a slice of it.
     kernel.bind("sceIdStorage_driver",0x6FE062D1,"sceIdStorageLookup",[this]{
         const auto key=kernel_.arg(0)&0xffff,offset=kernel_.arg(1),size=kernel_.arg(3);
         if(key>0xffef){kernel_.result(0x80000100);return;}
         if(offset>=0x200||offset+size>0x200){kernel_.result(0x800001fe);return;}
-        kernel_.result(0x80000108);
+        kernel_.result(read_idstorage_leaf(key,kernel_.arg(2),offset,size));
     });
-    // idstorage+0x8E4: key check, then the unformatted error before any NAND access.
+    // idstorage+0x8E4: key check, the unformatted error, then the 512-byte leaf.
     kernel.bind("sceIdStorage_driver",0xEB00C509,"sceIdStorageReadLeaf",[this]{
-        kernel_.result((kernel_.arg(0)&0xffff)>0xffef?0x80000100:0x80000108);
+        const auto key=kernel_.arg(0)&0xffff;
+        kernel_.result(key>0xffef?0x80000100:read_idstorage_leaf(key,kernel_.arg(1),0,0x200));
     });
     // sysmem+0x9838 copies 8 bytes (or zeroes them for NULL) into a sysmem record
     // and sets its bit 0x80000; impose publishes its suspend parameters there.

@@ -79,6 +79,67 @@ class Containers(unittest.TestCase):
             with patch.dict(psp.INDEX_VERSION_TXT, {('01g', digest): 'f' * 64}):
                 self.assertIsNone(psp.vsh_index(flash))
 
+    def test_idstorage_import(self):
+        # Synthetic leaves shaped by chkreg's rules; no console data.
+        def leaf(fill):
+            return bytes([fill]) * 0x200
+        table = (0xF).to_bytes(4, 'little') + (0x80000000).to_bytes(4, 'little') + (1).to_bytes(4, 'little') + (0x70000000).to_bytes(4, 'little')
+        region = table + bytes(0x200 - len(table))
+
+        def dump(root, leaves):
+            root.mkdir(parents=True)
+            for name, data in leaves.items():
+                (root / name).write_bytes(data)
+            return root
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            console = tmp / 'console'
+            console.mkdir()
+            # A console without IdStorage stays unformatted.
+            self.assertIsNone(psp.console_idstorage(console))
+            valid = {'0x0100.bin': leaf(1), '0x0120.bin': leaf(1), '0102.bin': region, '103': bytes(0x200),
+                     '0x0104.bin': bytes(0x200), '0x0125.bin': bytes(0x200), '0x0106.bin': bytes(0x200), '0x0050.bin': leaf(5)}
+            source = dump(tmp / 'valid', valid)
+            before = {path.name: path.read_bytes() for path in source.iterdir()}
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                psp.import_idstorage(console, source)
+            self.assertNotIn(hashlib.sha256(leaf(1)).hexdigest(), output.getvalue())
+            self.assertIn('8 leaves; region table present; certificate leaf present', output.getvalue())
+            # The source stays untouched; the console keeps exact copies under normalized names.
+            self.assertEqual({path.name: path.read_bytes() for path in source.iterdir()}, before)
+            stored = psp.console_idstorage(console)
+            self.assertEqual((stored / '0102.bin').read_bytes(), region)
+            self.assertEqual((stored / '0125.bin').read_bytes(), bytes(0x200))
+            # Persistence: the same dump again is accepted; another console's dump is refused.
+            with contextlib.redirect_stdout(io.StringIO()):
+                psp.import_idstorage(console, source)
+            other = dump(tmp / 'other', {**valid, '0x0050.bin': leaf(6)})
+            with self.assertRaisesRegex(ValueError, 'different IdStorage'):
+                psp.import_idstorage(console, other)
+            # A stored leaf changed after import fails the manifest.
+            (stored / '0050.bin').write_bytes(leaf(7))
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                psp.console_idstorage(console)
+            # Inconsistent or incomplete dumps never reach a console.
+            for name, leaves, error in (
+                    ('short', {**valid, '0x0050.bin': bytes(0x1FF)}, '511 bytes'),
+                    ('copy', {**valid, '0x0120.bin': leaf(2)}, 'differs from its copy'),
+                    ('missing', {key: value for key, value in valid.items() if key != '0x0125.bin'}, 'Incomplete'),
+                    ('end', {**valid, '0102.bin': bytes(0x200)}, 'end pair'),
+                    ('key', {**valid, '0xFFF0.bin': bytes(0x200)}, 'outside the index'),
+                    ('twice', {**valid, '50.bin': leaf(5)}, 'Duplicate'),
+                    ('name', {**valid, 'notes.txt': b''}, 'Unexpected')):
+                with self.assertRaisesRegex(ValueError, error):
+                    psp.import_idstorage(tmp / name, dump(tmp / (name + '-dump'), leaves))
+            # A dump without region leaves is valid; the console then has no region table.
+            fresh = tmp / 'fresh'
+            fresh.mkdir()
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                psp.import_idstorage(fresh, dump(tmp / 'plain', {'0x0050.bin': leaf(5)}))
+            self.assertIn('region table absent; certificate leaf absent', output.getvalue())
+
     def test_prx_cache_identity(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)):
             identity = dict(source='a'*64, abi=1, version='1.0.0', core='b'*64,

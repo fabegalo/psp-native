@@ -33,6 +33,9 @@ public:
     void bind_vsh_boot();
     // A mesg_led resource container and the plaintext decrypted outside the runtime (scripts/psp.py).
     void add_decrypted_resource(std::vector<std::uint8_t> container,std::vector<std::uint8_t> plaintext);
+    // The console's own IdStorage leaves (512 bytes per key), imported by the user from their PSP.
+    // Without them the logical console reports unformatted IdStorage.
+    void load_idstorage(std::map<unsigned,std::vector<std::uint8_t>> leaves);
     // Media Engine boot control of me_wrapper. Codec work stays in the HLE media services;
     // this tracks the booted ME image, which must exist in flash0.
     // Ends the init boot phase: callbacks from sceKernelSetInitCallback, ordered by
@@ -49,6 +52,8 @@ private:
     // disconnected, no connection) and one state callback may be registered.
     bool usb_bus_started_{};
     std::vector<std::pair<std::vector<std::uint8_t>,std::vector<std::uint8_t>>> decrypted_resources_;
+    std::map<unsigned,std::vector<std::uint8_t>> idstorage_;
+    unsigned read_idstorage_leaf(unsigned key,unsigned output,unsigned offset,unsigned size);
     std::optional<unsigned> usb_callback_;
     std::array<int,10> system_parameters_{0,0,0,1,2,0,0,0,1,1};
     // sceRtcSetConf words; original rtc local time is UTC plus words 2 and 3 in minutes.

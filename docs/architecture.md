@@ -222,8 +222,48 @@ container hash pinned in `INDEX_VERSION_TXT` would record that certification.
 The display starts in its boot mode. HLE providers the VSH btcnf lists
 (avcodec, libatrac3plus) are resident from power-on. sceMeBootStart tracks the
 booted ME image, and libraries without module_start start without a thread.
-Without an IdStorage dump, the logical console has an unformatted IdStorage:
-chkreg, mgr and msaudio take their original error paths.
+Logical console identity (maintainer decision 2026-12-14). The logical console is one
+persistent state (`--console-state`: flash1, ms0 and optional IdStorage) that boots
+any game; nothing in it is selected from the running title. Three kinds of data stay
+apart: factory data (the user's own IdStorage leaves, certificates, identifiers),
+logical-console configuration (registry the firmware writes, settings the user
+chooses) and behaviour proven from the originals. Without an import the console has
+an unformatted IdStorage and chkreg, mgr and msaudio take their original error paths.
+`--import-idstorage DIR` optionally imports the user's own PSP dump (one 512-byte
+file per key) into that console: the source is only read; key range, leaf size,
+index capacity, the mirrored copies (keys 0x100-0x11F equal 0x120-0x13F, psp_doc
+19.2.4) and a complete region table with an end pair chkreg accepts are checked;
+exact copies and a SHA-256 manifest stay in the console's local state, are
+re-verified on every boot and never enter Git, releases or logs (the import reports
+only leaf count and which tables exist). A console never takes a different dump.
+sceIdStorage then follows idstorage.prx: ReadLeaf (+0x8E4) and Lookup (+0x1914)
+check the key (0x80000100) and range (0x800001FE), report unformatted storage
+(0x80000108), a key missing from the index (0x80000025) or copy the leaf.
+
+UMD region, traced with GoW: Chains of Olympus. vshmain reads the disc's PARAM.SFO
+`REGION` (0x8000 on all three US games here) and asks sceVshBridge_5C2983C2, i.e.
+chkreg's sceChkregCheckRegion (+0x390), for codes 0xF, 0, 1, ... 0xA; it accepts the
+disc when the console has a code c whose bit 1<<c is in REGION. CheckRegion loads
+the table from keys 0x102-0x106 (each falling back to 0x122-0x126) as 8-byte
+(code, flags) pairs, valid only with a (1, 0) or (1, 0x70000000) pair among the
+first 256, and answers 1 for a pair (code, 0x80000000). Without IdStorage every
+read returns 0x80000108, the loader returns 0x80000025 and the VSH shows "The region
+code is not correct". The cause is the missing region table: the UMD media class
+(devctl 0x01F20001, game) was accepted, no regional mismatch was evaluated, and
+CheckRegion never reads the certificate. The certificate paths (Lookup of key 0x100,
+0xB8 bytes at +0x38, then KIRK 0x12 at chkreg+0x20C, failure mapped to 0x80000108)
+need the KIRK's built-in verification key; psp-native carries none and stops there,
+so importing IdStorage alone does not make those paths pass.
+
+Regional configuration proposal (pending validation, not adopted): since the game
+discs carry only bit 15, any retail console that boots them must list code 0xF. A
+console-owned setting could therefore describe only the region table (codes, from
+which keys 0x102-0x106 would be represented as (code, 0x80000000) pairs and an end
+pair), never keys 0x100, serials, MACs or certificates. Open points before adoption:
+the real retail table layout, end pair and codes per region need comparison with a
+user dump; a formatted storage that lacks other keys answers 0x80000025 where a
+console without IdStorage answers 0x80000108; and UMD Video uses the console's own
+code, not 0xF.
 `PSP_NATIVE_TRACE_ALL_HLE` logs every HLE call with its first arguments, caller
 and result for firmware bring-up. For the savedata probe, supply `utility.prx` first,
 additional `--prx BASE PATH` pairs from the same F0, `--guest` with the

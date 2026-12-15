@@ -40,6 +40,7 @@ The common architecture above is already requested. Its unvalidated internal cho
 - A14 permits a separate local, hash-pinned GPL tool for authenticated PGD reads with guest-supplied keys only. Never distribute it or persist keys.
 - A15 uses independent offline AOT DLLs on Windows and shared libraries on Linux/macOS. Verify source, mapping, version, ABI and binary before use. Reuse firmware across games with one runtime and retire PRX bindings on unload.
 - A16 keeps the original savedata dialog and chnnlsv on AOT. Shared KIRK HLE requires physical PSP evidence. Only the disposable savedata roundtrip may use a separate hash-pinned local reference provisionally. A14 remains limited to PGD reads.
+- Logical console (2026-12-14): one persistent console state boots every game; never select data from the running title. Keep factory data (the user's own IdStorage, optional `--import-idstorage`, local only, never in Git, releases or logs), logical-console configuration and proven original behaviour distinct. Never fabricate certificates, signatures, identifiers or factory data; KIRK 0x12 stops without key material. A regional configuration needs validation before adoption.
 - Audio uses live VAG memory. The bank-retention experiment failed. Per-core SAS reverb, SimpleADSR and comparing shared WASAPI against default waveOut on the same PCM queue are approved. Prefer physical PSP measurements over emulator behavior.
 
 ## 3. Repository implementation map (psp-native)

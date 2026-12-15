@@ -162,10 +162,12 @@ int main(int argc,char** argv){
                 require(flash_files.emplace("flash0:/"+path.generic_string(),a).second,"Duplicate firmware path");
             }
             const auto state=std::filesystem::path(argv[3]);
-            // Empty disposable storage, or a console state from an earlier boot (only its flash1 and ms0).
+            // Empty disposable storage, or a console state from an earlier boot (its flash1, ms0 and the
+            // IdStorage the user imported for this console).
             require(std::filesystem::is_directory(state),"Expected console storage");
             for(const auto& entry:std::filesystem::directory_iterator(state))
-                require(entry.is_directory()&&(entry.path().filename()=="flash1"||entry.path().filename()=="ms0"),"Unexpected console state entry");
+                require(entry.is_directory()&&(entry.path().filename()=="flash1"||entry.path().filename()=="ms0"||
+                        entry.path().filename()=="idstorage"),"Unexpected console state entry");
             std::filesystem::create_directory(state/"flash1");
             storage.emplace(kernel,disc?&*disc:nullptr,state/"ms0");
             storage->mount_flash(flash);
@@ -181,6 +183,19 @@ int main(int argc,char** argv){
                     return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(stream),{});
                 };
                 devices.add_decrypted_resource(bytes(container),bytes(text));
+            }
+            // scripts/psp.py verifies the console's IdStorage manifest before passing its leaves.
+            if(const char* idstorage=std::getenv("PSP_NATIVE_IDSTORAGE")){
+                std::map<unsigned,std::vector<std::uint8_t>> leaves;
+                for(const auto& entry:std::filesystem::directory_iterator(idstorage)){
+                    const auto name=entry.path().filename().string();
+                    if(name=="manifest.json")continue;
+                    require(entry.is_regular_file()&&name.size()==8&&name.ends_with(".bin"),"Unexpected IdStorage entry");
+                    std::ifstream stream(entry.path(),std::ios::binary);
+                    leaves[static_cast<unsigned>(std::stoul(name.substr(0,4),nullptr,16))]=
+                        std::vector<std::uint8_t>(std::istreambuf_iterator<char>(stream),{});
+                }
+                devices.load_idstorage(std::move(leaves));
             }
             media.bind_media_engine(flash);
             // VSH-mode pspbtcnf entries /kd/avcodec.prx and /kd/libatrac3plus.prx are HLE providers.
