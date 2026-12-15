@@ -13,6 +13,11 @@ public:
     // flash1 is per-console mutable state seeded once from the original firmware tree.
     void mount_flash1(const std::filesystem::path& original,const std::filesystem::path& state);
     void pump();
+    // The (code, flags) pairs the UMD drive reads from the disc's own region area at insertion. An ISO
+    // image lacks that area; without an imported copy the drive uses disc_region_pairs' reconstruction.
+    using RegionPairs=std::vector<std::pair<unsigned,unsigned>>;
+    void import_disc_regions(RegionPairs pairs){disc_regions_=std::move(pairs);}
+    static RegionPairs disc_region_pairs(Content& disc);
     std::uint64_t read_bytes{};
     std::string last_open;
     std::string opened;  // distinct paths opened since the last Perf line, '|'-separated, so markers within one second stay visible
@@ -39,6 +44,7 @@ private:
     };
     Kernel& kernel_;
     Content* content_;
+    std::optional<RegionPairs> disc_regions_;
     std::filesystem::path memory_stick_;
     std::filesystem::path flash_root_,flash1_root_;
     std::int64_t flash1_size(File& file);

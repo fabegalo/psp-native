@@ -1,6 +1,7 @@
 #include "fixture_elf.hpp"
 #include "psp_storage.hpp"
 #include <fstream>
+#include <optional>
 #include <iostream>
 #include <stdexcept>
 #include <source_location>
@@ -36,8 +37,8 @@ int main(){try{
         require(devctl(0,8)==0x80010016&&devctl(out,7)==0x80010016&&!runtime.stopped());
         if(umd_data.ends_with("|G")){
             require(devctl(out,8)==0&&!runtime.stopped()&&runtime.memory().load32(out)==8&&runtime.memory().load32(out+4)==0x10);
-            // Drive region validation (devctl 0x01E18030): a null input is invalid; a disc's own region area is
-            // not in an ISO image, so the request stops instead of answering.
+            // Drive region validation (devctl 0x01E18030): a null input is invalid; this disc has no PARAM.SFO
+            // to reconstruct its region pairs from, so the request stops instead of answering.
             auto validate=[&](unsigned input){auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;
                 cpu.gpr[4]=name;cpu.gpr[5]=0x01E18030;cpu.gpr[6]=input;cpu.gpr[7]=16;cpu.gpr[8]=0;cpu.gpr[9]=0;
                 runtime.invoke_import("IoFileMgrForUser",0x54F5FB11,cpu);return cpu.gpr[2];};
@@ -292,6 +293,64 @@ int main(){try{
         {std::ofstream malformed(slot/"PARAM.SFO",std::ios::binary);malformed<<"truncated";}
         m.store32(result,123);require(utility(0)==0x80110306&&m.load32(result)==123);
         m.store32(data+76,0x2f2e2e);require(utility(1)==0x80110388);
+    }
+    {
+        // Drive-side region pairs reconstructed from PARAM.SFO REGION (synthetic discs, no original data).
+        auto region_disc=[&](const std::string& umd_data,std::optional<std::pair<std::uint16_t,unsigned>> region){
+            std::vector<std::uint8_t> sfo(0x14);
+            auto put32=[](std::vector<std::uint8_t>& v,std::size_t at,unsigned x){for(unsigned i=0;i<4;++i)v[at+i]=std::uint8_t(x>>(8*i));};
+            const unsigned entries=region?1:0;sfo.resize(0x14+16*entries);
+            put32(sfo,0,0x46535000);put32(sfo,4,0x101);put32(sfo,8,unsigned(sfo.size()));put32(sfo,16,entries);
+            if(region){
+                const std::string key="REGION";sfo.insert(sfo.end(),key.begin(),key.end());sfo.push_back(0);sfo.resize((sfo.size()+3)&~3u);
+                put32(sfo,12,unsigned(sfo.size()));sfo[0x14+2]=std::uint8_t(region->first);sfo[0x14+3]=std::uint8_t(region->first>>8);
+                put32(sfo,0x14+4,4);put32(sfo,0x14+8,4);sfo.resize(sfo.size()+4);put32(sfo,sfo.size()-4,region->second);
+            }else put32(sfo,12,unsigned(sfo.size()));
+            std::vector<std::uint8_t> iso(23*2048);
+            auto both=[&](unsigned p,unsigned v){for(unsigned i=0;i<4;++i){iso[p+i]=v>>(8*i);iso[p+4+i]=v>>(24-8*i);}};
+            constexpr unsigned pvd=16*2048,root_dir=20*2048,game_dir=19*2048;
+            iso[pvd]=1;std::copy_n("CD001",5,iso.begin()+pvd+1);iso[pvd+6]=1;both(pvd+80,23);iso[pvd+129]=8;iso[pvd+130]=8;
+            iso[pvd+156]=34;iso[pvd+181]=2;both(pvd+158,20);both(pvd+166,2048);
+            auto record=[&](unsigned at,const std::string& name,unsigned extent,unsigned size,bool directory){
+                iso[at]=std::uint8_t(33+name.size()+(name.size()%2?0:1));iso[at+32]=std::uint8_t(name.size());iso[at+25]=directory?2:0;
+                std::copy(name.begin(),name.end(),iso.begin()+at+33);both(at+2,extent);both(at+10,size);return at+iso[at];
+            };
+            record(record(root_dir,"UMD_DATA.BIN",21,unsigned(umd_data.size()),false),"PSP_GAME",19,2048,true);
+            record(game_dir,"PARAM.SFO",22,unsigned(sfo.size()),false);
+            std::copy(umd_data.begin(),umd_data.end(),iso.begin()+21*2048);std::copy(sfo.begin(),sfo.end(),iso.begin()+22*2048);
+            const auto path=root/"region.iso";
+            {std::ofstream output(path,std::ios::binary);output.write(reinterpret_cast<const char*>(iso.data()),iso.size());require(bool(output));}
+            return path;
+        };
+        const std::string game="UCUS-00000|0000000000000000|0001|G";
+        {
+            pspnative::Content disc(region_disc(game,std::pair{std::uint16_t(0x0404),0x8002u}));
+            require(pspnative::StorageServices::disc_region_pairs(disc)==pspnative::StorageServices::RegionPairs{{1,0x80000000u},{0xF,0x80000000u}});
+            psprecomp::Runtime runtime;
+            auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");
+            pspnative::StorageServices storage(kernel,&disc,root/"ms0");
+            constexpr unsigned name=0x08900000,input=0x08910000;
+            for(unsigned i=0;i<6;++i)runtime.memory().store8(name+i,static_cast<std::uint8_t>("umd0:"[i]));
+            auto validate=[&](unsigned media,unsigned code){auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;
+                runtime.memory().store32(input,16);runtime.memory().store32(input+4,media);runtime.memory().store32(input+8,code);
+                cpu.gpr[4]=name;cpu.gpr[5]=0x01E18030;cpu.gpr[6]=input;cpu.gpr[7]=16;cpu.gpr[8]=0;cpu.gpr[9]=0;
+                runtime.invoke_import("IoFileMgrForUser",0x54F5FB11,cpu);require(!runtime.stopped());return cpu.gpr[2];};
+            // Game codes the disc lists match; other regions and the video media type do not.
+            require(validate(0,0xF)==1&&validate(0,1)==1&&validate(0,0)==0&&validate(0,2)==0&&validate(0x20,1)==0&&validate(0x20,0xF)==0);
+            // Imported physical pairs replace the reconstruction; flags without bit 31 never match.
+            storage.import_disc_regions({{0x21,0x80000000u},{0x02,0x00000000u}});
+            require(validate(0x20,1)==1&&validate(0,0xF)==0&&validate(0,2)==0);
+        }
+        // Missing, malformed and unknown fields stop instead of answering.
+        for(const auto& [umd,region]:std::vector<std::pair<std::string,std::optional<std::pair<std::uint16_t,unsigned>>>>{
+                {game,std::nullopt},{game,std::pair{std::uint16_t(0x0204),0x8000u}},{game,std::pair{std::uint16_t(0x0404),0x1000u}},
+                {game,std::pair{std::uint16_t(0x0404),0x18000u}},{game,std::pair{std::uint16_t(0x0404),0u}},
+                {"UCUS-00000|0000000000000000|0001|V",std::pair{std::uint16_t(0x0404),0x8000u}}}){
+            pspnative::Content disc(region_disc(umd,region));bool stopped=false;
+            try{pspnative::StorageServices::disc_region_pairs(disc);}catch(const std::exception&){stopped=true;}
+            require(stopped);
+        }
     }
     require(std::filesystem::equivalent(root.parent_path(),std::filesystem::temp_directory_path())&&root.filename().string().starts_with("psp-native-storage-"));
     std::filesystem::remove_all(root);

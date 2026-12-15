@@ -295,6 +295,47 @@ std::int64_t StorageServices::ioctl(unsigned fd,unsigned command,unsigned input,
     throw psprecomp::Error("Authenticated PGD provider unavailable");
 #endif
 }
+
+// Semantic reconstruction of the disc's drive-side region pairs from the original PARAM.SFO (maintainer
+// decision 2026-12-15), not a byte copy of the physical area. vshmain+0x110EC accepts a disc for region code
+// c only when bit c of REGION is set and asks the drive for media type | c; a game disc (UMD_DATA.BIN
+// category G, drive type 0x10) is media type 0 at vshmain+0x14A20, and umdman+0x2F48 needs flags bit 31.
+// Bit c becomes (c, 0x80000000) for the codes vshmain asks (0-0xA, 0xF); other bits, other media classes
+// and a missing or malformed PARAM.SFO stop.
+StorageServices::RegionPairs StorageServices::disc_region_pairs(Content& disc){
+    auto read=[&](std::string_view path,std::size_t limit){
+        const auto* entry=disc.find_entry(path);
+        if(!entry||entry->directory)throw psprecomp::Error("UMD region reconstruction: missing "+std::string(path));
+        if(entry->size>limit)throw psprecomp::Error("UMD region reconstruction: oversized "+std::string(path));
+        std::vector<std::uint8_t> bytes(entry->size);
+        if(disc.read_entry(*entry,0,bytes)!=bytes.size())throw psprecomp::Error("UMD region reconstruction: short read");
+        return bytes;
+    };
+    const auto umd=read("UMD_DATA.BIN",256);
+    const std::string text(umd.begin(),std::find(umd.begin(),umd.end(),std::uint8_t(0)));
+    const auto bar=text.rfind('|');
+    if(bar==text.npos||text.substr(bar+1)!="G")throw psprecomp::Error("UMD region reconstruction: only game discs are modelled");
+    const auto sfo=read("PSP_GAME/PARAM.SFO",0x10000);
+    auto u16=[&](std::size_t at){if(at+2>sfo.size())throw psprecomp::Error("UMD region reconstruction: truncated PARAM.SFO");return unsigned(sfo[at])|unsigned(sfo[at+1])<<8;};
+    auto u32=[&](std::size_t at){return u16(at)|u16(at+2)<<16;};
+    if(u32(0)!=0x46535000)throw psprecomp::Error("UMD region reconstruction: PARAM.SFO is not a PSF");
+    const auto keys=u32(8),values=u32(12),count=u32(16);
+    std::optional<unsigned> region;
+    for(unsigned i=0;i<count;++i){
+        const std::size_t index=0x14+16*std::size_t(i);
+        const auto key=keys+u16(index);std::string name;
+        for(auto at=key;at<sfo.size()&&sfo[at];++at)name+=char(sfo[at]);
+        if(name!="REGION")continue;
+        if(region||u16(index+2)!=0x0404||u32(index+4)!=4)throw psprecomp::Error("UMD region reconstruction: REGION is not one 32-bit integer");
+        region=u32(values+u32(index+12));
+    }
+    if(!region)throw psprecomp::Error("UMD region reconstruction: PARAM.SFO has no REGION");
+    if(!*region||(*region&~0x87FFu))throw psprecomp::Error("UMD region reconstruction: REGION has bits outside region codes 0-0xA and 0xF");
+    RegionPairs pairs;
+    for(unsigned code=0;code<16;++code)if(*region&(1u<<code))pairs.push_back({code,0x80000000u});
+    return pairs;
+}
+
 StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem::path memory_stick):kernel_(kernel),content_(content),memory_stick_(std::move(memory_stick)) {
     std::filesystem::create_directories(memory_stick_);
     kernel.bind("sceUtility",0x8874DBE0,"sceUtilitySavedataGetStatus",[this]{
@@ -793,12 +834,14 @@ void StorageServices::control() {
         kernel_.memory.store32(out+4,type);kernel_.result(0);return;
     }
     // umd9660+0x4958 into umdman's sceUmdManValidateUMD (+0x49EC): the input words 1 and 2 are a media type
-    // and region code chkreg accepted; the drive matches them against (code, flags) pairs the drive reads
-    // from the disc itself (+0x14DC, 8 sectors at power on; +0x2F48 needs flags bit 31). An ISO image holds
-    // only the user data area, not that disc region area, so a disc cannot answer.
+    // and region code chkreg accepted. umdman+0x2E1C/+0x2F48 answer 1 when one of the disc's (code, flags)
+    // pairs has code == media type | region and flags bit 31 set, else 0.
     if((device=="UMD0:"||device=="UMD0:/")&&command==0x01E18030){
         if(!input||!content_){kernel_.result(0x80010016);return;}
-        kernel_.machine.stop("UMD drive region validation needs the disc's region area, which an ISO image does not contain");
+        if(!kernel_.memory.contains(input,12))throw psprecomp::Error("UMD region validation input outside guest memory");
+        if(!disc_regions_)disc_regions_=disc_region_pairs(*content_);
+        const auto code=kernel_.memory.load32(input+4)|kernel_.memory.load32(input+8);
+        kernel_.result(std::ranges::any_of(*disc_regions_,[code](const auto& pair){return pair.first==code&&(pair.second&0x80000000u);})?1:0);
         return;
     }
     if(device=="MSSTOR0P1:/"&&command==0x02125802){

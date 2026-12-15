@@ -278,11 +278,19 @@ without mixing. chkreg then accepts the GoW disc for code 0xF and vshmain asks t
 drive to validate the same media type and code (umd9660 devctl 0x01E18030, umdman
 sceUmdManValidateUMD +0x49EC). The drive compares them with (code, flags) pairs it
 reads from the disc itself at insertion (+0x14DC: an ATAPI read of 8 sectors outside
-the ISO 9660 user data); an ISO image does not contain that area, so the runtime stops
-there instead of answering. A disposable experiment that answered the drive request
-(not committed) showed the rest of the original launch: sceUmdReplaceProhibit,
-gameboot.pmf through mpeg_vsh and avcodec, sysmem game information, display hold mode
-and LoadExecForKernel 0x120 (sceKernelLoadExecVSHDisc), the next unimplemented step.
+the ISO 9660 user data), answering 1 for a pair whose code is media type | region and
+whose flags have bit 31 (+0x2F48). An ISO image lacks that area. Maintainer decision
+(2026-12-15): the shared UMD device reconstructs the pairs semantically from the
+disc's original PARAM.SFO REGION, never as a byte copy of the physical area: bit c
+(the bit vshmain+0x110EC tests for code c) of a game disc (UMD_DATA.BIN category G,
+media type 0 at vshmain+0x14A20) becomes (c, 0x80000000) for the codes vshmain asks
+(0-0xA, 0xF). A missing or malformed PARAM.SFO or REGION, bits outside those codes and
+other media classes stop; imported physical pairs (`import_disc_regions`) would take
+precedence. The ISO stays unmodified and the console's region is never changed, so
+the drive only accepts what both the disc and the console list (UMD Video keeps its
+restriction). The original launch then continues: sceUmdReplaceProhibit, gameboot.pmf
+through mpeg_vsh and avcodec, sysmem game information, display hold mode and
+LoadExecForKernel 0x120 (sceKernelLoadExecVSHDisc).
 `PSP_NATIVE_TRACE_ALL_HLE` logs every HLE call with its first arguments, caller
 and result for firmware bring-up. For the savedata probe, supply `utility.prx` first,
 additional `--prx BASE PATH` pairs from the same F0, `--guest` with the
