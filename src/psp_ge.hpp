@@ -188,6 +188,7 @@ private:
 #endif
         std::array<unsigned,256> registers;std::array<float,148> matrices;VertexLayout layout;Carry carry;
         const std::uint8_t* run{};unsigned run_stride{},lowest{},type{},count{};
+        std::vector<std::uint8_t> bytes;  // the draw's own copy of a checked run
         std::vector<std::uint16_t> indices;std::vector<RasterTriangle> triangles;std::uint64_t triangle_count{},culled{};Bounds bounds{};
     };
     // Like triangles, deferred draws live in the arena of their batch; [pending, used) still need geometry.
@@ -249,6 +250,14 @@ private:
     void batch(int first,int last,int left,int right,std::uint64_t work,RasterJob job,bool deferred=false);
     void flush_raster();
     void pace_raster();  // lands the running group, then starts the queued one on the lanes
+    // A draw's vertex or index run, hazard-checked at its place in the list: live bytes in direct mode, otherwise one
+    // device copy taken now (the values the per-word device reads would return here). Null above the copy limit.
+    std::vector<std::uint8_t> vertex_snapshot_,index_snapshot_;
+    const std::uint8_t* checked_run(std::vector<std::uint8_t>& snapshot,unsigned address,unsigned size){
+        if(const auto* live=reads_.pointer(address,size)){hazard(address,size);return live;}
+        if(size>0x10000)return nullptr;
+        hazard(address,size);snapshot.resize(size);kernel_.memory.device_copy_out(address,snapshot);return snapshot.data();
+    }
     // The GE's own reads see batched writes first; mirrors resolve to the same host bytes, unresolved ranges flush.
     void hazard(unsigned address,unsigned size){
         if(batch_.empty()&&running_.empty())return;

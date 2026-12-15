@@ -618,7 +618,11 @@ for one checked contiguous access per vertex, or once for all vertices of a non-
 draw, with scalar device-read fallback for mirror/region boundaries. It reads live
 canonical storage, not a texture snapshot, and changes no writes, cache policy, AOT code
 or geometry math. `PSP_NATIVE_GE_READS=direct` selects the candidate; the default
-remains `checked` until original gameplay is qualified.
+remains `checked` until original gameplay is qualified. In `checked` mode a draw's
+vertex run and index run (up to 64 KiB each) are read with one device copy at the
+draw's place in the list, after its hazard checks: the bytes the per-word device reads
+would return there. A queued draw keeps its own copy, so later writes and transfers
+cannot reach it; a direct run stays live and a transfer that meets it lands the draw first.
 On 2026-12-10 the maintainer kept `checked` as the 0.1.0-preview.1 default after the
 packaged LEGO Batman route measured 15–19 fps with it and 23–27 fps with `direct`
 (docs/testing.md); `direct` stays an opt-in environment setting.
@@ -643,8 +647,8 @@ budget: every 4096 commands it lands the running job, starts the queued one and
 decodes on, so only a stall, an empty queue or a list end waits for the rows. Draws whose pixels could reach an unsupported
 operation stay serial, so no worker reports an error beside the decoder. Queued
 indexed draws keep the CLUT colors decoded for them; a reload or format change
-decodes into a new version. A queued triangle draw whose vertices and indices resolve
-to one checked live run leaves its geometry (decoding, skinning, transforms, lighting,
+decodes into a new version. A queued triangle draw whose vertices and indices form
+one checked run leaves its geometry (decoding, skinning, transforms, lighting,
 clipping and setup) to the workers: the caller performs the draw's hazard checks and
 index reads at its place in the list, copies the registers and matrices it reads,
 carries its last vertex's uv/normal into the next draw, and covers the scissor

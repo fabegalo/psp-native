@@ -422,14 +422,14 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
     if(mesh)layout=vertex_layout();
     else if(!index_kind&&count){
         layout=vertex_layout();run_stride=layout.stride;const auto bytes=std::uint64_t(count)*run_stride;
-        if(vertex_address_+bytes-1<=UINT32_MAX&&kernel_.memory.contains(vertex_address_,bytes)&&(run=reads_.pointer(vertex_address_,unsigned(bytes))))hazard(vertex_address_,unsigned(bytes));
+        if(vertex_address_+bytes-1<=UINT32_MAX&&kernel_.memory.contains(vertex_address_,bytes))run=checked_run(vertex_snapshot_,vertex_address_,unsigned(bytes));
     }
     static thread_local std::vector<std::uint16_t> indices;
     unsigned lowest=UINT32_MAX,highest=0;
     if(index_kind&&count){
         indices.resize(count);
         const std::uint8_t* index_run=nullptr;const auto index_bytes=std::uint64_t(count)*index_kind;
-        if(index_address_+index_bytes<=UINT32_MAX&&kernel_.memory.contains(index_address_,index_bytes)&&(index_run=reads_.pointer(index_address_,unsigned(index_bytes))))hazard(index_address_,unsigned(index_bytes));
+        if(index_address_+index_bytes<=UINT32_MAX&&kernel_.memory.contains(index_address_,index_bytes))index_run=checked_run(index_snapshot_,index_address_,unsigned(index_bytes));
         for(unsigned i=0;i<count;++i){
             if(index_run)indices[i]=index_kind==1?index_run[i]:std::uint16_t(index_run[2*i]|(index_run[2*i+1]<<8));
             else {hazard(index_address_,index_kind);indices[i]=index_kind==1?kernel_.memory.device_load8(index_address_):read16(index_address_);if(index_address_>UINT32_MAX-index_kind)unsupported("GE index address overflow");}
@@ -437,7 +437,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
         }
         // One checked run spans every referenced vertex when that range is contiguous and valid.
         layout=vertex_layout();run_stride=layout.stride;const auto first=std::uint64_t(vertex_address_)+std::uint64_t(lowest)*run_stride,bytes=std::uint64_t(highest-lowest+1)*run_stride;
-        if(first+bytes-1<=UINT32_MAX&&kernel_.memory.contains(unsigned(first),bytes)&&(run=reads_.pointer(unsigned(first),unsigned(bytes))))hazard(unsigned(first),unsigned(bytes));
+        if(first+bytes-1<=UINT32_MAX&&kernel_.memory.contains(unsigned(first),bytes))run=checked_run(vertex_snapshot_,unsigned(first),unsigned(bytes));
     }
     const DrawContext live{registers_.data(),matrices_.data(),layout,true};
     const bool gouraud=!clear&&(registers_[0x50]&1),secondary_color=lighting&&(registers_[0x5e]&1);
@@ -513,6 +513,10 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
 #endif
         // Bone matrices (the first 96 floats) are read only by skinned draws.
         const std::size_t matrices_from=((layout.type>>9)&3)&&!through?0:96;
+        // A device copy moves with the draw; a live run stays where it is, and transfers that meet it land the draw first.
+        const std::size_t run_bytes=std::size_t(index_kind?highest-lowest+1:count)*run_stride;
+        const bool copied=run&&run==vertex_snapshot_.data();
+        if(copied){d.bytes.assign(run,run+run_bytes);run=d.bytes.data();}
         d.registers=registers_;std::copy(matrices_.begin()+matrices_from,matrices_.end(),d.matrices.begin()+matrices_from);d.layout=layout;d.carry=carry_;d.run=run;d.run_stride=run_stride;d.lowest=index_kind?lowest:0;d.type=type;d.count=count;
         if(index_kind)d.indices.assign(indices.begin(),indices.begin()+count);else d.indices.clear();
         // The next draw carries this one's last decoded uv/normal.
@@ -521,7 +525,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
             vertex(live,carry_,vertex_address_,stride,index_kind?last:0,run+std::size_t(last-d.lowest)*run_stride,true);
         }
         if(!index_kind)vertex_address_+=count*run_stride;
-        deferred_vertices_={reinterpret_cast<std::uintptr_t>(run),reinterpret_cast<std::uintptr_t>(run)+std::size_t(index_kind?highest-lowest+1:count)*run_stride};
+        deferred_vertices_=copied?Span{}:Span{reinterpret_cast<std::uintptr_t>(run),reinterpret_cast<std::uintptr_t>(run)+run_bytes};
         ++deferred_draws;queue(min_y,max_y,min_x,max_x,0,body(&d.triangles,0,SIZE_MAX),true);
         return;
     }
