@@ -454,7 +454,10 @@ and error tables. ME memory comes from one shared model of the meimg heap
 sceMeBootStart and on AVCODEC load/unload. Values the ME firmware computes and
 that are not derived (decoder eDRAM need, version, CheckNeedMem sizes, timings,
 plane layout) are observed hardware results from the PPSSPP behaviour reference;
-unmodelled codecs, modes and services stop. The ME program itself does not run:
+unmodelled codecs, modes and services stop. Each decoded picture's planes follow
+its own macroblock size inside slots sized by sceVideocodecSetMemory, because the
+CSC receives only the plane pointers and the published size (mpeg_vsh+0x140C):
+the XMB decodes a disc's 144x80 ICON1.PMF under a 480x272 configuration. The ME program itself does not run:
 physical Media Engine execution via AOT remains a separate goal.
 The meimg command dispatcher (+0x374) reads the command at 0xBFC00600, its eight
 arguments at +0x608 and writes the result to +0x628; commands at or above 0x190

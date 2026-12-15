@@ -5,6 +5,7 @@
 #include "psp_sas.hpp"
 #include "psp_devices.hpp"
 #include <initializer_list>
+#include <vector>
 #include <iostream>
 #include <stdexcept>
 #include <filesystem>
@@ -18,6 +19,33 @@ void require(bool value,std::source_location where=std::source_location::current
     if(!value)throw std::runtime_error("PSP media service regression at line "+std::to_string(where.line()));
 }
 void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&) {}
+// Annex B H.264 baseline stream of one IDR picture made of I_PCM macroblocks: `width` x `height` pixels
+// (multiples of 16), luma 235 in the left 16 columns and 16 elsewhere, neutral chroma.
+static std::vector<std::uint8_t> pcm_idr(unsigned width,unsigned height){
+    std::vector<std::uint8_t> out;
+    auto nal=[&](std::uint8_t header,auto write){
+        std::vector<std::uint8_t> bits;unsigned used=0;
+        auto bit=[&](unsigned b){if(!used)bits.push_back(0);if(b)bits.back()|=0x80>>used;used=(used+1)&7;};
+        auto u=[&](unsigned n,unsigned v){while(n--)bit((v>>n)&1);};
+        auto ue=[&](unsigned v){unsigned n=0;while((v+1)>>(n+1))++n;u(n,0);u(n+1,v+1);};
+        auto align=[&]{while(used)bit(0);};
+        write(u,ue,align);bit(1);align();
+        for(auto b:{0,0,0,1})out.push_back(static_cast<std::uint8_t>(b));out.push_back(header);
+        unsigned zeros=0;
+        for(auto b:bits){if(zeros>=2&&b<=3){out.push_back(3);zeros=0;}out.push_back(b);zeros=b?0:zeros+1;}
+    };
+    nal(0x67,[&](auto u,auto ue,auto){u(8,66);u(8,0xc0);u(8,30);ue(0);ue(0);ue(2);ue(1);u(1,0);ue(width/16-1);ue(height/16-1);u(1,1);u(1,1);u(1,0);u(1,0);});
+    nal(0x68,[&](auto u,auto ue,auto){ue(0);ue(0);u(1,0);u(1,0);ue(0);ue(0);ue(0);u(1,0);u(2,0);ue(0);ue(0);ue(0);u(1,1);u(1,0);u(1,0);});
+    nal(0x65,[&](auto u,auto ue,auto align){
+        ue(0);ue(7);ue(0);u(4,0);ue(0);u(1,0);u(1,0);ue(0);ue(1);
+        for(unsigned mb=0;mb<(width/16)*(height/16);++mb){
+            ue(25);align();
+            for(unsigned i=0;i<256;++i)u(8,mb%(width/16)==0?235:16);
+            for(unsigned i=0;i<128;++i)u(8,128);
+        }
+    });
+    return out;
+}
 static void firmware_relocations(psprecomp::GuestMemory& memory) {
     auto bytes=fixture_elf();
     fixture32(bytes,16,0x0008ffa0);fixture32(bytes,24,0);
@@ -557,6 +585,30 @@ int main(int argc,char** argv) {
             require(call(base,0x0530BE4E,{1})==0&&call(base,0x91929A21,{rgb,0,32,picture})==0);
             memory.dcache_range(rgb,32*16*2,false,true);
             require(memory.load16(rgb)==0xffff&&memory.load16(rgb+32)==0);
+            // A picture smaller than the SetMemory geometry keeps its own plane layout: mpeg_vsh builds the CSC's
+            // picture struct from the published size and the descriptor's plane pointers (an XMB icon is 144x80
+            // under a 480x272 configuration).
+            {
+                constexpr unsigned descriptors=0x089A1800,records=0x089A1900;
+                const auto stream=pcm_idr(48,48);  // the Windows decoder needs at least 48x48
+                for(std::size_t i=0;i<stream.size();++i)memory.store8(au+static_cast<unsigned>(i),stream[i]);
+                require(call(video,0x17099F0A,{v,0})==0);
+                memory.store32(v+0x40,96);memory.store32(v+0x44,96);memory.store32(v+0x48,2);memory.store32(v+0x4c,0);
+                require(call(video,0x745A7B7A,{v,0})==0);
+                memory.store32(v+0x24,au);memory.store32(v+0x28,static_cast<unsigned>(stream.size()));
+                memory.store32(v+0x2c,descriptors);memory.store32(v+0x30,records);memory.store32(v+0x34,0);memory.store32(v+0x38,0);memory.store32(v+0x3c,1);
+                require(call(video,0xDBA273FA,{v,0})==0);
+                unsigned published=memory.load32(info+0x20);
+                if(!published){require(call(video,0xA2F0564E,{v,0})==0);published=memory.load32(info+0x20);}
+                require(published==1&&memory.load32(info+0x08)==48&&memory.load32(info+0x0c)==48);
+                memory.store32(picture,memory.load32(info+0x0c)>>4);memory.store32(picture+4,memory.load32(info+0x08)>>4);
+                memory.store32(picture+8,0);memory.store32(picture+12,0);
+                for(unsigned i=0;i<8;++i)memory.store32(picture+0x10+4*i,memory.load32(descriptors+4*i));
+                require(call(base,0x0530BE4E,{0})==0&&call(base,0x91929A21,{rgb,0,48,picture})==0);
+                memory.dcache_range(rgb,48*48*4,false,true);
+                for(unsigned y:{0u,1u,17u,46u,47u})for(unsigned x:{0u,15u,16u,31u,32u,47u})require(memory.load32(rgb+(y*48+x)*4)==(x<16?0x00ffffffu:0u));
+                require(call(video,0x307E6E1C,{v,0})==0);
+            }
             kernel.interrupts_enabled=true;
         }
         {

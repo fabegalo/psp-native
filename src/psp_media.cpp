@@ -294,14 +294,19 @@ void MediaServices::register_avcodec() {
         while(published<limit&&!v.pending.empty()) {
             auto frame=std::move(v.pending.front());v.pending.pop_front();
             if(frame.width>v.width||frame.height>v.height)throw psprecomp::Error("Decoded AVC picture exceeds the configured geometry");
-            const PictureLayout layout(v.width,v.height);const auto base=v.pictures[v.next];v.next=(v.next+1)%4;
-            auto* store=a.engine.span(base,layout.total);std::fill_n(store,layout.total,std::uint8_t{});
+            // The slots are sized by the geometry of sceVideocodecSetMemory, but each picture's planes follow its own
+            // macroblock size: the CSC receives only the plane pointers and the size published here (mpeg_vsh+0x140C
+            // builds its picture struct from info +0x08/+0x0C), so a 144x80 XMB icon decoded with a 480x272
+            // configuration is laid out as 144x80.
+            const unsigned picture_height=(frame.height+15)&~15u;
+            const PictureLayout layout((frame.width+15)&~15u,picture_height);const auto base=v.pictures[v.next];v.next=(v.next+1)%4;
+            auto* store=a.engine.span(base,PictureLayout(v.width,v.height).total);std::fill_n(store,layout.total,std::uint8_t{});
             const auto chroma=std::size_t(frame.stride)*frame.height;
             for(unsigned y=0;y<frame.height;++y)for(unsigned x=0;x<frame.width;++x){
-                const auto [buffer,offset]=planar_position(0,x,y,v.height);store[layout.offset[buffer]+offset]=frame.nv12[y*frame.stride+x];
+                const auto [buffer,offset]=planar_position(0,x,y,picture_height);store[layout.offset[buffer]+offset]=frame.nv12[y*frame.stride+x];
             }
             for(unsigned y=0;y<frame.height/2;++y)for(unsigned x=0;x<frame.width/2;++x){
-                const auto [buffer,offset]=planar_position(1,x,y,v.height);
+                const auto [buffer,offset]=planar_position(1,x,y,picture_height);
                 store[layout.offset[buffer]+offset]=frame.nv12[chroma+y*frame.stride+2*x];store[layout.offset[buffer]+offset+1]=frame.nv12[chroma+y*frame.stride+2*x+1];
             }
             const auto descriptor=descriptors+published*0x2c;
