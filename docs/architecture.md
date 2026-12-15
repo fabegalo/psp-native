@@ -497,6 +497,10 @@ The legacy `prepare.ps1` uses `/O2` by default. Automatic preparation in the lau
 and Python CLI prefers verified Release output, then verified Diagnostic output.
 Cold automatic builds use Diagnostic (`/Od /Ob0` on MSVC, 32 generated files per
 unity batch). Both modes retain strict FP and distinct receipts. Completed preparation transactions are preserved.
+Independent PRX images (`prepare-prx`, the firmware set and a LoadExec game module) use
+the same two modes: Release translates 4 KiB units and compiles them with `/O2 /Ob2`
+(`/w14883`), Diagnostic 16 KiB units with `/Od`; the mode is part of each PRX identity,
+and `auto` maps a verified Release image before a verified Diagnostic one.
 `prepare.ps1 -Resume <local-cache-directory>` resumes only unfinished local work
 after checking its source identity. Tools are rebuilt incrementally before generation,
 and receipts record their hashes and reject changes to integration inputs mid-run.

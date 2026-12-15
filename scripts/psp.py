@@ -786,31 +786,40 @@ def prepare_prxs(args):
     common = dict(abi=1, version=VERSION, core=core_id, extension=extension,
                   generator=sha_file(generator), entry=sha_file(ROOT / 'src/aot_entry.cpp'),
                   build=sha_file(ROOT / 'CMakeLists.txt'), fp_model=FP_MODEL, configuration='Release')
+    # As for a main module, auto prefers verified Release code and prepares Diagnostic code when cold.
+    modes = ('release', 'diagnostic') if args.optimization == 'auto' else (args.optimization,)
     requests, pending = [], []
     for address, source in sources:
         base = f'0x{address:08X}'
-        identity = dict(common, source=sha_file(source), base=base)
-        requests.append((source.resolve(), identity))
-        if verified_prx(identity):
-            print('Reusing verified PRX:', source)
+        source_sha = sha_file(source)
+        identity = next((i for i in (dict(common, source=source_sha, base=base, optimization=m) for m in modes)
+                         if verified_prx(i)), None)
+        if identity:
+            requests.append((source.resolve(), identity))
+            print('Reusing verified PRX:', source, f"({identity['optimization']})")
             continue
+        identity = dict(common, source=source_sha, base=base, optimization=modes[-1])
+        requests.append((source.resolve(), identity))
         if checking:
             raise ValueError(f'Missing or stale PRX cache for {source}, run prepare-prx offline')
         root = prx_cache(identity)
         root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=root) as stage:
-            run([generator, source.resolve(), '--auto', stage, base, '0x4000'])
+            # MSVC skips /O2 for functions as large as 16 KiB units (C4883); 4 KiB units stay optimized.
+            unit = '0x1000' if identity['optimization'] == 'release' else '0x4000'
+            run([generator, source.resolve(), '--auto', stage, base, unit])
             report = read_json(Path(stage) / 'auto_codegen_report.json')
             if report['source_sha256'] != identity['source'] or report['load_base'] != base:
                 raise ValueError('PRX code generation identity mismatch')
             sync_generated(Path(stage), root / 'generated')
         pending.append((identity, 'prx_' + identity['source'] + '_' + base))
     candidates = {}
-    if pending:
-        dirs = ';'.join((prx_cache(i) / 'generated').as_posix() for i, _ in pending)
-        run(config + ['-DPSP_NATIVE_PRX_DIRS=' + dirs])
-        build(cmake, args.jobs, *(target for _, target in pending))
-        for identity, target in pending:
+    for mode in sorted({i['optimization'] for i, _ in pending}):
+        group = [(i, target) for i, target in pending if i['optimization'] == mode]
+        dirs = ';'.join((prx_cache(i) / 'generated').as_posix() for i, _ in group)
+        run(config + ['-DPSP_NATIVE_PRX_DIRS=' + dirs, '-DPSP_NATIVE_PRX_OPTIMIZATION=' + mode])
+        build(cmake, args.jobs, *(target for _, target in group))
+        for identity, target in group:
             root = prx_cache(identity)
             binary = BUILD / (prefix + target + extension)
             digest = sha_file(binary)

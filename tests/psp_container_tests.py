@@ -34,6 +34,51 @@ class Containers(unittest.TestCase):
                 build.assert_not_called()
                 self.assertFalse((root / 'prx').exists())
 
+    def test_prx_optimization_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'sample.prx'
+            source.write_bytes(b'\x7fELF' + bytes(12) + b'\xa0\xff')
+            generator = root / 'external/psprecomp' / ('psp_recomp' + psp.EXE)
+            generator.parent.mkdir(parents=True)
+            generator.write_bytes(b'fixture')
+            (root / 'prx-abi.txt').write_text('a'*64 + '||.dll')
+            source_sha = psp.sha_file(source)
+            calls = []
+
+            def fake_run(command, **kw):
+                command = [str(c) for c in command]
+                calls.append(command)
+                if '--auto' in command:
+                    stage = Path(command[3])
+                    (stage / 'generated_0.cpp').write_text('// unit')
+                    (stage / 'auto_codegen_report.json').write_text(
+                        json.dumps(dict(source_sha256=source_sha, load_base=command[4])))
+
+            def fake_build(cmake, jobs, *targets):
+                for target in targets:
+                    (root / (target + '.dll')).write_bytes(target.encode() + str(len(calls)).encode())
+
+            def prepared(mode):
+                return [r for r in (root / 'prx').glob('*/receipt.json')
+                        if psp.read_json(r)['identity']['optimization'] == mode]
+            with patch.object(psp, 'LOCAL', root), patch.object(psp, 'BUILD', root), \
+                    patch.object(psp.shutil, 'which', return_value='tool'), patch.object(psp, 'require_tools'), \
+                    patch.object(psp, 'run', side_effect=fake_run), patch.object(psp, 'build', side_effect=fake_build):
+                for mode, unit in (('diagnostic', '0x4000'), ('release', '0x1000')):
+                    calls.clear()
+                    with patch.object(sys, 'argv', ['psp.py', 'prepare-prx', str(source), '--optimization', mode]):
+                        psp.main()
+                    self.assertEqual(next(c for c in calls if '--auto' in c)[-1], unit)
+                    self.assertTrue(any('-DPSP_NATIVE_PRX_OPTIMIZATION=' + mode in c for c in calls))
+                    self.assertEqual(len(prepared(mode)), 1)
+                # A cold auto preparation would be diagnostic; a check reuses the verified Release image first.
+                calls.clear()
+                with patch.object(sys, 'argv', ['psp.py', 'check-prx', str(source)]):
+                    psp.main()
+                release = psp.read_json(prepared('release')[0])
+                self.assertIn(release['artifact_sha256'], calls[-1])
+
     def test_decrypted_index_import(self):
         text = (b'release:6.61:\nbuild:1,0:builder\nsystem:1@release_661,0x06060110:\n'
                 b'vsh:p1@release_661,20141113:\ntarget:1:WorldWide\n')
