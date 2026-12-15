@@ -244,6 +244,8 @@ int main(int argc,char** argv){
                     const auto costs=CostClock::instance().snapshot(),ge_costs=ge.thread_costs();
                     for(unsigned i=0;i<costs.size();++i)if(costs[i]!=last_costs[i])std::cout<<' '<<cost_names[i]<<"_ms="<<(costs[i]-last_costs[i])/1000000;
                     for(unsigned i=0;i<ge_costs.size();++i)if(ge_costs[i]!=last_ge_costs[i])std::cout<<" ge_thread_"<<cost_names[i]<<"_ms="<<(ge_costs[i]-last_ge_costs[i])/1000000;
+                    // Cumulative device-side audio: zero frames padded for a starved queue, drained device buffers, clipped mixes.
+                    {const auto channels=audio.statistics();std::cout<<" audio_mix="<<channels.mixed<<" audio_device="<<channels.device<<" pad_frames="<<channels.padding<<" drain="<<channels.drained<<" clip="<<channels.clipped;}
                     std::cout<<std::endl;last_costs=costs;last_ge_costs=ge_costs;
                 }
                 if(now>=session_end)runtime.stop("VSH probe duration reached");
