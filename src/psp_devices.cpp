@@ -63,15 +63,9 @@ DriverServices::DriverServices(Kernel& kernel):kernel_(kernel){
         codec_muted_=!(kernel_.arg(0)|kernel_.arg(1));kernel_.result(0);
     });
 }
-void DeviceServices::bind_vsh_boot(){
-    // Direct flash startup, independent of the game and homebrew probes.
-    // A disc in the drive stays inactive until the VSH activates it through sceUmdActivate.
-    disc_active_=false;
-    kernel_.application_type=0x100;
-    kernel_.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(kernel_.application_type);});
-    kernel_.bind("InitForKernel",0x27932388,"sceKernelBootFrom",[this]{kernel_.result(0);});
-    // modulemgr+0x4F4C: during boot init.prx owns the callback lists; queued calls
-    // return 1. Afterwards the callback runs at once.
+// modulemgr+0x4F4C: during boot init.prx owns the callback lists; queued calls
+// return 1. Afterwards the callback runs at once.
+void DeviceServices::bind_init_callbacks(){
     init_running_=true;
     kernel_.bind("InitForKernel",0x9F9AE99C,"sceKernelSetInitCallback",[this]{
         const auto entry=kernel_.arg(0),level=kernel_.arg(1);
@@ -80,6 +74,17 @@ void DeviceServices::bind_vsh_boot(){
         init_callbacks_.push_back({entry,level,kernel_.machine.cpu().gpr[28]});
         kernel_.result(1);
     });
+}
+// A game boot (sceKernelLoadExecVSHDisc): init.prx starts the game-mode modules with the same callback lists.
+void DeviceServices::bind_game_boot(){bind_init_callbacks();}
+void DeviceServices::bind_vsh_boot(){
+    // Direct flash startup, independent of the game and homebrew probes.
+    // A disc in the drive stays inactive until the VSH activates it through sceUmdActivate.
+    disc_active_=false;
+    kernel_.application_type=0x100;
+    kernel_.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(kernel_.application_type);});
+    kernel_.bind("InitForKernel",0x27932388,"sceKernelBootFrom",[this]{kernel_.result(0);});
+    bind_init_callbacks();
     // mesg_led_01g sceResmgr_9DC14891(buffer, size, &plain_size) (+0x2C74, used by vshmain for
     // flash0:/vsh/etc/index_<model>.dat): a user caller's kernel pointers fail with -0x6E; the decryptor
     // (+0xE0, tag 0x0B2B90F0) rejects a null buffer or size pointer (-0xC9), size < 0x160 (-0xCA), a buffer
@@ -534,20 +539,20 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     // sysmem+0x8F44 (vshbridge+0xAC0 passes it on): strncpy of the disc id (13 bytes to +0x44), a1 to +0x54,
     // a2 (10 bytes to +0xB4), a3 (7 bytes to +0xC4), t0/t1 to +0xD4/+0xD8 and t2 (7 bytes to +0x58), each
     // terminated, an empty string for a null pointer; flag bit 8 (+0x04) is set unless all are absent.
+    kernel.bind("SysMemForKernel",0xEF29061C,"sceKernelGetGameInfo",[this]{kernel_.result(kernel_.game_info());});
     kernel.bind("SysMemForKernel",0x807179E7,"sceKernelSetGameInfo",[this]{
-        auto& info=kernel_.game_info;auto& m=kernel_.memory;
-        auto copy=[&](unsigned source,unsigned offset,unsigned length){
-            for(unsigned i=0;i<length;++i)info[offset+i]=0;
-            if(!source)return;
-            for(unsigned i=0;i<length;++i){const auto c=m.load8(source+i);info[offset+i]=c;if(!c)break;}
-            info[offset+length]=0;
-        };
-        auto word=[&](unsigned offset,unsigned value){for(unsigned b=0;b<4;++b)info[offset+b]=std::uint8_t(value>>(8*b));};
+        auto& m=kernel_.memory;
         const auto disc=kernel_.arg(0),value=kernel_.arg(1),a2=kernel_.arg(2),a3=kernel_.arg(3),t2=kernel_.arg(6);
-        copy(disc,0x44,13);word(0x54,value);copy(a2,0xb4,10);copy(a3,0xc4,7);
-        word(0xd4,kernel_.arg(4));word(0xd8,kernel_.arg(5));copy(t2,0x58,7);
-        auto flags=unsigned(info[4])|unsigned(info[5])<<8|unsigned(info[6])<<16|unsigned(info[7])<<24;
-        flags=(!disc&&!value&&!(a2|a3|t2))?flags&~0x100u:flags|0x100u;word(4,flags);
+        const auto info=kernel_.game_info();
+        auto copy=[&](unsigned source,unsigned offset,unsigned length){
+            for(unsigned i=0;i<=length;++i)m.store8(info+offset+i,0);
+            if(!source)return;
+            for(unsigned i=0;i<length;++i){const auto c=m.load8(source+i);m.store8(info+offset+i,c);if(!c)break;}
+        };
+        copy(disc,0x44,13);m.store32(info+0x54,value);copy(a2,0xb4,10);copy(a3,0xc4,7);
+        m.store32(info+0xd4,kernel_.arg(4));m.store32(info+0xd8,kernel_.arg(5));copy(t2,0x58,7);
+        const auto flags=m.load32(info+4);
+        m.store32(info+4,(!disc&&!value&&!(a2|a3|t2))?flags&~0x100u:flags|0x100u);
         kernel_.result(0);
     });
     kernel.bind("SysMemForKernel",0x07C586A1,"sceKernelGetModel",[this]{

@@ -12,7 +12,10 @@ public:
     void pump();
     std::uint64_t reads{},active_samples{},button_samples{};
 private:
-    struct Sample {unsigned timestamp{};ControllerState state;};
+    // ctrl+0x1E70 reads one of two sample buffers by the caller's k1: kernel callers (+0x11C) see the
+    // buttons before the intercept mask, user callers (+0x144) the masked ones. impose masks the
+    // buttons from the application while its own screens read them.
+    struct Sample {unsigned timestamp{};ControllerState state;unsigned raw{};};
     Kernel& kernel_;
     HostWindow& window_;
     unsigned mode_{},cycle_{};
@@ -21,7 +24,7 @@ private:
     std::uint64_t vblank_{};
     std::deque<Sample> samples_{64};
     unsigned unread_{};
-    unsigned copy_latest(unsigned address,unsigned count);
+    unsigned copy_latest(unsigned address,unsigned count,bool kernel=false);
     // ctrl+0x29C/+0x2A0: samples report (buttons & pass) | forced. ctrl's module_start sets pass to
     // 0x3FFFF for application types 0x100, 0x110 and 0x300, else 0x3F3F9; forced starts empty.
     std::optional<unsigned> pass_;

@@ -304,10 +304,24 @@ the console's flash1, Memory Stick, IdStorage or regional configuration persist,
 the game module named by LoadExec must hash to the original module the offline
 preparation decrypted. That module was prepared once as a relocatable AOT library at
 0x08804000 (`prepare-prx --vsh-set --umd`) and is mapped as the kernel's main module;
-no launch compiles anything. sceKernelExitGame reboots into the VSH the same way,
-with the firmware PRX libraries reused and vshmain receiving the arguments it passed
-to LoadExec. HOME currently reaches the game's exit callback directly, as in the
-direct game session; the original in-game HOME screen is not modelled yet.
+no launch compiles anything. Before the game starts, the game-mode pspbtcnf entries
+(mode bit 0x2) that have original code here start from their prepared libraries:
+registry and `impose_01g`, which owns the HOME screen, its volume bar, clock and
+battery status (flash0:/kd/resource/impose.rsc); their init callbacks run as in the
+VSH boot. HOME reaches impose through ctrl's special-button callback; impose
+intercepts the buttons from the game (ctrl+0x1E70 gives kernel callers the unmasked
+sample buffer and user callers the masked one) and draws on display level 0, which
+display_01g's vblank handler shows above the application's level 2 until impose
+clears it. Cancelling resumes the game where it was; confirming calls
+loadexec+0x1920, which notifies the game's exit callback (or keeps the request for a
+callback registered later), and the game's sceKernelExitGame reboots into the VSH
+the same way, with the firmware PRX libraries reused. sysmem's game information
+(0xDC bytes, kernel memory) crosses each reboot when its flags are set
+(loadexec+0xAC8, boot parameter type 0x20). The VSH parameter the game boot keeps
+as chunk 0 (loadexec+0xB68) reaches vshmain in init's form (init+0xA8C: the block
+size in word 0, 0x20 in word 1, words 5 and 6 cleared), so vshmain+0xF5F0 accepts it
+and restores the XMB position it saved before LoadExec instead of starting the
+inserted disc again; the registry's UMD Auto-Start applies to power on only.
 `PSP_NATIVE_TRACE_ALL_HLE` logs every HLE call with its first arguments, caller
 and result for firmware bring-up. For the savedata probe, supply `utility.prx` first,
 additional `--prx BASE PATH` pairs from the same F0, `--guest` with the

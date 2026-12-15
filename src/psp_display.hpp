@@ -1,6 +1,7 @@
 #pragma once
 #include "psp_kernel.hpp"
 #include "host_window.hpp"
+#include <array>
 #include <vector>
 
 namespace pspnative {
@@ -17,9 +18,15 @@ private:
     struct Interrupt {unsigned entry{},argument{},gp{};bool enabled{},pending{};};
     Kernel& kernel_;
     HostWindow& window_;
-    Framebuffer framebuffer_,pending_;
+    // display_01g keeps four framebuffer levels (records at +0x40, 0x14 bytes each); its vblank handler
+    // latches pending addresses and shows the lowest-numbered level with an address. sceDisplaySetFrameBuf
+    // is level 2; impose draws its screens on level 0 above the application.
+    struct Level {Framebuffer shown,pending;bool latched{};};
+    std::array<Level,4> levels_{};
+    const Framebuffer& visible() const;
+    unsigned set_level(unsigned level,unsigned address,unsigned stride,unsigned format,unsigned sync);
     std::vector<std::uint32_t> pixels_=std::vector<std::uint32_t>(480*272);
-    bool latched_{},mode_set_{},lcd_on_{true};
+    bool mode_set_{},lcd_on_{true};
     unsigned hold_mode_{};
     std::map<unsigned,Interrupt> handlers_;
     std::uint64_t blank_{};

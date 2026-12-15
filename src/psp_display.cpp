@@ -10,12 +10,14 @@ namespace pspnative {
 DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kernel),window_(window),blank_(kernel.now()) {
     auto bind=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("sceDisplay",nid,name,std::move(function));};
     bind(0x0E20F177,"sceDisplaySetMode",[this]{if(kernel_.arg(0)||kernel_.arg(1)!=480||kernel_.arg(2)!=272){kernel_.result(0x80000107);return;}mode_set_=true;window_.show();kernel_.result(0);});
-    bind(0x289D82FE,"sceDisplaySetFrameBuf",[this]{
-        const auto address=kernel_.arg(0),stride=kernel_.arg(1),format=kernel_.arg(2),sync=kernel_.arg(3);
-        if(sync>1||format>3||(address&&((address&15)||stride<480||stride>2048||(stride&63)||!kernel_.memory.contains(address,(271*stride+480)*(format==3?4:2))))){kernel_.result(0x80000107);return;}
-        if(address)++framebuffer_sets;
-        Framebuffer buffer{address,stride,format};if(sync){pending_=buffer;latched_=true;}else{framebuffer_=buffer;latched_=false;}kernel_.result(0);
+    // display_01g+0x1E08: sceDisplaySetFrameBuf is the internal setter (+0x1814) on level 2.
+    bind(0x289D82FE,"sceDisplaySetFrameBuf",[this]{kernel_.result(set_level(2,kernel_.arg(0),kernel_.arg(1),kernel_.arg(2),kernel_.arg(3)));});
+    kernel.bind("sceDisplay_driver",0x3E17FE8D,"sceDisplaySetFrameBufferInternal",[this]{
+        kernel_.result(set_level(kernel_.arg(0),kernel_.arg(1),kernel_.arg(2),kernel_.arg(3),kernel_.arg(4)));
     });
+    // display_01g+0x1D34/+0x1D4C/+0x1D64/+0x1D70 (TV-out controls of later models) return 0x80000004 on the PSP-1000.
+    for(const auto nid:{0x9B18DDDDu,0xF455917Fu,0xD94EB277u,0x7DF044BAu})
+        kernel.bind("sceDisplay_driver",nid,"sceDisplay_driver_unsupported",[this]{kernel_.result(0x80000004);});
     auto wait=[this](bool callbacks){++vblank_waits;const auto next=vblank_index(kernel_.now())+1;kernel_.wait_device([this,next]()->std::optional<unsigned>{return vcount_>=next?std::optional<unsigned>{0}:std::optional<unsigned>{};},callbacks);};
     bind(0x984C27E7,"sceDisplayWaitVblankStart",[wait]{wait(false);});bind(0x46F186C3,"sceDisplayWaitVblankStartCB",[wait]{wait(true);});
     bind(0x9C6EAAD7,"sceDisplayGetVcount",[this]{kernel_.result(static_cast<unsigned>(vblank_index(kernel_.now())));});
@@ -23,7 +25,7 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
         kernel_.machine.cpu().fpr[0]=pixel_clock_mhz*1000000.0f/frame_clocks;
     });
     bind(0xDEA197D4,"sceDisplayGetMode",[this]{kernel_.memory.store32(kernel_.arg(0),0);kernel_.memory.store32(kernel_.arg(1),480);kernel_.memory.store32(kernel_.arg(2),272);kernel_.result(0);});
-    bind(0xEEDA2E54,"sceDisplayGetFrameBuf",[this]{const auto sync=kernel_.arg(3);if(sync>1){kernel_.result(0x80000107);return;}const auto& buffer=sync&&latched_?pending_:framebuffer_;if(kernel_.arg(0))kernel_.memory.store32(kernel_.arg(0),buffer.address);if(kernel_.arg(1))kernel_.memory.store32(kernel_.arg(1),buffer.stride);if(kernel_.arg(2))kernel_.memory.store32(kernel_.arg(2),buffer.format);kernel_.result(0);});
+    bind(0xEEDA2E54,"sceDisplayGetFrameBuf",[this]{const auto sync=kernel_.arg(3);if(sync>1){kernel_.result(0x80000107);return;}const auto& level=levels_[2];const auto& buffer=sync&&level.latched?level.pending:level.shown;if(kernel_.arg(0))kernel_.memory.store32(kernel_.arg(0),buffer.address);if(kernel_.arg(1))kernel_.memory.store32(kernel_.arg(1),buffer.stride);if(kernel_.arg(2))kernel_.memory.store32(kernel_.arg(2),buffer.format);kernel_.result(0);});
     // 6.61 display driver export (display_01g+0x1DE0) returning the state word that
     // only its SM1 debugger path (sceKernelSm1ReferOperations) sets; zero on retail units.
     kernel.bind("sceDisplay_driver",0x996881D2,"sceDisplay_driver_996881D2",[this]{kernel_.result(0);});
@@ -74,8 +76,20 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
     intr(0xFB8E22EC,"sceKernelEnableSubIntr",[this]{auto it=handlers_.find(kernel_.arg(1));if(kernel_.arg(0)!=30||it==handlers_.end()){kernel_.result(0x80020068);return;}it->second.enabled=true;kernel_.result(0);});
     intr(0x8A389411,"sceKernelDisableSubIntr",[this]{auto it=handlers_.find(kernel_.arg(1));if(kernel_.arg(0)!=30||it==handlers_.end()){kernel_.result(0x80020068);return;}it->second.enabled=false;kernel_.result(0);});
 }
+unsigned DisplayServices::set_level(unsigned level,unsigned address,unsigned stride,unsigned format,unsigned sync) {
+    if(level>=levels_.size())return 0x80000102;
+    if(sync>1||format>3||(address&&((address&15)||stride<480||stride>2048||(stride&63)||!kernel_.memory.contains(address,(271*stride+480)*(format==3?4:2)))))return 0x80000107;
+    if(address)++framebuffer_sets;
+    auto& record=levels_[level];const Framebuffer buffer{address,stride,format};
+    if(sync){record.pending=buffer;record.latched=true;}else{record.shown=buffer;record.latched=false;}
+    return 0;
+}
+const DisplayServices::Framebuffer& DisplayServices::visible() const {
+    for(const auto& record:levels_)if(record.shown.address)return record.shown;
+    return levels_[2].shown;
+}
 std::string DisplayServices::summary() const {
-    std::string out=std::string(lcd_on_?"lcd=on":"lcd=off")+" framebuffer="+psprecomp::hex32(framebuffer_.address)+" latched="+std::to_string(latched_)+" vcount="+std::to_string(vcount_);
+    std::string out=std::string(lcd_on_?"lcd=on":"lcd=off")+" framebuffer="+psprecomp::hex32(visible().address)+" vcount="+std::to_string(vcount_);
     for(const auto& [sub,handler]:handlers_)
         out+=" vblank["+std::to_string(sub)+"]="+psprecomp::hex32(handler.entry)+(handler.enabled?" enabled":" disabled")+(handler.pending?" pending":"");
     return out;
@@ -88,16 +102,17 @@ void DisplayServices::present() {
         }
         ++presentations;return;
     }
-    if(!mode_set_||!framebuffer_.address)return;
+    const auto& frame=visible();
+    if(!mode_set_||!frame.address)return;
     CostScope scope(Cost::Present);
     std::array<std::uint8_t,480*4> row;bool nonzero=false,changed=false;
-    const unsigned bytes=framebuffer_.format==3?4:2;
+    const unsigned bytes=frame.format==3?4:2;
     for(unsigned y=0;y<272;++y){
-        kernel_.memory.device_copy_out(framebuffer_.address+y*framebuffer_.stride*bytes,std::span(row).first(480*bytes));
+        kernel_.memory.device_copy_out(frame.address+y*frame.stride*bytes,std::span(row).first(480*bytes));
         for(unsigned x=0;x<480;++x){
             const auto p=x*bytes;unsigned raw=unsigned(row[p])|(unsigned(row[p+1])<<8);
             if(bytes==4)raw|=(unsigned(row[p+2])<<16)|(unsigned(row[p+3])<<24);
-            const auto color=rgba_from_pixel(raw,framebuffer_.format),pixel=((color&255)<<16)|(color&0xff00)|((color>>16)&255);
+            const auto color=rgba_from_pixel(raw,frame.format),pixel=((color&255)<<16)|(color&0xff00)|((color>>16)&255);
             auto& previous=pixels_[y*480+x];changed|=previous!=pixel;previous=pixel;if(color&0xffffff)nonzero=true;
         }
     }
@@ -107,7 +122,7 @@ void DisplayServices::present() {
 void DisplayServices::pump() {
     const auto time=kernel_.now();
     const auto count=vblank_index(time);
-    if(count>vcount_){vcount_=count;blank_=time;if(latched_){framebuffer_=pending_;latched_=false;}for(auto& [sub,handler]:handlers_)if(handler.enabled)handler.pending=true;present();}
+    if(count>vcount_){vcount_=count;blank_=time;for(auto& record:levels_)if(record.latched){record.shown=record.pending;record.latched=false;}for(auto& [sub,handler]:handlers_)if(handler.enabled)handler.pending=true;present();}
     for(auto& [sub,handler]:handlers_)if(handler.enabled&&handler.pending){if(kernel_.interrupt(handler.entry,sub,handler.argument,handler.gp))handler.pending=false;break;}
 }
 }

@@ -34,6 +34,8 @@ public:
     void result(std::uint64_t value);
     std::uint64_t now() const;
     unsigned allocate(unsigned size, unsigned alignment=256, bool high=false);
+    // A block from the top of kernel partition 1, as sysmem and init keep their own state.
+    unsigned allocate_kernel(unsigned size) {return allocate_firmware(1,size,256,true);}
     void release(unsigned address, unsigned size);
     std::string& working_directory();
     unsigned current_priority() const;
@@ -44,6 +46,7 @@ public:
     void wait_device(std::function<std::optional<unsigned>()> poll,bool callbacks=false,unsigned event=0,unsigned mask=0);
     void notify(unsigned callback, unsigned argument);
     bool has_callback(unsigned id) const {return callbacks_.contains(id);}
+    unsigned callback_notifications(unsigned id) const {return callbacks_.at(id).count;}
     bool in_interrupt() const {return interrupt_thread_!=0;}
     // One line per live thread (uid, name, state, wait and the call that made it wait) for probe reports.
     std::string thread_summary() const;
@@ -54,11 +57,14 @@ public:
     std::function<void()> pump;
     psprecomp::Runtime& machine;
     psprecomp::GuestMemory& memory;
-    bool exited{};
+    bool exited{},exit_requested{};
     // sceKernelLoadExecVSH* (loadexec+0x2384): the reboot the session supervisor performs once the machine
     // stops. Fields follow loadexec+0x29A4's copy of SceKernelLoadExecVSHParam (args/argp, key defaulting
     // to "game", vshmain arguments for the next VSH boot, configuration file).
-    struct LoadExecRequest {unsigned api{};std::string path,key,configuration;std::vector<std::uint8_t> arguments,vshmain_arguments;};
+    struct LoadExecRequest {unsigned api{};std::string path,key,configuration;std::vector<std::uint8_t> arguments,vshmain_arguments,game_info;};
+    // init+0xA8C: a boot's VSH parameter (boot parameter type 4) is copied into a kernel block whose size
+    // becomes word 0, with 0x20 in word 1 and words 5 and 6 cleared; vshmain+0xF5F0 accepts only that form.
+    static std::vector<std::uint8_t> vsh_parameter_block(std::vector<std::uint8_t> parameter);
     std::optional<LoadExecRequest> load_exec;
     // sceIoDevctl(device, command) without buffers, for loadexec+0x21E0's boot device permission check.
     std::function<std::int64_t(const std::string&,unsigned)> device_permission;
@@ -82,7 +88,11 @@ public:
     std::function<void(unsigned)> power_tick;
     unsigned application_type{};  // InitForKernel sceKernelApplicationType: 0x100 VSH, 0x200 game, 0 unset
     // sysmem's game information (+0x4AC), byte for byte; the VSH fills it before starting a title.
-    std::array<std::uint8_t,0x100> game_info{};
+    // sysmem's SceKernelGameInfo: 0xDC bytes (size word first) in kernel memory. loadexec+0xAC8 passes it to
+    // the next boot (boot parameter type 0x20) when its flags word (+4) is set; the seed is that copy.
+    unsigned game_info();
+    std::vector<std::uint8_t> carried_game_info();
+    std::vector<std::uint8_t> game_info_seed;
 private:
     friend class AotModules;
     std::map<unsigned,unsigned> prx_targets_;
@@ -148,6 +158,7 @@ private:
     static void idle_sleep(std::uint64_t microseconds);  // host sleep while every guest thread waits
     unsigned new_thread(std::string name, unsigned entry, unsigned priority, unsigned stack_size, unsigned attributes,
                         unsigned stack_partition=2);
+    unsigned game_info_{};
     unsigned allocate_firmware(unsigned partition,unsigned size,unsigned alignment,bool high);
     void start(unsigned id, unsigned size, unsigned pointer);
     void reserve(unsigned first, unsigned size);

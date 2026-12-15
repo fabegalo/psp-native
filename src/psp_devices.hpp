@@ -33,6 +33,7 @@ public:
     ~DeviceServices();
     void savedata_kirk();
     void bind_vsh_boot();
+    void bind_game_boot();
     // A mesg_led resource container and the plaintext decrypted outside the runtime (scripts/psp.py).
     void add_decrypted_resource(std::vector<std::uint8_t> container,std::vector<std::uint8_t> plaintext);
     // The console's own IdStorage leaves (512 bytes per key), imported by the user from their PSP.
@@ -52,6 +53,7 @@ public:
     void load_font_registry(const psprecomp::Elf32Image& vsh);
     void pump();
 private:
+    void bind_init_callbacks();
     Kernel& kernel_;
     std::array<unsigned,16> power_callbacks_{};
     unsigned power_locks_{},power_flags_{0x1000|0x80|100},umd_callback_{},umd_error_{};

@@ -109,6 +109,7 @@ struct MediaServices::Avcodec {
     std::map<unsigned,Audio> audio;
     std::uint64_t me_busy{};
     std::array<std::optional<unsigned>,2> clock_ratio;  // last accepted ME commands 0x186/0x187
+    bool avc_power{};  // sysreg 0xBC100070 bit 2
     unsigned csc_width{512},csc_mode{};std::array<std::uint8_t,22> csc_matrix{};
     static constexpr std::array<std::uint8_t,22> builtin_matrix{0x95,0,0,0,0xcc,0,0x95,0,0xce,3,0x98,3,0x95,0,2,1,0,0x10,0,1,0,0};
     Avcodec() {engine.boot(2);csc_matrix=builtin_matrix;}  // me_wrapper module_start boots mode 2
@@ -156,6 +157,19 @@ void MediaServices::bind_media_engine(const std::filesystem::path& flash0){
             kernel_.wait_device([this,done,value]()->std::optional<unsigned>{if(kernel_.now()>=done)return value;return std::nullopt;});
         });
     };
+    // me_wrapper+0x1340 (sceMePowerControlAvcPower, also used by vshbridge+0x1834): under its semaphore,
+    // a request matching sysreg 0xBC100070 bit 2 changes nothing; powering on calls syscon's AVC power,
+    // sets the bit, sends ME command 8 and releases the AVC reset; powering off resets the AVC, clears the
+    // bit and switches syscon's power off. The result is the semaphore signal's 0. The host decoders have
+    // no power to switch, so the bit is the state; the ME command waits for the ME's earlier job.
+    kernel_.bind("sceMePower_driver",0xB37562AA,"sceMePowerControlAvcPower",[this]{
+        auto& a=*avcodec_;const bool on=kernel_.arg(0)!=0;
+        if(on==a.avc_power){kernel_.result(0);return;}
+        a.avc_power=on;
+        const auto done=a.me_busy;
+        if(!on||done<=kernel_.now()||!kernel_.interrupts_enabled||!kernel_.dispatch_enabled()){kernel_.result(0);return;}
+        kernel_.wait_device([this,done]()->std::optional<unsigned>{if(kernel_.now()>=done)return 0u;return std::nullopt;});
+    });
     ratio(0x186,0x1862B784,"sceMePower_driver_1862B784");
     ratio(0x187,0xE9F69ACF,"sceMePower_driver_E9F69ACF");
 }

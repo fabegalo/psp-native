@@ -35,11 +35,12 @@ ControllerServices::ControllerServices(Kernel& kernel,HostWindow& window):kernel
         if(kernel_.arg(0))kernel_.memory.store32(kernel_.arg(0),static_cast<unsigned>(idle_reset_));
         if(kernel_.arg(1))kernel_.memory.store32(kernel_.arg(1),static_cast<unsigned>(idle_back_));kernel_.result(0);
     });
-    kernel.bind("sceCtrl",0x3A622550,"sceCtrlPeekBufferPositive",[this]{
-        const auto address=kernel_.arg(0),count=kernel_.arg(1);
-        if(!count||count>64||!kernel_.memory.contains(address,count*16)){kernel_.result(0x80000107);return;}
-        kernel_.result(copy_latest(address,count));
-    });
+    for(const auto [library,nid]:{std::pair{"sceCtrl",0x3A622550u},{"sceCtrl_driver",0x2BA616AFu}})
+        kernel.bind(library,nid,"sceCtrlPeekBufferPositive",[this,kernel_caller=std::string(library)=="sceCtrl_driver"]{
+            const auto address=kernel_.arg(0),count=kernel_.arg(1);
+            if(!count||count>64||!kernel_.memory.contains(address,count*16)){kernel_.result(0x80000107);return;}
+            kernel_.result(copy_latest(address,count,kernel_caller));
+        });
     kernel.bind("sceCtrl",0x1F803938,"sceCtrlReadBufferPositive",[this]{
         const auto address=kernel_.arg(0),count=kernel_.arg(1);
         if(!count||count>64||!kernel_.memory.contains(address,count*16)){kernel_.result(0x80000107);return;}
@@ -54,13 +55,13 @@ unsigned& ControllerServices::pass(){
     if(!pass_){const auto type=kernel_.application_type;pass_=type==0x100||type==0x110||type==0x300?0x3FFFFu:0x3F3F9u;}
     return *pass_;
 }
-unsigned ControllerServices::copy_latest(unsigned address,unsigned count) {
+unsigned ControllerServices::copy_latest(unsigned address,unsigned count,bool kernel) {
     for(unsigned i=0;i<count;++i) {
         const auto& sample=samples_[samples_.size()-count+i];
         const auto out=address+i*16;
         kernel_.memory.zero(out,16);
         kernel_.memory.store32(out,sample.timestamp);
-        kernel_.memory.store32(out+4,sample.state.buttons);
+        kernel_.memory.store32(out+4,kernel?sample.raw:sample.state.buttons);
         kernel_.memory.store8(out+8,sample.state.x);
         kernel_.memory.store8(out+9,sample.state.y);
         if(sample.state.buttons||sample.state.x!=128||sample.state.y!=128)++active_samples;
@@ -77,9 +78,10 @@ void ControllerServices::pump() {
     // ctrl+0x4CC: input activity calls sceKernelPowerTick(0), restarting the power idle timers.
     if(state.buttons||(idle_reset_>=0&&movement>=idle_reset_)){if(kernel_.power_tick)kernel_.power_tick(0);kernel_.power_idle_tick=now;}
     // ctrl+0xD3C masks each sample after the activity check above.
+    const auto raw=state.buttons;
     state.buttons=(state.buttons&pass())|forced_;
     // Catch-up samples share the host observation; consuming its tap midway loses it on latest-sample reads.
-    while(cycle_?now>=next_:vblank_index(now)>vblank_){samples_.pop_front();if(unread_<64)++unread_;const auto timestamp=cycle_?next_:vblank_time(++vblank_);samples_.push_back({static_cast<unsigned>(timestamp),state});if(cycle_)next_+=cycle_;}
+    while(cycle_?now>=next_:vblank_index(now)>vblank_){samples_.pop_front();if(unread_<64)++unread_;const auto timestamp=cycle_?next_:vblank_time(++vblank_);samples_.push_back({static_cast<unsigned>(timestamp),state,raw});if(cycle_)next_+=cycle_;}
     const auto buttons=state.buttons|state.special;
     if(buttons!=special_previous_){
         for(const auto& slot:special_)if(slot.entry&&((buttons^special_previous_)&slot.mask))

@@ -102,6 +102,16 @@ int main() {
         kernel.notify(callback,9);runtime.invoke_import("ThreadManForUser",0xEDBA5844,cpu);
         require(!runtime.stopped()&&cpu.gpr[2]==0&&!kernel.has_callback(callback)&&kernel.exit_callback==0);
         runtime.invoke_import("ThreadManForUser",0xEDBA5844,cpu);require(cpu.gpr[2]==0x800201a1);
+        // impose's "quit the game" (loadexec+0x1920) without an exit callback keeps the request, and the
+        // callback the application registers afterwards is notified at once with argument 0.
+        runtime.invoke_import("LoadExecForKernel",0x1F08547A,cpu);require(cpu.gpr[2]==0x8002014d&&kernel.exit_requested);
+        cpu.gpr[4]=0x7fff;runtime.invoke_import("LoadExecForUser",0x4AC57943,cpu);require(cpu.gpr[2]==0&&kernel.exit_callback==0);
+        cpu.gpr[4]=data;cpu.gpr[5]=0x08804000;cpu.gpr[6]=0;
+        runtime.invoke_import("ThreadManForUser",0xE81CAF8F,cpu);const auto exit_cb=cpu.gpr[2];
+        cpu.gpr[4]=exit_cb;runtime.invoke_import("LoadExecForUser",0x4AC57943,cpu);
+        require(cpu.gpr[2]==0&&kernel.exit_callback==exit_cb&&kernel.callback_notifications(exit_cb)==1);
+        runtime.invoke_import("LoadExecForKernel",0x1F08547A,cpu);require(cpu.gpr[2]==0&&kernel.callback_notifications(exit_cb)==2);
+        cpu.gpr[4]=exit_cb;runtime.invoke_import("ThreadManForUser",0xEDBA5844,cpu);require(cpu.gpr[2]==0);
         {
             // sceKernelCancelSema: a negative count restores the creation count, one above the maximum is
             // illegal, the woken count is reported.

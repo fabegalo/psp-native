@@ -239,10 +239,20 @@ int main(int argc,char** argv) {
             for(unsigned i=0;i<10;++i)disc_machine.memory().store8(0x08920100+i,std::uint8_t("UCUS98653"[i]));
             {auto& cpu=disc_machine.cpu();cpu.gpr[5]=9;cpu.gpr[6]=0;cpu.gpr[7]=0;cpu.gpr[8]=0x11;cpu.gpr[9]=0x22;cpu.gpr[10]=0;}
             require(umd_call("SysMemForKernel",0x807179E7,0x08920100)==0);
-            const auto& info=disc_owner.game_info;
-            require(std::string(reinterpret_cast<const char*>(info.data()+0x44))=="UCUS98653"&&info[0x54]==9&&info[0xd4]==0x11&&info[0xd8]==0x22&&(info[5]&1));
+            const auto info=umd_call("SysMemForKernel",0xEF29061C);auto& im=disc_machine.memory();
+            require(info==disc_owner.game_info()&&im.load32(info)==0xdc&&im.read_c_string(info+0x44,16)=="UCUS98653"&&im.load32(info+0x54)==9
+                &&im.load32(info+0xd4)==0x11&&im.load32(info+0xd8)==0x22&&(im.load32(info+4)&0x100));
+            // loadexec+0xAC8 carries the set information into the next boot.
+            const auto carried=disc_owner.carried_game_info();
+            require(carried.size()==0xdc&&carried[0x44]=='U'&&carried[0x54]==9);
             {auto& cpu=disc_machine.cpu();cpu.gpr[5]=0;cpu.gpr[6]=0;cpu.gpr[7]=0;cpu.gpr[10]=0;}
-            require(umd_call("SysMemForKernel",0x807179E7,0)==0&&info[0x44]==0&&!(info[5]&1));
+            require(umd_call("SysMemForKernel",0x807179E7,0)==0&&im.load8(info+0x44)==0&&!(im.load32(info+4)&0x100));
+            require(disc_owner.carried_game_info().empty());
+            // init+0xA8C header on a carried VSH parameter.
+            std::vector<std::uint8_t> vsh_param(0x400,0x77);
+            const auto block=pspnative::Kernel::vsh_parameter_block(vsh_param);
+            require(block.size()==0x400&&block[0]==0&&block[1]==4&&block[4]==0x20&&block[5]==0&&block[0x14]==0&&block[0x18]==0&&block[8]==0x77&&block[0x1c]==0x77);
+            require(pspnative::Kernel::vsh_parameter_block({}).empty());
             // No IdStorage: region readers such as chkreg get idstorage's own key and unformatted errors.
             auto& disc_cpu=disc_machine.cpu();auto& disc_memory=disc_machine.memory();
             auto id_call=[&](unsigned nid,unsigned a0,unsigned a1=0,unsigned a2=0,unsigned a3=0){
@@ -503,6 +513,8 @@ int main(int argc,char** argv) {
                 require(call(power,nid,{1,2})==0&&call(power,nid,{0x1ff,0x1ff})==0&&call(power,nid,{1,1})==0);
                 require(call(power,nid,{0x200,0x300})==0x800001FE&&call(power,nid,{2,1})==0x800001FE&&call(power,nid,{0,0})==0x800001FE);
             }
+            // AVC power: repeated requests change nothing and every request returns 0.
+            for(unsigned on:{1u,1u,0u,0u,1u})require(call("sceMePower_driver",0xB37562AA,{on})==0);
             std::filesystem::remove_all(flash);
         }
         {

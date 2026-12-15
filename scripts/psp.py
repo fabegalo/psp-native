@@ -531,8 +531,11 @@ def verified_prx(identity):
 # (vshmain last among the boot images), at the guest bases the runtime places them.
 # Drivers absent here are served by shared HLE. opening_plugin, mpeg_vsh and the
 # plugins after them are loaded by the firmware itself through sceKernelLoadModuleVSH;
-# their bases are the VSH allocator's placements at that point: sysconf_plugin (the
-# initial-setup wizard of a fresh registry) high, right below the opening, and
+# their bases are the VSH allocator's placements at that point. opening_plugin loads
+# high twice: for the boot animation, when the top of user memory is still free, and for
+# the game-start animation from the XMB, whose own allocations then end the highest free
+# block at 0x09F8F500; its base lies in that block in both layouts, below sysconf_plugin (the
+# initial-setup wizard of a fresh registry, high right below the boot-time opening), and
 # impose_plugin low, in the first free user block (whose first 0x100 bytes a transient
 # allocation still holds in some runs); game_plugin (Game > Memory Stick) low, in the first
 # free block that holds its 0x59C10 bytes once the XMB runs.
@@ -541,7 +544,7 @@ VSH_661_01G = (
     (0x08310000, 'kd/chkreg.prx'), (0x08300000, 'kd/chnnlsv.prx'), (0x08320000, 'kd/utility.prx'),
     (0x08350000, 'kd/impose_01g.prx'), (0x08340000, 'kd/vshbridge.prx'), (0x08A00000, 'vsh/module/paf.prx'),
     (0x08C10000, 'vsh/module/common_gui.prx'), (0x08C00000, 'vsh/module/common_util.prx'),
-    (0x08900000, 'vsh/module/vshmain.prx'), (0x09F90000, 'vsh/module/opening_plugin.prx'),
+    (0x08900000, 'vsh/module/vshmain.prx'), (0x09F4C000, 'vsh/module/opening_plugin.prx'),
     (0x09FD0000, 'kd/mpeg_vsh.prx'), (0x09F5BE00, 'vsh/module/sysconf_plugin.prx'),
     (0x08800400, 'vsh/module/impose_plugin.prx'), (0x08805000, 'vsh/module/game_plugin.prx'),
 )

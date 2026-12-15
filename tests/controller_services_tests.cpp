@@ -33,6 +33,18 @@ int main() {
                 runtime.invoke_import("sceDisplay_driver",nid,runtime.cpu());require(runtime.cpu().gpr[2]==previous);
             }
             require(display.summary().starts_with("lcd=on"));
+            // Framebuffer levels: the application's sceDisplaySetFrameBuf is level 2; impose's level 0 shows above
+            // it until cleared; a fifth level and the PSP-1000's missing TV-out controls are errors.
+            auto set_level=[&](unsigned level,unsigned address,unsigned sync){auto& cpu=runtime.cpu();
+                cpu.gpr[4]=level;cpu.gpr[5]=address;cpu.gpr[6]=512;cpu.gpr[7]=3;cpu.gpr[8]=sync;
+                runtime.invoke_import("sceDisplay_driver",0x3E17FE8D,cpu);require(!runtime.stopped());return cpu.gpr[2];};
+            {auto& cpu=runtime.cpu();cpu.gpr[4]=0x04000000;cpu.gpr[5]=512;cpu.gpr[6]=3;cpu.gpr[7]=0;
+                runtime.invoke_import("sceDisplay",0x289D82FE,cpu);require(cpu.gpr[2]==0);}
+            require(display.summary().find("framebuffer=0x04000000")!=std::string::npos);
+            require(set_level(0,0x04088000,0)==0&&display.summary().find("framebuffer=0x04088000")!=std::string::npos);
+            require(set_level(0,0,0)==0&&display.summary().find("framebuffer=0x04000000")!=std::string::npos);
+            require(set_level(4,0,0)==0x80000102);
+            runtime.invoke_import("sceDisplay_driver",0x9B18DDDD,runtime.cpu());require(runtime.cpu().gpr[2]==0x80000004);
             // sceDisplaySetHoldMode only records the mode.
             for(const char* library:{"sceDisplay_driver","sceDisplay"}){
                 runtime.cpu().gpr[4]=2;runtime.invoke_import(library,std::string(library)=="sceDisplay"?0x7ED59BC4u:0x3552AB11u,runtime.cpu());
@@ -74,6 +86,9 @@ int main() {
             require(state(8)==0&&state(2)==1&&intercept(8,1)==0&&state(8)==1);
             kernel.power_idle_tick=0;sample(8,128);
             require(kernel.power_idle_tick>0&&call(0x3A622550,output,1)==1&&runtime.memory().load32(output+4)==0);
+            // A kernel caller (sceCtrl_driver, as impose) still sees the intercepted button.
+            {auto& cpu=runtime.cpu();cpu.gpr[4]=output;cpu.gpr[5]=1;runtime.invoke_import("sceCtrl_driver",0x2BA616AF,cpu);
+                require(cpu.gpr[2]==1&&runtime.memory().load32(output+4)==8);}
             require(intercept(8,2)==1&&state(8)==2);sample(0,128);require(call(0x3A622550,output,1)==1&&runtime.memory().load32(output+4)==8);
             require(intercept(8,5)==2&&state(8)==2&&intercept(8,0)==2&&state(8)==0);
             sample(0,128);require(call(0x3A622550,output,1)==1&&runtime.memory().load32(output+4)==0);

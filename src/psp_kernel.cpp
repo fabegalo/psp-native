@@ -226,6 +226,35 @@ void Kernel::reserve(unsigned first,unsigned size) {
         if(last<hi) free_[static_cast<unsigned>(last)]=static_cast<unsigned>(hi-last);
     }
 }
+unsigned Kernel::game_info() {
+    if(game_info_)return game_info_;
+    game_info_=allocate_kernel(256);
+    if(!game_info_)throw psprecomp::Error("No kernel memory for sysmem's game information");
+    memory.zero(game_info_,256);
+    if(game_info_seed.empty())memory.store32(game_info_,0xdc);
+    else{
+        if(game_info_seed.size()!=0xdc)throw psprecomp::Error("Carried game information is not 0xDC bytes");
+        memory.copy_in(game_info_,game_info_seed);
+    }
+    return game_info_;
+}
+
+std::vector<std::uint8_t> Kernel::carried_game_info() {
+    if(!game_info_&&game_info_seed.empty())return {};
+    const auto block=game_info();
+    if(!memory.load32(block+4))return {};
+    std::vector<std::uint8_t> out(0xdc);memory.copy_out(block,out);return out;
+}
+
+std::vector<std::uint8_t> Kernel::vsh_parameter_block(std::vector<std::uint8_t> parameter) {
+    if(parameter.empty())return parameter;
+    if(parameter.size()<0x1c)throw psprecomp::Error("VSH parameter shorter than init's header");
+    parameter.resize((parameter.size()+255)&~std::size_t(255));
+    auto word=[&](std::size_t at,unsigned value){for(unsigned b=0;b<4;++b)parameter[at+b]=std::uint8_t(value>>(8*b));};
+    word(0,unsigned(parameter.size()));word(4,0x20);word(0x14,0);word(0x18,0);
+    return parameter;
+}
+
 unsigned Kernel::allocate(unsigned size,unsigned alignment,bool high) {
     if(!size || alignment<4 || (alignment&(alignment-1)) || size>memory.size()-255) return 0;
     size=align_up(size,256);
@@ -1252,7 +1281,28 @@ void Kernel::register_services() {
         bind(library,0x092968F4,"sceKernelCpuSuspendIntr",[this]{result(interrupts_enabled?1:0);interrupts_enabled=false;memory.memory_barrier();});
         bind(library,0x5F10D406,"sceKernelCpuResumeIntr",[this]{interrupts_enabled=arg(0)!=0;memory.memory_barrier();result(0);});
     }
-    bind("LoadExecForUser",0x4AC57943,"sceKernelRegisterExitCallback",[this]{if(!callbacks_.contains(arg(0))){result(0x800201a1);return;}exit_callback=arg(0);result(0);});
+    // loadexec+0x1920 (sceKernelInvokeExitCallback, impose's "quit the game"): a registered exit callback
+    // that is no longer a callback is forgotten; without one the exit request is kept (+0x9008) and
+    // 0x8002014D returned. Otherwise sysmem's sceKernelPowerRebootStart (+0xCD44) calls the power
+    // driver's hook, of which none is registered here (power is not an original module), and the
+    // callback is notified with argument 0.
+    const auto invoke_exit=[this]()->unsigned{
+        if(exit_callback&&!callbacks_.contains(exit_callback))exit_callback=0;
+        if(!exit_callback){exit_requested=true;return 0x8002014d;}
+        notify(exit_callback,0);return 0;
+    };
+    bind("LoadExecForKernel",0x1F08547A,"sceKernelInvokeExitCallback",[this,invoke_exit]{result(invoke_exit());});
+    // loadexec+0x1800: an id that is not a callback fails with 0x800200D2 for software built with an SDK
+    // above 3.09.04FF (0 otherwise); a callback registered after a pending exit request is invoked at once.
+    bind("LoadExecForUser",0x4AC57943,"sceKernelRegisterExitCallback",[this,invoke_exit]{
+        const auto id=arg(0);
+        if(!callbacks_.contains(id)){result(compiled_sdk>0x030904ffu?0x800200d2u:0u);return;}
+        exit_callback=id;result(0);
+        if(exit_requested)(void)invoke_exit();
+    });
+    // loadexec+0x2084: the exit callback the application registered (0 without one); impose shows its
+    // HOME screen only for an application that has one.
+    bind("LoadExecForKernel",0xB57D0DEC,"sceKernelGetExitCallback",[this]{result(exit_callback);});
     bind("LoadExecForUser",0x05572A5F,"sceKernelExitGame",[this]{exited=true;machine.stop("Original software requested ExitGame");});
     // loadexec+0x1AF4 calls +0x2384 with api 0x120. +0x2384: interrupts disabled 0x80020064; a user-mode
     // caller or a user level other than VSH (4) 0x80020149; a null path 0x800200D3 (a null parameter is allowed).
@@ -1286,6 +1336,7 @@ void Kernel::register_services() {
             if(key)request.key=memory.read_c_string(key,256);
             if(configuration)request.configuration=memory.read_c_string(configuration,256);
         }
+        request.game_info=carried_game_info();
         load_exec=std::move(request);
         machine.stop("LoadExec reboot requested");
     });
