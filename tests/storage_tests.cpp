@@ -10,6 +10,38 @@ void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&){}
 int main(){try{
     const auto root=std::filesystem::temp_directory_path()/("psp-native-storage-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directory(root);
+    for(const std::string umd_data:{"UCUS-00000|0000000000000000|0001|G","UCUS-00000|0000000000000000|0001|V",""}){
+        // UMD0: disc info (umd9660 devctl 0x01F20001): type word at out+4 from the disc's media class.
+        std::vector<std::uint8_t> iso(22*2048);
+        auto both=[&](unsigned p,unsigned v){for(unsigned i=0;i<4;++i){iso[p+i]=v>>(8*i);iso[p+4+i]=v>>(24-8*i);}};
+        constexpr unsigned pvd=16*2048,record=20*2048;
+        iso[pvd]=1;std::copy_n("CD001",5,iso.begin()+pvd+1);iso[pvd+6]=1;both(pvd+80,22);iso[pvd+129]=8;iso[pvd+130]=8;
+        iso[pvd+156]=34;iso[pvd+181]=2;both(pvd+158,20);both(pvd+166,2048);
+        const std::string file=umd_data.empty()?"OTHER.BIN":"UMD_DATA.BIN";
+        iso[record]=std::uint8_t(34+file.size()+(file.size()%2?0:1));iso[record+32]=std::uint8_t(file.size());
+        std::copy(file.begin(),file.end(),iso.begin()+record+33);both(record+2,21);both(record+10,unsigned(std::max<std::size_t>(umd_data.size(),1)));
+        std::copy(umd_data.begin(),umd_data.end(),iso.begin()+21*2048);
+        const auto image_path=root/"umd.iso";
+        {std::ofstream output(image_path,std::ios::binary);output.write(reinterpret_cast<const char*>(iso.data()),iso.size());require(bool(output));}
+        pspnative::Content disc(image_path);psprecomp::Runtime runtime;
+        auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
+        pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");
+        pspnative::StorageServices storage(kernel,&disc,root/"ms0");
+        constexpr unsigned name=0x08900000,out=0x08910000;
+        auto devctl=[&](unsigned output,unsigned length){auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;
+            cpu.gpr[4]=name;cpu.gpr[5]=0x01F20001;cpu.gpr[6]=0;cpu.gpr[7]=0;cpu.gpr[8]=output;cpu.gpr[9]=length;
+            runtime.invoke_import("IoFileMgrForUser",0x54F5FB11,cpu);return cpu.gpr[2];};
+        for(unsigned i=0;i<6;++i)runtime.memory().store8(name+i,static_cast<std::uint8_t>("umd0:"[i]));
+        runtime.memory().store32(out,8);runtime.memory().store32(out+4,0xdeadbeef);
+        require(devctl(0,8)==0x80010016&&devctl(out,7)==0x80010016&&!runtime.stopped());
+        if(umd_data.ends_with("|G")){
+            require(devctl(out,8)==0&&!runtime.stopped()&&runtime.memory().load32(out)==8&&runtime.memory().load32(out+4)==0x10);
+        }else{
+            // Video/audio discs and discs without UMD_DATA.BIN have no verified media class yet.
+            bool stopped=false;try{devctl(out,8);}catch(const std::exception&){stopped=true;}
+            require(stopped||runtime.stopped());
+        }
+    }
     {
         std::vector<std::uint8_t> iso(22*2048);
         auto both=[&](unsigned p,unsigned v){for(unsigned i=0;i<4;++i){iso[p+i]=v>>(8*i);iso[p+4+i]=v>>(24-8*i);}};

@@ -104,6 +104,8 @@ int main(int argc,char** argv){
         runtime.memory().enable_data_cache();
         Kernel kernel(runtime,game,base);
         std::optional<Content> disc;
+        // scripts/psp.py --umd: an original game disc in the drive at power on, read in place.
+        if(const char* umd=vsh?std::getenv("PSP_NATIVE_VSH_UMD"):nullptr)disc.emplace(std::filesystem::path(umd));
         std::optional<StorageServices> storage;
         std::string title;
         auto& memory=runtime.memory();
@@ -165,7 +167,7 @@ int main(int argc,char** argv){
             for(const auto& entry:std::filesystem::directory_iterator(state))
                 require(entry.is_directory()&&(entry.path().filename()=="flash1"||entry.path().filename()=="ms0"),"Unexpected console state entry");
             std::filesystem::create_directory(state/"flash1");
-            storage.emplace(kernel,nullptr,state/"ms0");
+            storage.emplace(kernel,disc?&*disc:nullptr,state/"ms0");
             storage->mount_flash(flash);
             storage->mount_flash1(flash.parent_path()/"F1",state/"flash1");
             devices.load_font_registry(psprecomp::Elf32Image::from_file(main));

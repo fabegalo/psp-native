@@ -753,6 +753,10 @@ def prepare_prxs(args):
         if getattr(args, 'vsh_flash', None) and (index := vsh_index(args.vsh_flash)):
             env.update(PSP_NATIVE_VSH_INDEX_CONTAINER=str(index[0].resolve()), PSP_NATIVE_VSH_INDEX_TEXT=str(index[1].resolve()))
             print(f'VSH index plaintext ({index[2]}):', index[1], flush=True)
+        if args.umd:
+            # The disc sits in the drive at power on; the runtime reads the ISO without modifying it.
+            env.update(PSP_NATIVE_VSH_UMD=str(args.umd.resolve()))
+            print('UMD inserted:', args.umd.name, flush=True)
         if args.console_state:
             # One console keeps its flash1 (registry, themes) and memory stick across boots.
             console = LOCAL / 'state' / 'console'
@@ -786,6 +790,8 @@ def main():
                         help='check-prx: verify original LISTSAVE then LISTLOAD on the same temporary stick')
     parser.add_argument('--console-state', action='store_true',
                         help='check-prx --start-vsh: keep flash1 and ms0 in the persistent console state instead of disposable storage')
+    parser.add_argument('--umd', type=Path,
+                        help='check-prx --start-vsh: insert this original game ISO in the UMD drive')
     parser.add_argument('--decrypted-index', type=Path,
                         help='prepare-prx --vsh-set: import index_<model>.dat decrypted elsewhere, checked against the flash container')
     parser.add_argument('--vsh-set', action='store_true',
@@ -838,6 +844,8 @@ def main():
         raise ValueError('--decrypted-index requires --vsh-set')
     if args.console_state and not args.start_vsh:
         raise ValueError('--console-state requires --start-vsh')
+    if args.umd and not (args.start_vsh and args.umd.is_file() and args.umd.suffix.lower() == '.iso'):
+        raise ValueError('--umd requires --start-vsh and an ISO file')
     if (args.start_prxs or args.cycle_prxs or args.start_vsh or args.guest) and args.command != 'check-prx':
         raise ValueError('PRX lifecycle checks require check-prx')
     if args.command in ('prepare-prx', 'check-prx'):

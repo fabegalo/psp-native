@@ -210,6 +210,25 @@ int main(int argc,char** argv) {
         kirk_request(14,20,0x08900000,4);
         kirk_request(4,20,0,0);
         {
+            // A disc in the drive at VSH startup: present, VSH boot identity, inactive until activated.
+            psprecomp::Runtime disc_machine;
+            auto disc_fixture=psprecomp::Elf32Image::from_bytes(fixture_elf());disc_fixture.load_into(disc_machine.memory());
+            disc_machine.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel disc_owner(disc_machine,disc_fixture,0x08804000);disc_owner.boot(0x08804000,"test");
+            pspnative::DeviceServices disc_devices(disc_owner,true);disc_devices.bind_vsh_boot();
+            for(const auto [nid,value]:{std::pair{0x7233B5BCu,0x100u},{0x27932388u,0u}}){
+                disc_machine.invoke_import("InitForKernel",nid,disc_machine.cpu());require(!disc_machine.stopped()&&disc_machine.cpu().gpr[2]==value);
+            }
+            for(const auto [nid,value]:{std::pair{0x46EBB729u,1u},{0x6B4A146Cu,0x12u}}){
+                disc_machine.invoke_import("sceUmdUser",nid,disc_machine.cpu());require(!disc_machine.stopped()&&disc_machine.cpu().gpr[2]==value);
+            }
+            // No IdStorage: region readers such as chkreg get idstorage's own key and unformatted errors.
+            for(const auto [key,value]:{std::pair{0x100u,0x80000108u},{0xfff0u,0x80000100u},{0x1fff0u,0x80000100u}}){
+                disc_machine.cpu().gpr[4]=key;disc_machine.invoke_import("sceIdStorage_driver",0xEB00C509,disc_machine.cpu());
+                require(!disc_machine.stopped()&&disc_machine.cpu().gpr[2]==value);
+            }
+        }
+        {
             psprecomp::Runtime machine;
             auto fixture=psprecomp::Elf32Image::from_bytes(fixture_elf());
             fixture.load_into(machine.memory());
@@ -269,6 +288,21 @@ int main(int argc,char** argv) {
             require(call("ThreadManForUser",0xEF9E4C70,{event})==0);
             require(call("sceRtc",0x3F7AD767,{area})==0&&memory.load32(area+4)>0);
             require(call("sceRtc",0xE7C27D1B,{area})==0&&memory.load16(area+2)>=1&&memory.load16(area+2)<=12);
+            {
+                // 2026-12-14 13:45:30.000250 UTC as microseconds since 0001-01-01; then the leap day 2024-02-29.
+                auto tick=[&](std::uint64_t value){memory.store32(area+16,unsigned(value));memory.store32(area+20,unsigned(value>>32));};
+                auto date=[&](unsigned i){return memory.load16(area+2*i);};
+                const std::uint64_t days=739963,stamp=((days*86400+13*3600+45*60+30)*1000000)+250;
+                tick(stamp);require(call("sceRtc",0x7ED29E40,{area,area+16})==0);
+                require(date(0)==2026&&date(1)==12&&date(2)==14&&date(3)==13&&date(4)==45&&date(5)==30&&memory.load32(area+12)==250);
+                tick(738944ull*86400*1000000);require(call("sceRtc",0x7ED29E40,{area,area+16})==0&&date(0)==2024&&date(1)==2&&date(2)==29);
+                tick(0);require(call("sceRtc",0x7ED29E40,{area,area+16})==0&&date(0)==1&&date(1)==1&&date(2)==1);
+                require(call("sceRtc",0x7ED29E40,{0x88000000,area+16})==0x80000023);
+                // The firmware's sceRtcSetConf zone (-180) plus daylight saving (+60) minutes.
+                require(call("sceRtc_driver",0xDFF30673,{0,0,unsigned(-180),60})==0);
+                tick(stamp);require(call("sceRtc",0x34885E0D,{area+16,area+24})==0);
+                require((memory.load32(area+24)|std::uint64_t(memory.load32(area+28))<<32)==stamp-120ull*60000000);
+            }
             memory.store32(area,0x12345678);
             require(call("sceDmac",0x617F3FE6,{area+64,area,4})==0&&memory.load32(area+64)==0x12345678);
             require(call("sceSuspendForKernel",0x3E0271D3,{0,area,area+4})==0);

@@ -771,6 +771,27 @@ void StorageServices::control() {
                 throw psprecomp::Error("flash1 flush failed");
         kernel_.result(0);return;
     }
+    // umd9660+0x143C/+0x3E04 into umdman's sceUmdManGetDiscInfo (+0xA2D8/+0xB754): only the type word at
+    // out+4 is written, 0 without a disc. The type is the drive's media class; a disc whose UMD_DATA.BIN
+    // declares category G is a game disc, pspsdk's PSP_UMD_TYPE_GAME (0x10).
+    if((device=="UMD0:"||device=="UMD0:/")&&command==0x01F20001){
+        const auto out=kernel_.arg(4);
+        if(!out||kernel_.arg(5)<8){kernel_.result(0x80010016);return;}
+        if(!kernel_.memory.contains(out,8))throw psprecomp::Error("UMD disc info outside guest memory");
+        unsigned type=0;
+        if(content_){
+            const auto* entry=content_->find_entry("UMD_DATA.BIN");
+            if(!entry||entry->size<2)throw psprecomp::Error("UMD without UMD_DATA.BIN has no known media class");
+            std::vector<std::uint8_t> data(std::min<std::uint64_t>(entry->size,256));
+            data.resize(content_->read_entry(*entry,0,data));
+            const std::string text(data.begin(),std::find(data.begin(),data.end(),std::uint8_t(0)));
+            const auto bar=text.rfind('|');
+            const auto category=bar==text.npos?std::string{}:text.substr(bar+1);
+            if(category!="G")throw psprecomp::Error("UMD media class is not modelled for category '"+category+"'");
+            type=0x10;
+        }
+        kernel_.memory.store32(out+4,type);kernel_.result(0);return;
+    }
     if(device=="MSSTOR0P1:/"&&command==0x02125802){
         const auto out=kernel_.arg(4);
         if(!out||kernel_.arg(5)<4||!kernel_.memory.contains(out,4)){kernel_.result(0x80220183);return;}

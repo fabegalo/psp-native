@@ -65,7 +65,8 @@ DriverServices::DriverServices(Kernel& kernel):kernel_(kernel){
 }
 void DeviceServices::bind_vsh_boot(){
     // Direct flash startup, independent of the game and homebrew probes.
-    if(disc_present_)throw psprecomp::Error("Cannot replace a disc boot with VSH startup");
+    // A disc in the drive stays inactive until the VSH activates it through sceUmdActivate.
+    disc_active_=false;
     kernel_.application_type=0x100;
     kernel_.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(kernel_.application_type);});
     kernel_.bind("InitForKernel",0x27932388,"sceKernelBootFrom",[this]{kernel_.result(0);});
@@ -434,6 +435,58 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         kernel_.memory.store32(out+4,unsigned(ticks>>32));
         kernel_.result(0);
     });
+    // rtc+0x1D74 and +0x16F8 check the user pointers like every rtc user export (kernel addresses give
+    // 0x80000023); unmapped user addresses fault on hardware.
+    auto rtc_pointers=[this](std::initializer_list<unsigned> addresses){
+        for(const auto address:addresses){
+            if(address&0x80000000){kernel_.result(0x80000023);return false;}
+            if(!kernel_.memory.contains(address,8))throw psprecomp::Error("sceRtc pointer outside guest memory");
+        }
+        return true;
+    };
+    auto load_tick=[this](unsigned address){return kernel_.memory.load32(address)|std::uint64_t(kernel_.memory.load32(address+4))<<32;};
+    // rtc+0x1D74: microseconds since 0001-01-01 into the proleptic Gregorian fields; every tick is accepted.
+    kernel.bind("sceRtc",0x7ED29E40,"sceRtcSetTick",[this,rtc_pointers,load_tick]{
+        const auto date=kernel_.arg(0),tick=kernel_.arg(1);
+        if(!rtc_pointers({date,tick}))return;
+        const auto value=load_tick(tick);
+        const auto micro=value%1000000,seconds=value/1000000;
+        // Days since 0001-01-01 to the civil date (days-from-civil inverse, March-based years).
+        const std::int64_t z=std::int64_t(seconds/86400)+306,era=z/146097,doe=z-era*146097;
+        const std::int64_t yoe=(doe-doe/1460+doe/36524-doe/146096)/365,doy=doe-(365*yoe+yoe/4-yoe/100),mp=(5*doy+2)/153;
+        const unsigned day=unsigned(doy-(153*mp+2)/5+1),month=unsigned(mp<10?mp+3:mp-9);
+        const auto year=std::uint64_t(yoe+era*400+(month<=2?1:0));
+        const unsigned parts[]={unsigned(year),month,day,unsigned(seconds/3600%24),unsigned(seconds/60%60),unsigned(seconds%60)};
+        for(unsigned i=0;i<6;++i)kernel_.memory.store16(date+2*i,static_cast<unsigned short>(parts[i]));
+        kernel_.memory.store32(date+12,unsigned(micro));
+        kernel_.result(0);
+    });
+    // rtc+0x16F8: sceRtcTickAddMinutes(local, utc, time zone + daylight saving minutes from sceRtcSetConf).
+    kernel.bind("sceRtc",0x34885E0D,"sceRtcConvertUtcToLocalTime",[this,rtc_pointers,load_tick]{
+        const auto utc=kernel_.arg(0),local=kernel_.arg(1);
+        if(!rtc_pointers({local,utc}))return;
+        const auto value=load_tick(utc);
+        std::int64_t minutes=0;
+        if(rtc_conf_)minutes=std::int64_t(std::int32_t((*rtc_conf_)[2]+(*rtc_conf_)[3]));
+        else{
+            // Without the firmware's sceRtcSetConf, direct game sessions follow the host zone.
+            constexpr std::uint64_t unix_epoch=62135596800ull*1000000ull;
+            const auto stamp=static_cast<std::time_t>((std::int64_t(value)-std::int64_t(unix_epoch))/1000000);
+            std::tm utc_date{},local_date{};
+#ifdef _WIN32
+            const bool ok=gmtime_s(&utc_date,&stamp)==0&&localtime_s(&local_date,&stamp)==0;
+            const auto utc_seconds=_mkgmtime(&utc_date),local_seconds=_mkgmtime(&local_date);
+#else
+            const bool ok=gmtime_r(&stamp,&utc_date)&&localtime_r(&stamp,&local_date);
+            const auto utc_seconds=timegm(&utc_date),local_seconds=timegm(&local_date);
+#endif
+            if(!ok)throw psprecomp::Error("Unsupported RTC calendar range");
+            minutes=(local_seconds-utc_seconds)/60;
+        }
+        const auto result=value+std::uint64_t(minutes*60000000);
+        kernel_.memory.store32(local,unsigned(result));kernel_.memory.store32(local+4,unsigned(result>>32));
+        kernel_.result(0);
+    });
     // Only the retail PSP-1000 profile is executable.
     kernel.bind("SysMemForKernel",0x07C586A1,"sceKernelGetModel",[this]{
         if(kernel_.memory.size()!=0x02000000)throw psprecomp::Error("Unknown PSP hardware model");
@@ -453,6 +506,10 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         if(key>0xffef){kernel_.result(0x80000100);return;}
         if(offset>=0x200||offset+size>0x200){kernel_.result(0x800001fe);return;}
         kernel_.result(0x80000108);
+    });
+    // idstorage+0x8E4: key check, then the unformatted error before any NAND access.
+    kernel.bind("sceIdStorage_driver",0xEB00C509,"sceIdStorageReadLeaf",[this]{
+        kernel_.result((kernel_.arg(0)&0xffff)>0xffef?0x80000100:0x80000108);
     });
     // sysmem+0x9838 copies 8 bytes (or zeroes them for NULL) into a sysmem record
     // and sets its bit 0x80000; impose publishes its suspend parameters there.
