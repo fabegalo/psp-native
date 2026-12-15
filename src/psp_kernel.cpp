@@ -592,6 +592,9 @@ void Kernel::wait_device(std::function<std::optional<unsigned>()> poll,bool call
 void Kernel::exit_thread(int status) {dispatch_enabled_=true;auto& t=threads_.at(current_);t.exit_status=status;t.state=State::Dead;t.wait=Wait::None;tick();}
 void Kernel::trampoline(psprecomp::Runtime&,psprecomp::AllegrexContext& cpu) {
     if(!active) throw psprecomp::Error("Missing PSP kernel owner");
+    // A host call collected while it was current leaves its finished context in the CPU (collect_call); no thread
+    // returns there, so the scheduler picks the next one, waiting for devices if none is ready.
+    if(!active->current_){active->schedule();return;}
     if(cpu.pc==active->callback_return_pc_) {
         auto& t=active->threads_.at(active->current_);if(t.returns.empty()) throw psprecomp::Error("Callback return stack empty");
         const auto result=cpu.gpr[2];auto frame=std::move(t.returns.back());t.returns.pop_back();cpu=frame.cpu;

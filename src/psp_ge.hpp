@@ -60,6 +60,8 @@ public:
     // The GE thread's cost totals as of its last executed batch of commands.
     CostClock::Totals thread_costs() const{CostClock::Totals totals{};for(unsigned i=0;i<totals.size();++i)totals[i]=thread_costs_[i].load(std::memory_order_relaxed);return totals;}
     bool threaded() const{return threaded_;}
+    // Queued lists (id, status, pc, stall) and pending callbacks, for reports of threads blocked on the GE.
+    std::string queue_summary();
     std::uint64_t commands{},clears{},draws{};
     std::uint64_t pixels{},colored_pixels{};
     std::uint64_t triangles{},culled_triangles{},fragment_inputs{},colored_inputs{};

@@ -37,6 +37,15 @@
 namespace {
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
 #ifdef _WIN32
+// GE execution, raster lanes and memory as psp.py passes them; without them, threaded with one checked lane.
+struct GeOptions{bool direct=false,threaded=true;unsigned lanes=1;};
+GeOptions ge_options(){
+    GeOptions options;
+    if(const auto* text=std::getenv("PSP_NATIVE_RASTER_MEMORY"))options.direct=std::string_view(text)=="direct";
+    if(const auto* text=std::getenv("PSP_NATIVE_RASTER_THREADS"))options.lanes=std::clamp(static_cast<unsigned>(std::stoul(text)),1u,8u);
+    if(const auto* text=std::getenv("PSP_NATIVE_GE_EXECUTION"))options.threaded=std::string_view(text)!="sync";
+    return options;
+}
 // Only for the disposable, keyless version-1 roundtrip. No game entry runs.
 void reference_request(pspnative::Kernel& kernel){
     const auto out=kernel.arg(0),capacity=kernel.arg(1),in=kernel.arg(2);
@@ -191,11 +200,8 @@ int main(int argc,char** argv){
             HostWindow& window=*host_window;
             ControllerServices controller(kernel,window);
             DisplayServices display(kernel,window);
-            bool direct=false,threaded=true;unsigned lanes=1;
-            if(const auto* text=std::getenv("PSP_NATIVE_RASTER_MEMORY"))direct=std::string_view(text)=="direct";
-            if(const auto* text=std::getenv("PSP_NATIVE_RASTER_THREADS"))lanes=std::clamp(static_cast<unsigned>(std::stoul(text)),1u,8u);
-            if(const auto* text=std::getenv("PSP_NATIVE_GE_EXECUTION"))threaded=std::string_view(text)!="sync";
-            GeServices ge(kernel,direct,lanes,threaded);
+            const auto options=ge_options();
+            GeServices ge(kernel,options.direct,options.lanes,options.threaded);
             AotModules modules(kernel);
             const auto main=modules.load(artifact,true);
             // Game-mode pspbtcnf entries (mode bit 0x2) with original code here: the registry and the impose
@@ -221,6 +227,8 @@ int main(int argc,char** argv){
             const bool capturing=capture_dir&&*capture_dir&&std::wstring_view(capture_dir)!=L"none";
             unsigned captures=0;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             auto last_report=std::chrono::steady_clock::now();
+            // Per-second host cost of the machine thread and the GE thread, as in psp-session's Perf line.
+            auto last_costs=CostClock::instance().snapshot();auto last_ge_costs=ge.thread_costs();
             // HOME reaches the original impose driver through ctrl's special-button callbacks.
             const std::function<void()> game_pump=[&]{
                 window.pump();audio.pump();storage.pump();controller.pump();ge.pump();display.pump();devices.pump();
@@ -232,7 +240,11 @@ int main(int argc,char** argv){
                 if(now-last_report>=std::chrono::seconds(1)){
                     last_report=now;
                     std::cout<<"Game t="<<kernel.now()/100000/10.0<<" ge_lists="<<ge.completed_lists<<" draws="<<ge.draws<<" display="<<display.presentations
-                             <<" nonzero="<<display.nonzero_frames<<" changed="<<display.changed_images<<" disc_bytes="<<storage.read_bytes<<" last_open="<<storage.last_open<<std::endl;
+                             <<" nonzero="<<display.nonzero_frames<<" changed="<<display.changed_images<<" disc_bytes="<<storage.read_bytes<<" last_open="<<storage.last_open;
+                    const auto costs=CostClock::instance().snapshot(),ge_costs=ge.thread_costs();
+                    for(unsigned i=0;i<costs.size();++i)if(costs[i]!=last_costs[i])std::cout<<' '<<cost_names[i]<<"_ms="<<(costs[i]-last_costs[i])/1000000;
+                    for(unsigned i=0;i<ge_costs.size();++i)if(ge_costs[i]!=last_ge_costs[i])std::cout<<" ge_thread_"<<cost_names[i]<<"_ms="<<(ge_costs[i]-last_ge_costs[i])/1000000;
+                    std::cout<<std::endl;last_costs=costs;last_ge_costs=ge_costs;
                 }
                 if(now>=session_end)runtime.stop("VSH probe duration reached");
             };
@@ -390,7 +402,9 @@ int main(int argc,char** argv){
         DisplayServices display(kernel,window);
         if(vsh)display.boot_mode();
 #endif
-        GeServices ge(kernel,false,1,false);
+        // The XMB renders with the game's GE configuration; isolated utility checks keep the synchronous reference.
+        const auto options=vsh?ge_options():GeOptions{false,false,1};
+        GeServices ge(kernel,options.direct,options.lanes,options.threaded);
         const auto initial=runtime.function_count();
         AotModules modules(kernel);
         // The utility owns this lock during an actual dialog. For isolated
@@ -540,7 +554,7 @@ int main(int argc,char** argv){
                 std::cout<<"Display nonzero frames="<<display.nonzero_frames<<" changed="<<display.changed_images<<" presented="<<display.presentations<<'\n'<<display.summary()<<'\n';
 #endif
                 std::cout<<"GE lists="<<ge.completed_lists<<" draws="<<ge.draws<<" triangles="<<ge.triangles
-                         <<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<'\n';
+                         <<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<'\n'<<ge.queue_summary()<<'\n';
                 std::cout<<"Last storage request: "<<storage->last_open<<'\n'<<kernel.thread_summary();
                 std::cout<<runtime.stop_reason()<<" pc="<<psprecomp::hex32(runtime.cpu().pc)<<std::endl;
                 return runtime.stop_reason()=="VSH probe duration reached"?0:1;

@@ -894,7 +894,9 @@ def prepare_prxs(args):
             else:
                 run(command)
     elif args.start_vsh:
-        env = dict(os.environ, **game_env)
+        # A game started from the XMB renders like a direct session: same GE execution, raster lanes and memory.
+        env = dict(os.environ, **game_env, PSP_NATIVE_GE_EXECUTION=args.ge, PSP_NATIVE_RASTER_THREADS=lanes(args.lanes),
+                   PSP_NATIVE_RASTER_MEMORY=args.raster_memory)
         if getattr(args, 'vsh_flash', None) and (index := vsh_index(args.vsh_flash)):
             env.update(PSP_NATIVE_VSH_INDEX_CONTAINER=str(index[0].resolve()), PSP_NATIVE_VSH_INDEX_TEXT=str(index[1].resolve()))
             print(f'VSH index plaintext ({index[2]}):', index[1], flush=True)

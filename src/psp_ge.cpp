@@ -175,6 +175,13 @@ GeServices::~GeServices() {
     if(!thread_.joinable())return;
     {std::lock_guard lock(mutex_);stopping_=true;}work_.notify_one();thread_.join();
 }
+std::string GeServices::queue_summary() {
+    std::lock_guard lock(mutex_);std::string out="GE queue:";
+    for(const auto id:queue_){const auto& list=lists_.at(id);out+=" "+std::to_string(id)+"(status="+std::to_string(list.status.load())+" pc="+psprecomp::hex32(list.pc)
+        +" stall="+psprecomp::hex32(list.stall.load())+(list.paused?" paused":"")+")";}
+    out+=" callbacks_pending="+std::to_string(callbacks_pending_.size())+(kicked_?" kicked":"")+(executing_?" executing":"")+(error_?" error":"");
+    return out;
+}
 void GeServices::run() {
     auto publish=[this]{const auto totals=CostClock::instance().snapshot();for(unsigned i=0;i<totals.size();++i)thread_costs_[i].store(totals[i],std::memory_order_relaxed);};
     std::unique_lock lock(mutex_);
@@ -233,7 +240,9 @@ bool GeServices::execute(unsigned budget) {
     List* front=nullptr;
     const std::uint8_t* fetch_bytes=nullptr;unsigned fetch_first=0,fetch_size=0;  // live command bytes of this call
     unsigned count=0;
-    for(;count<budget&&!kernel_.machine.stopped()&&!stopping_.load(std::memory_order_relaxed);++count) {
+    // The GE thread is a device: a runtime stop between guest runs (module loads, finished host calls) does not end
+    // its queued work; only shutdown does. The synchronous pump runs on the guest thread and yields to the stop.
+    for(;count<budget&&(threaded_||!kernel_.machine.stopped())&&!stopping_.load(std::memory_order_relaxed);++count) {
         if(!front){std::lock_guard lock(mutex_);if(queue_.empty())break;front=&lists_.at(queue_.front());}
         auto& list=*front;
         if(list.paused.load(std::memory_order_relaxed)){std::lock_guard lock(mutex_);if(list.paused){list.status=4;break;}}
