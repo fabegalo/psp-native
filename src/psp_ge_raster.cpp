@@ -99,9 +99,10 @@ void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,
         ||overlaps(texture,batch_color_)||overlaps(texture,batch_depth_)||overlaps(color,batch_textures_)||overlaps(depth_rows,batch_textures_)
         ||overlaps(color,batch_depth_)||overlaps(depth_rows,batch_color_)))flush_raster();
     auto hull=[](Span a,Span b){return a.first==a.last?b:b.first==b.last?a:Span{std::min(a.first,b.first),std::max(a.last,b.last)};};
-    if(batch_.empty()){batch_layout_=layout;batch_color_=batch_depth_=batch_textures_={};batch_first_=INT_MAX;batch_last_=INT_MIN;batch_work_=0;}
+    if(batch_.empty()){batch_layout_=layout;batch_color_=batch_depth_=batch_textures_=batch_vertices_={};batch_first_=INT_MAX;batch_last_=INT_MIN;batch_work_=0;}
     else if(depth&&!batch_layout_[3]){batch_layout_[3]=layout[3];batch_layout_[4]=layout[4];}
     batch_color_=hull(batch_color_,color);batch_depth_=hull(batch_depth_,depth_rows);batch_textures_=hull(batch_textures_,texture);
+    if(deferred)batch_vertices_=hull(batch_vertices_,deferred_vertices_);
     if(deferred)++deferred_used_[arena_];
     else {batch_first_=std::min(batch_first_,first);batch_last_=std::max(batch_last_,last);batch_work_+=work;}
     batch_.push_back(job);
@@ -124,7 +125,7 @@ RasterWorkers::Prelude GeServices::geometry_prelude(unsigned arena){
 }
 void GeServices::start_raster(){
     if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
-    running_.swap(batch_);running_color_=batch_color_;running_depth_=batch_depth_;batch_color_=batch_depth_=batch_textures_={};
+    running_.swap(batch_);running_color_=batch_color_;running_depth_=batch_depth_;running_textures_=batch_textures_;running_vertices_=batch_vertices_;batch_color_=batch_depth_=batch_textures_=batch_vertices_={};
     running_arena_=arena_;++parallel_jobs;arena_^=1;
     // The lanes transform the batch's deferred draws, then rasterize its rows, while this thread decodes on.
     workers_->start(batch_first_,batch_last_,&running_,run_jobs,geometry_prelude(running_arena_));
@@ -134,7 +135,7 @@ void GeServices::land_running(){
     RasterCounters counts;
     try{counts=workers_->finish();}catch(...){running_.clear();batch_.clear();deferred_pending_=deferred_used_;throw;}  // a throwing job leaves no stale batch
     finish_geometry(running_arena_);
-    running_.clear();running_color_=running_depth_={};
+    running_.clear();running_color_=running_depth_=running_textures_=running_vertices_={};
     fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;parallel_pixels+=counts.pixels;
 }
 void GeServices::flush_raster(){

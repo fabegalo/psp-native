@@ -633,7 +633,9 @@ are decoded only after CLUT load/format changes. Optional `PSP_NATIVE_RASTER_THR
 rows, preserving primitive order within every row; the caller waits only for chunks
 already claimed, never for a worker still waking. Chunks shrink with the rows left, and
 the caller polls the last ones for up to 100 µs before sleeping. Texture feedback and
-overlapping color/depth writes remain serial. Row-independent draws sharing one
+overlapping color/depth writes remain serial. A GE block transfer lands queued
+rows first only when its rectangles meet their color/depth, the destination covers a texture they
+sample or the live vertices of a deferred draw, or a rectangle has no single host range. Row-independent draws sharing one
 color/depth layout queue and rasterize as one job. Once a job spans enough rows, the
 workers start it while the caller decodes the next draws into a second job, which
 starts only after the first lands; draws whose pixels could reach an unsupported

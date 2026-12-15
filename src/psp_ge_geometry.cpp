@@ -521,6 +521,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
             vertex(live,carry_,vertex_address_,stride,index_kind?last:0,run+std::size_t(last-d.lowest)*run_stride,true);
         }
         if(!index_kind)vertex_address_+=count*run_stride;
+        deferred_vertices_={reinterpret_cast<std::uintptr_t>(run),reinterpret_cast<std::uintptr_t>(run)+std::size_t(index_kind?highest-lowest+1:count)*run_stride};
         ++deferred_draws;queue(min_y,max_y,min_x,max_x,0,body(&d.triangles,0,SIZE_MAX),true);
         return;
     }

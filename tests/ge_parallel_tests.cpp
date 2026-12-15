@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <cfenv>
 #include <cmath>
+#include <cstdlib>
 
 void require(bool value,const std::source_location where=std::source_location::current()){if(!value)throw std::runtime_error("GE state/VRAM regression at line "+std::to_string(where.line()));}
 void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&) {}
@@ -290,6 +291,54 @@ std::vector<std::uint8_t> batch_hazards(unsigned lanes,std::uint64_t& parallel){
     require(memory.device_load32(vram+63*row+200*4)==0x000000ff&&memory.device_load32(vram+300*4)==0x0000ff00&&memory.device_load32(vram+20*row+463*4)==(pspnative::rgba_from_pixel(0x1234,0)&0xffffff));
     return image_bytes;
 }
+// A GE transfer lands queued rows first only when it meets them: an earlier sprite keeps the texture the transfer
+// then replaces, a deferred triangle keeps the vertices it overwrites, and a disjoint copy leaves the batch queued.
+std::vector<std::uint8_t> transfer_hazards(unsigned lanes){
+#ifdef _WIN32
+    _putenv_s("PSP_NATIVE_GE_READS","direct");  // deferred triangles decode their live vertices on the lanes
+#else
+    setenv("PSP_NATIVE_GE_READS","direct",1);
+#endif
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
+    auto& memory=runtime.memory();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,true,lanes);
+#ifdef _WIN32
+    _putenv_s("PSP_NATIVE_GE_READS","");
+#else
+    unsetenv("PSP_NATIVE_GE_READS");
+#endif
+    constexpr unsigned list=0x08900000,vertices=0x08901000,triangle=0x08901800,replacement=0x08A00000,zeros=0x08A10000,vram=0x04000000,row=512*4;
+    constexpr unsigned old_texel=0xff102030,new_texel=0xff405060;
+    for(unsigned y=0;y<64;++y)for(unsigned x=0;x<64;++x){memory.device_store32(vram+(300+y)*row+x*4,old_texel);memory.device_store32(replacement+(y*64+x)*4,new_texel);}
+    const unsigned corners[3][2]{{300,100},{364,100},{300,164}};
+    for(unsigned i=0;i<3;++i){memory.device_store32(triangle+i*12,0xff445566);memory.device_store16(triangle+i*12+4,corners[i][0]);memory.device_store16(triangle+i*12+6,corners[i][1]);memory.device_store16(triangle+i*12+8,0);memory.device_store16(triangle+i*12+10,0);}
+    for(unsigned i=0;i<64;++i)memory.device_store32(zeros+i*4,0);
+    unsigned cursor=list,vertex=vertices;auto command=[&](unsigned op,unsigned value){memory.store32(cursor,(op<<24)|(value&0xffffff));cursor+=4;};
+    auto sprite=[&](unsigned x0,unsigned y0,unsigned x1,unsigned y1,unsigned uv){
+        command(0x10,0x080000);command(0x12,0x80011e);command(1,vertex&0xffffff);
+        for(const auto& [x,y,u]:{std::array{x0,y0,0u},std::array{x1,y1,uv}}){memory.device_store16(vertex,u);memory.device_store16(vertex+2,u);memory.device_store32(vertex+4,0xffffffff);memory.device_store16(vertex+8,x);memory.device_store16(vertex+10,y);memory.device_store16(vertex+12,0);vertex+=16;}
+        command(4,(6<<16)|2);
+    };
+    // A 32-bit copy of width x height texels from (address, stride) to (address, stride).
+    auto copy=[&](unsigned from,unsigned from_stride,unsigned to,unsigned to_stride,unsigned width,unsigned height){
+        command(0xb2,from&0xfffff0);command(0xb3,((from>>8)&0xff0000)|from_stride);command(0xb4,to&0xfffff0);command(0xb5,((to>>8)&0xff0000)|to_stride);
+        command(0xeb,0);command(0xec,0);command(0xee,(width-1)|((height-1)<<10));command(0xea,1);
+    };
+    command(0x15,0);command(0x16,511|(271<<10));command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0xd4,0);command(0xd5,511|(271<<10));
+    command(0xa0,(300*row)&0xffffff);command(0xa8,0x040200);command(0xb8,0x0606);command(0xc3,3);command(0xc6,0);command(0xc7,0);command(0xc9,0x100);command(0x1e,1);
+    sprite(0,0,64,64,64);                                       // samples the old texture
+    copy(replacement,64,vram+300*row,512,64,64);                // replaces it: the sprite lands first
+    sprite(100,0,164,64,64);                                    // samples the new texture
+    copy(replacement,64,vram+400*row,512,64,64);                // meets nothing queued
+    command(0x1e,0);command(0x12,0x80011c);command(1,triangle&0xffffff);command(4,(3<<16)|3);  // deferred with direct reads
+    copy(zeros,64,triangle,64,9,1);                             // overwrites its three vertices
+    command(15,0);command(12,0);
+    auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
+    memory.dcache_range(list,cursor-list,true,false);runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);require(!runtime.stopped());ge.pump();
+    // Without a stencil test the 8888 alpha (stencil) bits keep the cleared destination's zero.
+    require(memory.device_load32(vram+20*row+20*4)==(old_texel&0xffffff)&&memory.device_load32(vram+20*row+120*4)==(new_texel&0xffffff));
+    require(memory.device_load32(vram+410*row+10*4)==new_texel&&memory.device_load32(vram+110*row+310*4)==0x445566);
+    std::vector<std::uint8_t> image_bytes(0x200000);memory.device_copy_out(vram,image_bytes);return image_bytes;
+}
 int main(){try{
     const auto reference=render(false,1),direct=render(true,1),parallel=render(true,4);require(reference.vram==direct.vram&&reference.vram==parallel.vram&&reference.ram==direct.ram&&reference.ram==parallel.ram&&reference.counts==direct.counts&&reference.counts==parallel.counts);
     for(const auto& threaded:{render(false,1,true),render(true,4,true)})require(threaded.vram==reference.vram&&threaded.ram==reference.ram&&threaded.counts==reference.counts);
@@ -299,6 +348,7 @@ int main(){try{
     const int previous_rounding=std::fegetround();require(std::fesetround(FE_DOWNWARD)==0);
     const auto rounded=workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){volatile double value=1.75;counts.inputs+=static_cast<unsigned>(std::nearbyint(value))*(last-first);});
     require(std::fesetround(previous_rounding)==0&&rounded.inputs==32);
+    require(transfer_hazards(4)==transfer_hazards(1));
     std::uint64_t batched{};const auto serial_image=batch_hazards(1,batched);require(batched==0);require(batch_hazards(4,batched)==serial_image&&batched>0);
     // Claimed chunks cover each row once, also when lanes wake after the caller already finished a job.
     std::array<std::atomic<unsigned>,64> visits{};

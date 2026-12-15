@@ -468,11 +468,27 @@ void GeServices::primitive(unsigned value) {
     ++clears;
 }
 void GeServices::transfer(unsigned value) {
-    flush_raster();
     const unsigned bytes=(value&1)?4:2,width=(registers_[0xee]&1023)+1,height=((registers_[0xee]>>10)&1023)+1;
     const auto source=framebuffer(registers_[0xb2],registers_[0xb3]),destination=framebuffer(registers_[0xb4],registers_[0xb5]);
     const auto source_width=registers_[0xb3]&0x7ff,destination_width=registers_[0xb5]&0x7ff;
     const unsigned sx=registers_[0xeb]&1023,sy=(registers_[0xeb]>>10)&1023,dx=registers_[0xec]&1023,dy=(registers_[0xec]>>10)&1023;
+    // The copy follows every earlier draw. Queued rows land first only when they write either rectangle or read the
+    // destination (texture uploads usually touch neither); rectangles without one live host range always flush.
+    if(!batch_.empty()||!running_.empty()){
+        auto rectangle=[&](unsigned base,unsigned stride,unsigned x,unsigned y)->std::optional<Span>{
+            const auto first=base+(y*stride+x)*bytes,length=((height-1)*stride+width)*bytes;
+            const auto* p=std::as_const(kernel_.memory).raw_pointer(psprecomp::GuestMemory::canonical(first)|0x40000000u,length);
+            if(!p)return std::nullopt;
+            return Span{reinterpret_cast<std::uintptr_t>(p),reinterpret_cast<std::uintptr_t>(p)+length};
+        };
+        const auto read=rectangle(source,source_width,sx,sy),written=rectangle(destination,destination_width,dx,dy);
+        auto touches=[&](Span color,Span depth,Span textures,Span vertices){
+            return overlaps(*read,color)||overlaps(*read,depth)||overlaps(*written,color)||overlaps(*written,depth)||overlaps(*written,textures)
+                ||overlaps(*written,vertices);
+        };
+        if(!read||!written||touches(batch_color_,batch_depth_,batch_textures_,batch_vertices_))flush_raster();
+        else if(touches(running_color_,running_depth_,running_textures_,running_vertices_))land_running();
+    }
     std::vector<std::uint8_t> data(width*height*bytes);
     for(unsigned row=0;row<height;++row)kernel_.memory.device_copy_out(source+((sy+row)*source_width+sx)*bytes,std::span(data).subspan(row*width*bytes,width*bytes));
     for(unsigned row=0;row<height;++row)kernel_.memory.device_copy_in(destination+((dy+row)*destination_width+dx)*bytes,std::span(data).subspan(row*width*bytes,width*bytes));

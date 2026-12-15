@@ -232,11 +232,14 @@ private:
     std::array<BodyArena,2> body_arenas_;
     std::vector<RasterJob> batch_;
     Span batch_color_,batch_depth_,batch_textures_;
+    // Live vertices of deferred draws, which the lanes decode only when the job runs: a GE transfer over them lands
+    // the draws first. geometry() sets deferred_vertices_ for the draw it is about to queue.
+    Span batch_vertices_,running_vertices_,deferred_vertices_;
     std::array<std::uintptr_t,5> batch_layout_{};
     int batch_first_{},batch_last_{};std::uint64_t batch_work_{};
     // A batch the lanes rasterize while this thread decodes the next draws. It lands before the GE reads memory it
     // writes and with every flush; its triangles and columns stay in the other of two arenas.
-    std::vector<RasterJob> running_;Span running_color_,running_depth_;unsigned arena_{};
+    std::vector<RasterJob> running_;Span running_color_,running_depth_,running_textures_;unsigned arena_{};
     unsigned running_arena_{};
     static void run_jobs(void* jobs,int begin,int end,RasterCounters& counts);
     void start_raster();
