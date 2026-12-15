@@ -227,6 +227,7 @@ int main(int argc,char** argv){
             const bool capturing=capture_dir&&*capture_dir&&std::wstring_view(capture_dir)!=L"none";
             unsigned captures=0;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             auto last_report=std::chrono::steady_clock::now();
+            std::chrono::steady_clock::time_point last_flip{};std::vector<ControllerServices::Press> open_presses;
             // Per-second host cost of the machine thread and the GE thread, as in psp-session's Perf line.
             auto last_costs=CostClock::instance().snapshot();auto last_ge_costs=ge.thread_costs();
             // HOME reaches the original impose driver through ctrl's special-button callbacks.
@@ -244,6 +245,18 @@ int main(int argc,char** argv){
                     const auto costs=CostClock::instance().snapshot(),ge_costs=ge.thread_costs();
                     for(unsigned i=0;i<costs.size();++i)if(costs[i]!=last_costs[i])std::cout<<' '<<cost_names[i]<<"_ms="<<(costs[i]-last_costs[i])/1000000;
                     for(unsigned i=0;i<ge_costs.size();++i)if(ge_costs[i]!=last_ge_costs[i])std::cout<<" ge_thread_"<<cost_names[i]<<"_ms="<<(ge_costs[i]-last_ge_costs[i])/1000000;
+                    // Application frame intervals (ms, host time) this second, and per press the host time from its first
+                    // sample to the application's first read of it and from that read to the next framebuffer switch.
+                    {std::cout<<" flips="<<display.flips.size()<<" ft_ms=";bool first=true;
+                     for(const auto flip:display.flips){if(last_flip!=std::chrono::steady_clock::time_point{}){std::cout<<(first?"":",")<<std::lround(std::chrono::duration<double,std::milli>(flip-last_flip).count());first=false;}last_flip=flip;}
+                     for(const auto& press:controller.presses)open_presses.push_back(press);controller.presses.clear();
+                     for(auto it=open_presses.begin();it!=open_presses.end();){
+                         const auto next=std::find_if(display.flips.begin(),display.flips.end(),[&](auto flip){return flip>=it->read;});
+                         if(next==display.flips.end()){++it;continue;}
+                         std::cout<<" input_ms="<<std::lround(std::chrono::duration<double,std::milli>(it->read-it->sampled).count())<<'+'<<std::lround(std::chrono::duration<double,std::milli>(*next-it->read).count());
+                         it=open_presses.erase(it);
+                     }
+                     display.flips.clear();}
                     // Cumulative device-side audio: zero frames padded for a starved queue, drained device buffers, clipped mixes.
                     {const auto channels=audio.statistics();std::cout<<" audio_mix="<<channels.mixed<<" audio_device="<<channels.device<<" pad_frames="<<channels.padding<<" drain="<<channels.drained<<" clip="<<channels.clipped;}
                     std::cout<<std::endl;last_costs=costs;last_ge_costs=ge_costs;

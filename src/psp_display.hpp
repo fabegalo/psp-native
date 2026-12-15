@@ -2,6 +2,7 @@
 #include "psp_kernel.hpp"
 #include "host_window.hpp"
 #include <array>
+#include <chrono>
 #include <vector>
 
 namespace pspnative {
@@ -13,6 +14,8 @@ public:
     void boot_mode(){mode_set_=true;window_.show();}
     std::string summary() const;
     std::uint64_t presentations{},nonzero_frames{},framebuffer_sets{},changed_images{},vblank_waits{};
+    // Host times of the application's framebuffer switches (level 2), for frame-time measurement; a runner drains it.
+    std::vector<std::chrono::steady_clock::time_point> flips;
 private:
     struct Framebuffer {unsigned address{},stride{},format{};};
     struct Interrupt {unsigned entry{},argument{},gp{};bool enabled{},pending{};};

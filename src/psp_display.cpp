@@ -80,6 +80,7 @@ unsigned DisplayServices::set_level(unsigned level,unsigned address,unsigned str
     if(level>=levels_.size())return 0x80000102;
     if(sync>1||format>3||(address&&((address&15)||stride<480||stride>2048||(stride&63)||!kernel_.memory.contains(address,(271*stride+480)*(format==3?4:2)))))return 0x80000107;
     if(address)++framebuffer_sets;
+    if(address&&level==2&&flips.size()<4096)flips.push_back(std::chrono::steady_clock::now());
     auto& record=levels_[level];const Framebuffer buffer{address,stride,format};
     if(sync){record.pending=buffer;record.latched=true;}else{record.shown=buffer;record.latched=false;}
     return 0;

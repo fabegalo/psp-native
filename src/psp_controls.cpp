@@ -66,6 +66,7 @@ unsigned ControllerServices::copy_latest(unsigned address,unsigned count,bool ke
         kernel_.memory.store8(out+9,sample.state.y);
         if(sample.state.buttons||sample.state.x!=128||sample.state.y!=128)++active_samples;
         if(sample.state.buttons)++button_samples;
+        if(pending_buttons_&&!kernel&&(sample.state.buttons&pending_buttons_)){if(presses.size()<4096)presses.push_back({pending_since_,std::chrono::steady_clock::now()});pending_buttons_=0;}
     }
     reads+=count;return count;
 }
@@ -82,6 +83,8 @@ void ControllerServices::pump() {
     state.buttons=(state.buttons&pass())|forced_;
     // Catch-up samples share the host observation; consuming its tap midway loses it on latest-sample reads.
     while(cycle_?now>=next_:vblank_index(now)>vblank_){samples_.pop_front();if(unread_<64)++unread_;const auto timestamp=cycle_?next_:vblank_time(++vblank_);samples_.push_back({static_cast<unsigned>(timestamp),state,raw});if(cycle_)next_+=cycle_;}
+    if(const auto pressed=state.buttons&~previous_buttons_;pressed&&!pending_buttons_){pending_buttons_=pressed;pending_since_=std::chrono::steady_clock::now();}
+    previous_buttons_=state.buttons;
     const auto buttons=state.buttons|state.special;
     if(buttons!=special_previous_){
         for(const auto& slot:special_)if(slot.entry&&((buttons^special_previous_)&slot.mask))

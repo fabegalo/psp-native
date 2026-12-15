@@ -3,7 +3,9 @@
 #include "host_window.hpp"
 #include <array>
 #include <deque>
+#include <chrono>
 #include <optional>
+#include <vector>
 
 namespace pspnative {
 class ControllerServices {
@@ -11,6 +13,10 @@ public:
     ControllerServices(Kernel& kernel,HostWindow& window);
     void pump();
     std::uint64_t reads{},active_samples{},button_samples{};
+    // Host times of a newly pressed button's first sample and of the first application read that returned it.
+    // Measurement only: a runner drains it.
+    struct Press {std::chrono::steady_clock::time_point sampled,read;};
+    std::vector<Press> presses;
 private:
     // ctrl+0x1E70 reads one of two sample buffers by the caller's k1: kernel callers (+0x11C) see the
     // buttons before the intercept mask, user callers (+0x144) the masked ones. impose masks the
@@ -23,6 +29,7 @@ private:
     std::uint64_t next_{};
     std::uint64_t vblank_{};
     std::deque<Sample> samples_{64};
+    unsigned previous_buttons_{},pending_buttons_{};std::chrono::steady_clock::time_point pending_since_{};
     unsigned unread_{};
     unsigned copy_latest(unsigned address,unsigned count,bool kernel=false);
     // ctrl+0x29C/+0x2A0: samples report (buttons & pass) | forced. ctrl's module_start sets pass to
