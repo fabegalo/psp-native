@@ -138,6 +138,13 @@ void GeServices::land_running(){
     running_.clear();running_color_=running_depth_=running_textures_=running_vertices_={};
     fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;parallel_pixels+=counts.pixels;
 }
+void GeServices::pace_raster(){
+#ifdef PSP_NATIVE_VULKAN
+    if(compute_){flush_raster();return;}  // compute batches keep their own grouping
+#endif
+    land_running();
+    if(!batch_.empty())start_raster();
+}
 void GeServices::flush_raster(){
     land_running();
     if(!batch_.empty()){

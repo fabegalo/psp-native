@@ -188,8 +188,8 @@ void GeServices::run() {
     while(!stopping_) {
         if(!kicked_){executing_=false;idle_.notify_all();publish();CostScope idle(Cost::Idle);work_.wait(lock,[this]{return kicked_||stopping_;});continue;}
         kicked_=false;executing_=true;lock.unlock();
-        // The synchronous pump's 4096-command budget also bounds how much batched work (register copies, triangles,
-        // CLUT versions) accumulates before it lands; a list with commands left continues at once.
+        // Every 4096 commands execute paces the batched work (register copies, triangles, CLUT versions) and decodes
+        // on; it returns at a stall, an empty queue or shutdown.
         bool more=false;
         try{more=execute(4096);}
         catch(...){lock.lock();error_=std::current_exception();attention_=true;executing_=false;idle_.notify_all();lock.unlock();Kernel::wake_idle();return;}
@@ -242,7 +242,10 @@ bool GeServices::execute(unsigned budget) {
     unsigned count=0;
     // The GE thread is a device: a runtime stop between guest runs (module loads, finished host calls) does not end
     // its queued work; only shutdown does. The synchronous pump runs on the guest thread and yields to the stop.
-    for(;count<budget&&(threaded_||!kernel_.machine.stopped())&&!stopping_.load(std::memory_order_relaxed);++count) {
+    for(;(threaded_||(count<budget&&!kernel_.machine.stopped()))&&!stopping_.load(std::memory_order_relaxed);++count) {
+        // The GE thread goes on with its lists without landing the batch: every budget of commands it hands the
+        // queued rows to the lanes (after the previous group lands) and decodes on, which bounds the batched work.
+        if(threaded_&&count==budget){count=0;pace_raster();}
         if(!front){std::lock_guard lock(mutex_);if(queue_.empty())break;front=&lists_.at(queue_.front());}
         auto& list=*front;
         if(list.paused.load(std::memory_order_relaxed)){std::lock_guard lock(mutex_);if(list.paused){list.status=4;break;}}

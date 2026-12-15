@@ -248,6 +248,7 @@ private:
     // Deferred jobs cover their scissor rectangle; their rows and work count once their geometry is known.
     void batch(int first,int last,int left,int right,std::uint64_t work,RasterJob job,bool deferred=false);
     void flush_raster();
+    void pace_raster();  // lands the running group, then starts the queued one on the lanes
     // The GE's own reads see batched writes first; mirrors resolve to the same host bytes, unresolved ranges flush.
     void hazard(unsigned address,unsigned size){
         if(batch_.empty()&&running_.empty())return;

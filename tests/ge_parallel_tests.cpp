@@ -2,6 +2,7 @@
 #include "psp_ge.hpp"
 #include "psp_pixels.hpp"
 #include "psprecomp/common.hpp"
+#include <algorithm>
 #include <atomic>
 #include <iostream>
 #include <bit>
@@ -339,6 +340,41 @@ std::vector<std::uint8_t> transfer_hazards(unsigned lanes){
     require(memory.device_load32(vram+410*row+10*4)==new_texel&&memory.device_load32(vram+110*row+310*4)==0x445566);
     std::vector<std::uint8_t> image_bytes(0x200000);memory.device_copy_out(vram,image_bytes);return image_bytes;
 }
+// One list over twice the GE thread's 4096-command pacing budget: thousands of overlapping blended sprites and
+// deferred triangles, whose order decides every pixel, rendered on the lanes across several paced groups.
+std::vector<std::uint8_t> paced_list(unsigned lanes,bool threaded,std::uint64_t& groups){
+#ifdef _WIN32
+    _putenv_s("PSP_NATIVE_GE_READS","direct");
+#else
+    setenv("PSP_NATIVE_GE_READS","direct",1);
+#endif
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
+    auto& memory=runtime.memory();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,true,lanes,threaded);
+#ifdef _WIN32
+    _putenv_s("PSP_NATIVE_GE_READS","");
+#else
+    unsetenv("PSP_NATIVE_GE_READS");
+#endif
+    constexpr unsigned list=0x08900000,vertices=0x08A00000,vram=0x04000000,row=512*4,draws=4500;
+    unsigned cursor=list,vertex=vertices;auto command=[&](unsigned op,unsigned value){memory.store32(cursor,(op<<24)|(value&0xffffff));cursor+=4;};
+    command(0x15,0);command(0x16,511|(271<<10));command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0xd4,0);command(0xd5,511|(271<<10));
+    command(0x10,0x080000);command(0x12,0x80011c);command(0x21,1);command(0xdf,0x32);  // source alpha, one minus source alpha, add
+    for(unsigned i=0;i<draws;++i){
+        const unsigned hash=(i+1)*0x9e3779b9u,color=0x80000000u|(hash&0xffffff),x=(hash>>8)%96,y=(hash>>16)%96;
+        const bool sprite=i%2;const unsigned count=sprite?2:3;
+        const unsigned corners[3][2]{{x,y},{x+(sprite?33u:40u),y+(sprite?17u:3u)},{x+5,y+37}};
+        command(1,vertex&0xffffff);
+        for(unsigned k=0;k<count;++k){memory.device_store32(vertex,color);memory.device_store16(vertex+4,corners[k][0]);memory.device_store16(vertex+6,corners[k][1]);memory.device_store16(vertex+8,0);memory.device_store16(vertex+10,0);vertex+=12;}
+        command(4,((sprite?6u:3u)<<16)|count);
+    }
+    command(15,0);command(12,0);require((cursor-list)/4>2*4096);
+    auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
+    memory.dcache_range(list,cursor-list,true,false);runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);require(!runtime.stopped());
+    if(threaded)ge.drain();else for(unsigned pump=0;pump<8;++pump)ge.pump();
+    require(ge.completed_lists==1&&ge.draws==draws);groups=ge.parallel_jobs;
+    std::vector<std::uint8_t> image_bytes(row*136);memory.device_copy_out(vram,image_bytes);
+    require(std::any_of(image_bytes.begin(),image_bytes.end(),[](std::uint8_t b){return b!=0;}));return image_bytes;
+}
 int main(){try{
     const auto reference=render(false,1),direct=render(true,1),parallel=render(true,4);require(reference.vram==direct.vram&&reference.vram==parallel.vram&&reference.ram==direct.ram&&reference.ram==parallel.ram&&reference.counts==direct.counts&&reference.counts==parallel.counts);
     for(const auto& threaded:{render(false,1,true),render(true,4,true)})require(threaded.vram==reference.vram&&threaded.ram==reference.ram&&threaded.counts==reference.counts);
@@ -349,6 +385,7 @@ int main(){try{
     const auto rounded=workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){volatile double value=1.75;counts.inputs+=static_cast<unsigned>(std::nearbyint(value))*(last-first);});
     require(std::fesetround(previous_rounding)==0&&rounded.inputs==32);
     require(transfer_hazards(4)==transfer_hazards(1));
+    {std::uint64_t serial_groups{},paced_groups{};const auto serial=paced_list(1,false,serial_groups);require(serial_groups==0&&paced_list(4,true,paced_groups)==serial&&paced_groups>2);}
     std::uint64_t batched{};const auto serial_image=batch_hazards(1,batched);require(batched==0);require(batch_hazards(4,batched)==serial_image&&batched>0);
     // Claimed chunks cover each row once, also when lanes wake after the caller already finished a job.
     std::array<std::atomic<unsigned>,64> visits{};

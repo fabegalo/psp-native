@@ -638,7 +638,9 @@ rows first only when its rectangles meet their color/depth, the destination cove
 sample or the live vertices of a deferred draw, or a rectangle has no single host range. Row-independent draws sharing one
 color/depth layout queue and rasterize as one job. Once a job spans enough rows, the
 workers start it while the caller decodes the next draws into a second job, which
-starts only after the first lands; draws whose pixels could reach an unsupported
+starts only after the first lands. The GE thread does not land jobs at its command
+budget: every 4096 commands it lands the running job, starts the queued one and
+decodes on, so only a stall, an empty queue or a list end waits for the rows. Draws whose pixels could reach an unsupported
 operation stay serial, so no worker reports an error beside the decoder. Queued
 indexed draws keep the CLUT colors decoded for them; a reload or format change
 decodes into a new version. A queued triangle draw whose vertices and indices resolve
