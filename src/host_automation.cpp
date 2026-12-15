@@ -32,11 +32,12 @@ std::optional<ControllerState> HostAutomation::update(Clock::time_point now){
                         }
                         if(fields>>token)throw std::runtime_error("unexpected command fields");
                         const auto [sequence,buttons,x,y,duration]=values;
-                        if(!sequence||(buttons&~std::uint64_t{0xf3f9})||x>255||y>255||duration>10000)
+                        // HOME (0x10000) is the system button: it goes to the special word, not the pad buttons.
+                        if(!sequence||(buttons&~std::uint64_t{0x1f3f9})||x>255||y>255||duration>10000)
                             throw std::runtime_error("invalid sequence, PSP buttons, axes or duration");
                         if(!duration&&(buttons||x!=128||y!=128))throw std::runtime_error("zero duration requires neutral input");
                         if(sequence>sequence_){
-                            sequence_=sequence;state_={static_cast<unsigned>(buttons),static_cast<std::uint8_t>(x),static_cast<std::uint8_t>(y)};
+                            sequence_=sequence;state_={static_cast<unsigned>(buttons&0xffff),static_cast<std::uint8_t>(x),static_cast<std::uint8_t>(y),static_cast<unsigned>(buttons&0x10000)};
                             release_=now+std::chrono::milliseconds(duration);last_error_.clear();
                             std::cout<<"Host automation accepted: id="<<sequence<<" buttons="<<buttons<<" x="<<x<<" y="<<y<<" duration_ms="<<duration<<'\n';
                         }

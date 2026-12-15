@@ -1254,5 +1254,40 @@ void Kernel::register_services() {
     }
     bind("LoadExecForUser",0x4AC57943,"sceKernelRegisterExitCallback",[this]{if(!callbacks_.contains(arg(0))){result(0x800201a1);return;}exit_callback=arg(0);result(0);});
     bind("LoadExecForUser",0x05572A5F,"sceKernelExitGame",[this]{exited=true;machine.stop("Original software requested ExitGame");});
+    // loadexec+0x1AF4 calls +0x2384 with api 0x120. +0x2384: interrupts disabled 0x80020064; a user-mode
+    // caller or a user level other than VSH (4) 0x80020149; a null path 0x800200D3 (a null parameter is allowed).
+    // +0x21E0: '%' in the path 0x8002014C; a device name of 0x1F characters or more 0x80020001; then
+    // sceIoDevctl(device, 0x208811) must permit booting (0) before +0x29A4 copies the parameter and the
+    // kernel reboots into the game.
+    bind("LoadExecForKernel",0xD8320A28,"sceKernelLoadExecVSHDisc",[this]{
+        if(interrupt_thread_||!interrupts_enabled){result(0x80020064);return;}
+        if(user_level()!=4){result(0x80020149);return;}
+        const auto path_address=arg(0),param=arg(1);
+        if(!path_address){result(0x800200d3);return;}
+        LoadExecRequest request{0x120,memory.read_c_string(path_address,1024)};
+        if(request.path.find('%')!=std::string::npos){result(0x8002014c);return;}
+        const auto colon=request.path.find(':');
+        if(colon==std::string::npos)throw psprecomp::Error("LoadExec from a path without a device is not modelled");
+        if(colon>=0x1f){result(0x80020001);return;}
+        if(!device_permission)throw psprecomp::Error("LoadExec without a boot device service");
+        const auto permission=device_permission(request.path.substr(0,colon+1),0x208811);
+        if(permission!=0)throw psprecomp::Error("LoadExec device permission "+psprecomp::hex32(unsigned(permission))+" needs the file ioctl path");
+        request.key="game";
+        if(param){
+            const auto size=memory.load32(param),count=memory.load32(param+4),argp=memory.load32(param+8),key=memory.load32(param+12);
+            const auto vsh_count=memory.load32(param+16),vsh_argp=memory.load32(param+20),configuration=memory.load32(param+24);
+            if(size<0x24)throw psprecomp::Error("LoadExec parameter older than SceKernelLoadExecVSHParam is not modelled");
+            auto bytes=[&](unsigned address,unsigned length){
+                if(!length)return std::vector<std::uint8_t>{};
+                if(!address||length>0x10000||!memory.contains(address,length))throw psprecomp::Error("LoadExec argument outside guest memory");
+                std::vector<std::uint8_t> out(length);memory.copy_out(address,out);return out;
+            };
+            request.arguments=bytes(argp,count);request.vshmain_arguments=bytes(vsh_argp,vsh_count);
+            if(key)request.key=memory.read_c_string(key,256);
+            if(configuration)request.configuration=memory.read_c_string(configuration,256);
+        }
+        load_exec=std::move(request);
+        machine.stop("LoadExec reboot requested");
+    });
 }
 }

@@ -72,7 +72,12 @@ void HostWindow::pump(){
         state_->next_message_poll=now+std::chrono::milliseconds(1);
         MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}
     }
-    if(state_->automation)state_->automated_input=state_->automation->update(now);
+    if(state_->automation){
+        // An automated HOME press is latched like the keyboard's HOME key.
+        const bool held=state_->automated_input&&(state_->automated_input->special&0x10000);
+        state_->automated_input=state_->automation->update(now);
+        if(!held&&state_->automated_input&&(state_->automated_input->special&0x10000))state_->home=true;
+    }
 }
 void HostWindow::present(std::span<const std::uint32_t> pixels) {
     if(pixels.size()!=480*272)throw psprecomp::Error("Invalid host framebuffer size");

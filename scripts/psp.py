@@ -733,6 +733,22 @@ def import_idstorage(console, source):
     print(f'IdStorage imported: {len(leaves)} leaves; region table {region}; certificate leaf {certificate}', flush=True)
 
 
+GAME_LOAD_BASE = 0x08804000
+
+
+def umd_game(iso):
+    """The imported boot module of an original UMD, for the LoadExec the original VSH performs."""
+    digest = sha_file(iso)
+    path = LOCAL / 'catalog' / (digest + '.json')
+    if not path.is_file():
+        raise ValueError('Import this UMD first (psp.py import) so its boot module is prepared offline')
+    module = read_json(path)['module']
+    if module['path'] != 'PSP_GAME/SYSDIR/EBOOT.BIN' or sha_file(Path(module['local_path'])) != module['sha256']:
+        raise ValueError('The imported UMD boot module no longer verifies; import the UMD again')
+    # The disc holds the original module; an encrypted one was decrypted offline into local_path.
+    return Path(module['local_path']), module.get('preparation', {}).get('source_sha256', module['sha256'])
+
+
 def prepare_prxs(args):
     """Prepare relocatable images by source and base, independently of any game."""
     cmake = shutil.which('cmake')
@@ -742,6 +758,10 @@ def prepare_prxs(args):
     sources = [(args.load_base, args.content)] + [(int(base, 0), Path(path)) for base, path in args.prx]
     if len({base for base, _ in sources}) != len(sources):
         raise ValueError('Duplicate PRX mapping')
+    # The game is a separate boot (LoadExec), so its user-partition base never coexists with the VSH images.
+    game = umd_game(args.umd) if args.umd else None
+    if game:
+        sources.append((GAME_LOAD_BASE, game[0]))
     for base, source in sources:
         if base & 255 or not 0x08000000 <= base < 0x0A000000:
             raise ValueError('Invalid PRX base')
@@ -799,6 +819,14 @@ def prepare_prxs(args):
                 os.replace(copy, root / (digest + extension))
             candidates[root] = (root / (digest + extension), digest)
     command = [BUILD / ('psp-aot-check' + EXE)]
+    game_env = {}
+    if game:
+        source, identity = requests.pop()
+        artifact = candidates.get(prx_cache(identity)) or verified_prx(identity)
+        if not artifact or sha_file(source) != identity['source']:
+            raise ValueError('Unverified game module before mapping')
+        game_env = dict(PSP_NATIVE_VSH_GAME='|'.join([str(source), str(artifact[0]), identity['source'], artifact[1],
+                                                      identity['base'], game[1]]))
     if args.start_vsh:
         # Boot images end with vshmain (btcnf VSH order); later --prx images are
         # plugins that the original firmware loads itself through ModuleMgr.
@@ -854,7 +882,7 @@ def prepare_prxs(args):
             else:
                 run(command)
     elif args.start_vsh:
-        env = dict(os.environ)
+        env = dict(os.environ, **game_env)
         if getattr(args, 'vsh_flash', None) and (index := vsh_index(args.vsh_flash)):
             env.update(PSP_NATIVE_VSH_INDEX_CONTAINER=str(index[0].resolve()), PSP_NATIVE_VSH_INDEX_TEXT=str(index[1].resolve()))
             print(f'VSH index plaintext ({index[2]}):', index[1], flush=True)
@@ -891,7 +919,7 @@ def prepare_prxs(args):
                 command.insert(3, stick)
                 run(command, env=env)
     else:
-        run(command)
+        run(command, env=dict(os.environ, **game_env))
     # Publish only after the host accepts the ABI, mappings and registration.
     for identity, _ in pending:
         root = prx_cache(identity)
@@ -975,8 +1003,9 @@ def main():
         raise ValueError('--import-idstorage requires --start-vsh --console-state')
     if args.console_region and not args.start_vsh:
         raise ValueError('--console-region requires --start-vsh')
-    if args.umd and not (args.start_vsh and args.umd.is_file() and args.umd.suffix.lower() == '.iso'):
-        raise ValueError('--umd requires --start-vsh and an ISO file')
+    if args.umd and not ((args.start_vsh or (args.command == 'prepare-prx' and args.vsh_set))
+                         and args.umd.is_file() and args.umd.suffix.lower() == '.iso'):
+        raise ValueError('--umd requires --start-vsh (or prepare-prx --vsh-set) and an ISO file')
     if (args.start_prxs or args.cycle_prxs or args.start_vsh or args.guest) and args.command != 'check-prx':
         raise ValueError('PRX lifecycle checks require check-prx')
     if args.command in ('prepare-prx', 'check-prx'):

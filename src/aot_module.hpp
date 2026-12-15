@@ -30,7 +30,9 @@ public:
     ~AotModules();
     AotModules(const AotModules&)=delete;
     AotModules& operator=(const AotModules&)=delete;
-    unsigned load(const AotArtifact& artifact);
+    // main: the session's main module, whose range the Kernel already reserved from the same image
+    // (a game booted by LoadExec); it keeps that reservation when retired.
+    unsigned load(const AotArtifact& artifact,bool main=false);
     void unload(unsigned handle);
     unsigned resolve(std::string_view library,unsigned nid) const;
     unsigned link();
@@ -59,7 +61,7 @@ private:
         std::string name;
         unsigned base{},size{},entry{},gp{},thread{},block{};
         unsigned short attributes{};
-        bool started{},savedata_crypto{};
+        bool started{},savedata_crypto{},main{};
         std::vector<std::pair<unsigned,unsigned>> guards;
         std::vector<PrxFunction> exports,variables;
         std::set<unsigned> providers;

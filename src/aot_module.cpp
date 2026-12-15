@@ -37,7 +37,7 @@ PspAotQuery open_native(const std::filesystem::path& path,void*& handle){
 }
 }
 
-unsigned AotModules::load(const AotArtifact& a){
+unsigned AotModules::load(const AotArtifact& a,bool main){
     if(!a.library.is_absolute()||a.library_hash.size()!=64||a.source_hash.size()!=64||
        psprecomp::sha256_file(a.library)!=a.library_hash||psprecomp::sha256_file(a.image)!=a.source_hash)
         throw Error("AOT artifact verification failed");
@@ -50,9 +50,16 @@ unsigned AotModules::load(const AotArtifact& a){
         size=std::max(size,s.vaddr+s.memory_size);
     }
     size=(size+255)&~255u;
-    const bool user=a.base>=0x08800000;
+    const bool user=a.base>=0x08800000&&!main;
     if(!size||a.base<0x08000000||!kernel.memory.contains(a.base,size))throw Error("Unavailable PRX range");
-    if(user){
+    if(main){
+        if(a.base<0x08800000||!images.empty())throw Error("A main module is the first user image");
+        for(const auto& s:elf.segments())if(s.type==1&&s.memory_size)
+            for(const auto& [start,bytes]:kernel.free_)if(a.base+s.vaddr<start+bytes&&start<a.base+s.vaddr+s.memory_size)
+                throw Error("Main module segment is not reserved by the kernel");
+        // The module block is allocated in 256-byte units; the kernel reserved the exact segments.
+        kernel.reserve(a.base,size);
+    }else if(user){
         auto free=kernel.free_.upper_bound(a.base);
         if(free==kernel.free_.begin()||std::uint64_t(a.base)+size>std::uint64_t(std::prev(free)->first)+std::prev(free)->second){
             // Name the free user blocks so an offline base can be chosen from the guest's real layout.
@@ -69,7 +76,7 @@ unsigned AotModules::load(const AotArtifact& a){
     const auto id=kernel.new_uid();
     if(!id||id>=0x80000000||images.contains(id))throw Error("PRX generation exhausted");
     auto& image=images[id];
-    image.base=a.base;image.size=size;
+    image.base=a.base;image.size=size;image.main=main;
     bool attached=false,reserved=false;
     try{
         const auto query=open_native(a.library,image.native);
@@ -515,7 +522,7 @@ void AotModules::retire(unsigned id){
     for(const auto& imp:image.imports)kernel.prx_targets_.erase(imp.stub_address);
     for(auto [address,length]:image.guards)kernel.memory.unprotect_executable(address,length);
     kernel.memory.dcache_range(image.base,image.size,false,true);
-    if(image.base>=0x08800000)kernel.release(image.base,image.size);
+    if(image.base>=0x08800000&&!image.main)kernel.release(image.base,image.size);
     kernel.prx_blocks_.erase(image.block);
     close_native(image.native);
     images.erase(id);

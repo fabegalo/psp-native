@@ -20,9 +20,16 @@
 #include "psp_controls.hpp"
 #include "psp_display.hpp"
 #include "verified_exchange.hpp"
+#define NOMINMAX
+#include <windows.h>
+#include <bcrypt.h>
+#pragma comment(lib,"bcrypt.lib")
 #endif
+#include <array>
+#include <chrono>
 #include <fstream>
 #include <iostream>
+#include <span>
 #include <iterator>
 #include <stdexcept>
 
@@ -93,6 +100,145 @@ int main(int argc,char** argv){
             auto text=[&](int offset){return std::filesystem::path(argv[i+offset]).string();};
             artifacts.push_back({argv[i],argv[i+1],text(2),text(3),static_cast<unsigned>(std::stoul(text(4),nullptr,0))});
         }
+        // Session supervisor state that survives LoadExec reboots: the host window, the UMD in the drive,
+        // the console state on disk and the offline-prepared modules. Every boot gets a fresh Runtime
+        // (RAM), Kernel and device services, as the original reboot reloads the kernel and clears memory.
+#ifdef _WIN32
+        std::optional<HostWindow> host_window;
+#endif
+        std::optional<Content> drive;
+        if(const char* umd=vsh?std::getenv("PSP_NATIVE_VSH_UMD"):nullptr)drive.emplace(std::filesystem::path(umd));
+        std::optional<Kernel::LoadExecRequest> pending_exec;
+        std::vector<std::uint8_t> vshmain_arguments;
+        unsigned session_seconds=20;
+        if(const auto* text=std::getenv("PSP_NATIVE_VSH_SECONDS"))session_seconds=std::stoul(text);
+        require(session_seconds>=1&&session_seconds<=3600,"PSP_NATIVE_VSH_SECONDS must be 1-3600");
+        const auto session_end=std::chrono::steady_clock::now()+std::chrono::seconds(session_seconds);
+        // The game boot after sceKernelLoadExecVSHDisc: a fresh RAM, kernel and services, the UMD still in
+        // the drive, the console's flash1/ms0/IdStorage, and the game's offline-prepared module (scripts/psp.py
+        // passes its artifact and the hash of the original module on the disc). Returns -1 after ExitGame.
+        // scripts/psp.py: image|library|source hash|library hash|base|hash of the original module on the disc.
+        auto game_fields=[]{
+            std::vector<std::string> fields;
+            const char* spec=std::getenv("PSP_NATIVE_VSH_GAME");
+            if(!spec)return fields;
+            for(std::string_view rest=spec;;){const auto bar=rest.find('|');fields.emplace_back(rest.substr(0,bar));if(bar==rest.npos)break;rest.remove_prefix(bar+1);}
+            require(fields.size()==6&&fields[5].size()==64,"Invalid PSP_NATIVE_VSH_GAME");
+            return fields;
+        };
+        const auto initial_artifacts=artifacts;
+        auto game_generation=[&](const Kernel::LoadExecRequest& request)->int{
+#ifdef _WIN32
+            require(vsh&&drive&&host_window,"LoadExec outside a VSH session with a UMD");
+            require(request.api==0x120,"Only sceKernelLoadExecVSHDisc is modelled");
+            const auto fields=game_fields();
+            if(fields.empty())throw std::runtime_error("LoadExec needs the game's prepared module (scripts/psp.py --umd)");
+            const AotArtifact artifact{fields[0],fields[1],fields[2],fields[3],static_cast<unsigned>(std::stoul(fields[4],nullptr,0))};
+            // The module LoadExec names must be the original the offline preparation decrypted.
+            auto folded=request.path;for(auto& c:folded)c=static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            require(folded.starts_with("DISC0:/"),"LoadExec module outside the disc");
+            const auto* entry=drive->find_entry(request.path.substr(7));
+            require(entry&&!entry->directory&&entry->size<=64*1024*1024,"LoadExec module missing from the disc");
+            std::vector<std::uint8_t> original(entry->size);
+            require(drive->read_entry(*entry,0,original)==original.size(),"Short LoadExec module read");
+            auto digest=[](std::span<const std::uint8_t> bytes){
+                std::array<std::uint8_t,32> hash{};
+                if(BCryptHash(BCRYPT_SHA256_ALG_HANDLE,nullptr,0,const_cast<PUCHAR>(bytes.data()),static_cast<ULONG>(bytes.size()),hash.data(),32)<0)
+                    throw std::runtime_error("Cannot hash a disc module");
+                std::string text;for(const auto byte:hash){text+="0123456789abcdef"[byte>>4];text+="0123456789abcdef"[byte&15];}
+                return text;
+            };
+            require(digest(original)==fields[5],"The disc module differs from the prepared game");
+            std::vector<std::uint8_t>().swap(original);
+            psprecomp::Runtime runtime;
+            const auto image=psprecomp::Elf32Image::from_file(artifact.image);
+            runtime.memory().enable_data_cache();
+            Kernel kernel(runtime,image,artifact.base);
+            const auto flash=std::filesystem::canonical(initial_artifacts[std::stoul(std::filesystem::path(argv[2]).string())-1].image).parent_path().parent_path().parent_path();
+            const auto state=std::filesystem::path(argv[3]);
+            StorageServices storage(kernel,&*drive,state/"ms0");
+            storage.mount_flash(flash);
+            storage.mount_flash1(flash.parent_path()/"F1",state/"flash1");
+            UtilityModules services(kernel);
+            MediaServices media(kernel,services);
+            SasServices sas(kernel,services);
+            MpegServices mpeg(kernel,services);
+            DeviceServices devices(kernel,true);
+            if(const char* idstorage=std::getenv("PSP_NATIVE_IDSTORAGE")){
+                std::map<unsigned,std::vector<std::uint8_t>> leaves;
+                for(const auto& leaf:std::filesystem::directory_iterator(idstorage)){
+                    const auto name=leaf.path().filename().string();
+                    if(name=="manifest.json")continue;
+                    require(leaf.is_regular_file()&&name.size()==8&&name.ends_with(".bin"),"Unexpected IdStorage entry");
+                    std::ifstream stream(leaf.path(),std::ios::binary);
+                    leaves[static_cast<unsigned>(std::stoul(name.substr(0,4),nullptr,16))]=std::vector<std::uint8_t>(std::istreambuf_iterator<char>(stream),{});
+                }
+                devices.load_idstorage(std::move(leaves));
+            }else if(const char* region=std::getenv("PSP_NATIVE_CONSOLE_REGION"))devices.configure_region(region);
+            services.bind_disc([&](std::string_view path)->std::string{
+                const auto* prx=drive->find_entry(path);
+                if(!prx||prx->directory)return {};
+                if(prx->size>64*1024)throw psprecomp::Error("Unsupported disc PRX size");
+                std::vector<std::uint8_t> bytes(prx->size);
+                if(drive->read_entry(*prx,0,bytes)!=bytes.size())throw psprecomp::Error("Short PRX read");
+                return digest(bytes);
+            });
+            AudioServices audio(kernel);
+            HostWindow& window=*host_window;
+            ControllerServices controller(kernel,window);
+            DisplayServices display(kernel,window);
+            bool direct=false,threaded=true;unsigned lanes=1;
+            if(const auto* text=std::getenv("PSP_NATIVE_RASTER_MEMORY"))direct=std::string_view(text)=="direct";
+            if(const auto* text=std::getenv("PSP_NATIVE_RASTER_THREADS"))lanes=std::clamp(static_cast<unsigned>(std::stoul(text)),1u,8u);
+            if(const auto* text=std::getenv("PSP_NATIVE_GE_EXECUTION"))threaded=std::string_view(text)!="sync";
+            GeServices ge(kernel,direct,lanes,threaded);
+            AotModules modules(kernel);
+            const auto main=modules.load(artifact,true);
+            const auto links=modules.link();
+            std::cout<<"Game module "<<request.path<<" mapped at "<<psprecomp::hex32(artifact.base)<<" (reused AOT library, linked stubs="<<links
+                     <<", unbound NIDs="<<modules.unresolved().size()<<")"<<std::endl;
+            // init.prx starts the module with LoadExec's argument block; without one, its path.
+            std::string arguments=request.path;
+            if(!request.arguments.empty()){
+                require(request.arguments.back()==0,"LoadExec arguments without a terminator are not modelled");
+                arguments.assign(request.arguments.begin(),request.arguments.end()-1);
+            }
+            (void)window.take_home();  // a HOME press from the VSH boot does not reach the game
+            const auto* capture_dir=_wgetenv(L"PSP_NATIVE_CAPTURE_DIR");
+            const bool capturing=capture_dir&&*capture_dir&&std::wstring_view(capture_dir)!=L"none";
+            unsigned captures=0;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            auto last_report=std::chrono::steady_clock::now();
+            kernel.pump=[&]{
+                window.pump();audio.pump();storage.pump();controller.pump();ge.pump();display.pump();devices.pump();
+                kernel.host_busy=ge.busy();
+                // HOME reaches the game's exit callback (the original HOME screen is not modelled yet).
+                if(window.take_home()&&kernel.exit_callback)kernel.notify(kernel.exit_callback,0);
+                if(window.closing())runtime.stop("Host requested close");
+                const auto now=std::chrono::steady_clock::now();
+                if(capturing&&display.nonzero_frames&&now>=next_capture&&captures<16){window.capture(capture_dir);++captures;next_capture=now+std::chrono::seconds(20);}
+                if(now-last_report>=std::chrono::seconds(1)){
+                    last_report=now;
+                    std::cout<<"Game t="<<kernel.now()/100000/10.0<<" ge_lists="<<ge.completed_lists<<" draws="<<ge.draws<<" display="<<display.presentations
+                             <<" nonzero="<<display.nonzero_frames<<" changed="<<display.changed_images<<" disc_bytes="<<storage.read_bytes<<" last_open="<<storage.last_open<<std::endl;
+                }
+                if(now>=session_end)runtime.stop("VSH probe duration reached");
+            };
+            kernel.boot(modules.entry(main),arguments);
+            std::cout<<"Booting game entry "<<psprecomp::hex32(modules.entry(main))<<std::endl;
+            do{runtime.run(runtime.cpu().pc,UINT64_MAX);}while(modules.service_request());
+            ge.drain();
+            if(capturing&&display.nonzero_frames)window.capture(capture_dir);
+            std::cout<<"Game display nonzero frames="<<display.nonzero_frames<<" changed="<<display.changed_images<<" GE lists="<<ge.completed_lists<<" draws="<<ge.draws<<'\n';
+            std::cout<<runtime.stop_reason()<<" pc="<<psprecomp::hex32(runtime.cpu().pc)<<std::endl;
+            if(kernel.exited){std::cout<<"ExitGame: rebooting into the VSH"<<std::endl;return -1;}
+            std::cout<<kernel.thread_summary();
+            return runtime.stop_reason()=="VSH probe duration reached"?0:1;
+#else
+            (void)request;throw std::runtime_error("LoadExec needs the Windows host");
+#endif
+        };
+        auto vsh_generation=[&]()->int{
+        auto artifacts=initial_artifacts;
         psprecomp::Runtime runtime;
         auto game=guest.empty()?psprecomp::Elf32Image::from_bytes(fixture_elf()):psprecomp::Elf32Image::from_file(guest);
         if(guest.empty())game.load_into(runtime.memory());
@@ -103,9 +249,8 @@ int main(int argc,char** argv){
         }
         runtime.memory().enable_data_cache();
         Kernel kernel(runtime,game,base);
-        std::optional<Content> disc;
+        std::optional<Content>& disc=drive;
         // scripts/psp.py --umd: an original game disc in the drive at power on, read in place.
-        if(const char* umd=vsh?std::getenv("PSP_NATIVE_VSH_UMD"):nullptr)disc.emplace(std::filesystem::path(umd));
         std::optional<StorageServices> storage;
         std::string title;
         auto& memory=runtime.memory();
@@ -206,7 +351,8 @@ int main(int argc,char** argv){
         }
 #ifdef _WIN32
         AudioServices audio(kernel);
-        HostWindow window;
+        if(!host_window)host_window.emplace();
+        HostWindow& window=*host_window;
         ControllerServices controller(kernel,window);
         DisplayServices display(kernel,window);
         if(vsh)display.boot_mode();
@@ -314,10 +460,6 @@ int main(int argc,char** argv){
             // After vshmain's module_start the firmware owns the session: run its
             // threads with display, GE, input, audio and storage until the bound.
             auto run_vsh=[&]()->int{
-                unsigned seconds=20;
-                if(const auto* text=std::getenv("PSP_NATIVE_VSH_SECONDS"))seconds=std::stoul(text);
-                require(seconds>=1&&seconds<=3600,"PSP_NATIVE_VSH_SECONDS must be 1-3600");
-                const auto deadline=kernel.now()+std::uint64_t(seconds)*1000000;
                 auto last_report=kernel.now();
 #ifdef _WIN32
                 std::uint64_t captures=0;
@@ -342,10 +484,23 @@ int main(int argc,char** argv){
 #endif
                                  <<" last_open="<<storage->last_open<<std::endl;
                     }
-                    if(kernel.now()>deadline)runtime.stop("VSH probe duration reached");
+                    if(std::chrono::steady_clock::now()>=session_end)runtime.stop("VSH probe duration reached");
                 };
                 std::cout<<"Running original VSH threads"<<std::endl;
                 do{runtime.run(runtime.cpu().pc,UINT64_MAX);}while(modules.service_request());
+                if(kernel.load_exec){
+                    // The reboot discards this boot's RAM, kernel and devices; the supervisor boots the game.
+                    pending_exec=std::move(kernel.load_exec);
+                    std::cout<<"LoadExec api="<<psprecomp::hex32(pending_exec->api)<<" path="<<pending_exec->path<<" key="<<pending_exec->key
+                             <<" args="<<pending_exec->arguments.size()<<" vshmain_args="<<pending_exec->vshmain_arguments.size();
+                    // vshmain+0xF5F0 keeps returned arguments only when word 0 is their size and word 1 is 0x20.
+                    for(std::size_t i=0;i+4<=pending_exec->vshmain_arguments.size()&&i<32;i+=4){
+                        unsigned word=0;for(unsigned b=0;b<4;++b)word|=unsigned(pending_exec->vshmain_arguments[i+b])<<(8*b);
+                        std::cout<<(i?" ":" vshmain_words=")<<psprecomp::hex32(word);
+                    }
+                    std::cout<<std::endl;
+                    return 0;
+                }
 #ifdef _WIN32
                 ge.drain();
                 if(capturing&&display.nonzero_frames)window.capture(capture_dir);
@@ -376,7 +531,14 @@ int main(int argc,char** argv){
                     else if(vsh&&modules.transition_done(ids[i]))runtime.stop("module_start returned");
                 };
                 std::cout<<(starting?"Starting":"Stopping")<<" PRX at "<<psprecomp::hex32(modules.entry(ids[i]))<<std::endl;
-                modules.begin(ids[i],starting,32,256*1024,0x80000000);
+                // After ExitGame the reboot hands vshmain the arguments it gave sceKernelLoadExecVSH*.
+                unsigned argument=0;const auto argument_size=static_cast<unsigned>(vsh&&starting&&i+1==count?vshmain_arguments.size():0);
+                if(argument_size){
+                    argument=kernel.allocate(argument_size);
+                    require(argument!=0,"No memory for vshmain arguments");
+                    runtime.memory().copy_in(argument,vshmain_arguments);
+                }
+                modules.begin(ids[i],starting,32,256*1024,0x80000000,argument_size,argument);
                 kernel.tick();
                 reject([&]{modules.unload(ids[i]);});
                 do{runtime.run(runtime.cpu().pc,vsh?UINT64_MAX:1000000);}while(vsh&&modules.service_request());
@@ -563,5 +725,33 @@ int main(int argc,char** argv){
         if(reserve_volatile&&runtime.function_count()==initial)volatile_call(0xA569E425);
         std::cout<<"Verified independent AOT registration, collision rejection, unload and reload\n";
         return 0;
+        };
+        for(;;){
+            const int status=vsh_generation();
+            if(!start&&status==0&&!game_fields().empty()){
+                // prepare-prx: the game's library registers as a main module over its own image, then retires.
+                const auto fields=game_fields();
+                const AotArtifact artifact{fields[0],fields[1],fields[2],fields[3],static_cast<unsigned>(std::stoul(fields[4],nullptr,0))};
+                psprecomp::Runtime runtime;
+                const auto image=psprecomp::Elf32Image::from_file(artifact.image);
+                Kernel kernel(runtime,image,artifact.base);
+                const auto initial=runtime.function_count();
+                {
+                    AotModules modules(kernel);
+                    reject([&]{modules.load(artifact);});  // not as a PRX over the kernel's main reservation
+                    const auto main=modules.load(artifact,true);
+                    require(runtime.has_function(modules.entry(main)),"Missing game entry");
+                    reject([&]{modules.load(artifact,true);});
+                }
+                require(runtime.function_count()==initial,"Game library left dispatch entries");
+                std::cout<<"Verified game main-module registration and retirement\n";
+            }
+            if(!pending_exec)return status;
+            const auto request=std::move(*pending_exec);pending_exec.reset();
+            const int game_status=game_generation(request);
+            if(game_status>=0)return game_status;
+            // ExitGame: the firmware reboots into the VSH with vshmain's saved arguments.
+            vshmain_arguments=request.vshmain_arguments;
+        }
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

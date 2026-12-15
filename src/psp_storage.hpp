@@ -18,6 +18,8 @@ public:
     using RegionPairs=std::vector<std::pair<unsigned,unsigned>>;
     void import_disc_regions(RegionPairs pairs){disc_regions_=std::move(pairs);}
     static RegionPairs disc_region_pairs(Content& disc);
+    // Devctl 0x208810/0x208811: whether LoadExec may boot from the device (loadexec+0x21E0).
+    std::int64_t boot_permission(const std::string& device,unsigned command) const;
     std::uint64_t read_bytes{};
     std::string last_open;
     std::string opened;  // distinct paths opened since the last Perf line, '|'-separated, so markers within one second stay visible

@@ -341,6 +341,33 @@ int main(){try{
             // Imported physical pairs replace the reconstruction; flags without bit 31 never match.
             storage.import_disc_regions({{0x21,0x80000000u},{0x02,0x00000000u}});
             require(validate(0x20,1)==1&&validate(0,0xF)==0&&validate(0,2)==0);
+            // sceKernelLoadExecVSHDisc (loadexec+0x2384): only a VSH-level caller reaches the reboot.
+            auto call=[&](const char* library,unsigned nid,std::initializer_list<unsigned> values){
+                auto& cpu=runtime.cpu();cpu.pc=0x08000400;cpu.gpr[31]=0x08000400;unsigned r=4;for(const auto v:values)cpu.gpr[r++]=v;
+                runtime.invoke_import(library,nid,cpu);return cpu.gpr[2];};
+            constexpr unsigned path=0x08920000,param=0x08921000,vsh_args=0x08922000,thread_name=0x08923000;
+            const std::string boot="disc0:/PSP_GAME/SYSDIR/EBOOT.BIN";
+            for(unsigned i=0;i<=boot.size();++i)runtime.memory().store8(path+i,i<boot.size()?static_cast<std::uint8_t>(boot[i]):0);
+            require(call("LoadExecForKernel",0xD8320A28,{path,0})==0x80020149&&!runtime.stopped()&&!kernel.load_exec);
+            // A kernel caller creates a VSH thread (attributes 0xC0000000); the boot thread exits so it runs.
+            runtime.register_function(0x08000400,&entry,"vsh thread");
+            for(unsigned i=0;i<4;++i)runtime.memory().store8(thread_name+i,static_cast<std::uint8_t>("vsh"[i]));
+            const auto vsh_thread=call("ThreadManForUser",0x446D8DE6,{thread_name,0x08000400,32,0x4000,0xC0000000,0});
+            require(vsh_thread<0x80000000&&call("ThreadManForUser",0xF475845D,{vsh_thread,0,0})==0);
+            call("ThreadManForUser",0xAA73C935,{0});
+            require(!runtime.stopped()&&kernel.user_level()==4);
+            require(call("LoadExecForKernel",0xD8320A28,{0,0})==0x800200d3);
+            for(const auto& [text,error]:std::vector<std::pair<std::string,unsigned>>{{"disc0:/%s",0x8002014c},{std::string(0x1f,'d')+":/EBOOT.BIN",0x80020001}}){
+                for(unsigned i=0;i<=text.size();++i)runtime.memory().store8(path+0x100+i,i<text.size()?static_cast<std::uint8_t>(text[i]):0);
+                require(call("LoadExecForKernel",0xD8320A28,{path+0x100,0})==error&&!runtime.stopped()&&!kernel.load_exec);
+            }
+            runtime.memory().zero(param,0x30);
+            runtime.memory().store32(param,0x30);runtime.memory().store32(param+4,unsigned(boot.size()+1));runtime.memory().store32(param+8,path);
+            runtime.memory().store32(param+16,4);runtime.memory().store32(param+20,vsh_args);runtime.memory().store32(vsh_args,0x04030201);
+            call("LoadExecForKernel",0xD8320A28,{path,param});
+            require(runtime.stopped()&&kernel.load_exec&&kernel.load_exec->api==0x120&&kernel.load_exec->path==boot&&kernel.load_exec->key=="game"&&
+                    kernel.load_exec->arguments.size()==boot.size()+1&&kernel.load_exec->arguments.back()==0&&
+                    kernel.load_exec->vshmain_arguments==std::vector<std::uint8_t>{1,2,3,4});
         }
         // Missing, malformed and unknown fields stop instead of answering.
         for(const auto& [umd,region]:std::vector<std::pair<std::string,std::optional<std::pair<std::uint16_t,unsigned>>>>{

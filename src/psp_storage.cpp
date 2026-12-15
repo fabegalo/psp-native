@@ -338,6 +338,7 @@ StorageServices::RegionPairs StorageServices::disc_region_pairs(Content& disc){
 
 StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem::path memory_stick):kernel_(kernel),content_(content),memory_stick_(std::move(memory_stick)) {
     std::filesystem::create_directories(memory_stick_);
+    kernel.device_permission=[this](const std::string& device,unsigned command){return boot_permission(device,command);};
     kernel.bind("sceUtility",0x8874DBE0,"sceUtilitySavedataGetStatus",[this]{
         kernel_.result(savedata_status_);
         if(savedata_status_==1)savedata_status_=2;
@@ -801,9 +802,20 @@ void StorageServices::wait_async(unsigned fd,unsigned output,bool poll,bool call
     if(poll){const auto result=complete();kernel_.result(result.value_or(1));}
     else kernel_.wait_device(std::move(complete),callbacks);
 }
+// umd9660+0xFC0 answers 0 to devctl 0x208810 and 0x208811 for a disc: LoadExec may boot from it. Other
+// boot devices are not modelled yet.
+std::int64_t StorageServices::boot_permission(const std::string& device,unsigned command) const {
+    const auto name=fold(device);
+    if((name=="DISC0:"||name=="DISC0:/")&&(command==0x208810||command==0x208811)){
+        if(!content_)throw psprecomp::Error("LoadExec permission from an empty UMD drive is not modelled");
+        return 0;
+    }
+    throw psprecomp::Error("Boot permission devctl "+psprecomp::hex32(command)+" on "+device+" is not modelled");
+}
 void StorageServices::control() {
     const auto device=fold(kernel_.memory.read_c_string(kernel_.arg(0),128));
     const auto command=kernel_.arg(1),input=kernel_.arg(2),size=kernel_.arg(3);
+    if(command==0x208810||command==0x208811){kernel_.result(boot_permission(device,command));return;}
     // lfatfs+0x3178 (flash1: aliases flashfat1:): 0x100 and 0x5802 write every dirty
     // FAT buffer back to flash.
     if((device=="FLASH1:"||device=="FLASH1:/"||device=="FLASHFAT1:"||device=="FLASHFAT1:/")&&(command==0x100||command==0x5802)){

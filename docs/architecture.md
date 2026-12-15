@@ -291,6 +291,23 @@ the drive only accepts what both the disc and the console list (UMD Video keeps 
 restriction). The original launch then continues: sceUmdReplaceProhibit, gameboot.pmf
 through mpeg_vsh and avcodec, sysmem game information, display hold mode and
 LoadExecForKernel 0x120 (sceKernelLoadExecVSHDisc).
+
+LoadExec (approved 2026-12-15) stays inside the existing session supervisor and
+runtime. The HLE follows loadexec+0x2384/+0x21E0/+0x29A4: interrupt context, a
+non-VSH user level, a null path, `%`, an over-long device name and the boot device's
+devctl 0x208811 permission (umd9660 answers 0 for a disc) are checked with the
+original error codes; the parameter copy (arguments, key defaulting to "game",
+vshmain arguments, configuration) becomes a reboot request and the machine stops.
+The supervisor then discards that boot's RAM, kernel, modules and device services
+and builds the game boot from a fresh Runtime and Kernel: the UMD stays in the drive,
+the console's flash1, Memory Stick, IdStorage or regional configuration persist, and
+the game module named by LoadExec must hash to the original module the offline
+preparation decrypted. That module was prepared once as a relocatable AOT library at
+0x08804000 (`prepare-prx --vsh-set --umd`) and is mapped as the kernel's main module;
+no launch compiles anything. sceKernelExitGame reboots into the VSH the same way,
+with the firmware PRX libraries reused and vshmain receiving the arguments it passed
+to LoadExec. HOME currently reaches the game's exit callback directly, as in the
+direct game session; the original in-game HOME screen is not modelled yet.
 `PSP_NATIVE_TRACE_ALL_HLE` logs every HLE call with its first arguments, caller
 and result for firmware bring-up. For the savedata probe, supply `utility.prx` first,
 additional `--prx BASE PATH` pairs from the same F0, `--guest` with the

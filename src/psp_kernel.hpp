@@ -55,6 +55,13 @@ public:
     psprecomp::Runtime& machine;
     psprecomp::GuestMemory& memory;
     bool exited{};
+    // sceKernelLoadExecVSH* (loadexec+0x2384): the reboot the session supervisor performs once the machine
+    // stops. Fields follow loadexec+0x29A4's copy of SceKernelLoadExecVSHParam (args/argp, key defaulting
+    // to "game", vshmain arguments for the next VSH boot, configuration file).
+    struct LoadExecRequest {unsigned api{};std::string path,key,configuration;std::vector<std::uint8_t> arguments,vshmain_arguments;};
+    std::optional<LoadExecRequest> load_exec;
+    // sceIoDevctl(device, command) without buffers, for loadexec+0x21E0's boot device permission check.
+    std::function<std::int64_t(const std::string&,unsigned)> device_permission;
     bool interrupts_enabled{true};
     bool volatile_locked{};
     bool dispatch_enabled() const {return dispatch_enabled_;}

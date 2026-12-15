@@ -22,6 +22,8 @@ int main(){
         send(std::string(257,'1'));require(automation.sequence()==2);
         require(!send("3 0 128 128 0")&&automation.sequence()==3);
         const auto neutral=send("4 0 128 128 500");require(neutral&&!neutral->buttons&&neutral->x==128&&neutral->y==128);
+        // HOME is the system button: it reaches the special word, never the pad buttons.
+        const auto home=send("5 65536 128 128 200");require(home&&!home->buttons&&home->special==0x10000);
         std::filesystem::remove(path);now+=seconds(1);require(!automation.update(now));
         std::cout<<"Timed START/cross/axes, replay rejection, neutral release, malformed/oversized commands and timeout passed\n";return 0;
     }catch(const std::exception& error){std::filesystem::remove(path);std::cerr<<error.what()<<'\n';return 1;}

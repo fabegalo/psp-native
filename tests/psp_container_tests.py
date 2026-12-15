@@ -158,6 +158,26 @@ class Containers(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Invalid console settings'):
                 psp.console_settings(other, None)
 
+    def test_umd_game_module(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)):
+            iso = Path(tmp) / 'game.iso'
+            iso.write_bytes(b'synthetic disc')
+            with self.assertRaisesRegex(ValueError, 'Import this UMD first'):
+                psp.umd_game(iso)
+            module = Path(tmp) / 'entry.elf'
+            module.write_bytes(b'decrypted module')
+            record = dict(module=dict(path='PSP_GAME/SYSDIR/EBOOT.BIN', local_path=str(module),
+                                      sha256=hashlib.sha256(module.read_bytes()).hexdigest(),
+                                      preparation=dict(source_sha256='c' * 64)))
+            catalog = Path(tmp) / 'catalog'
+            catalog.mkdir()
+            psp.write_json(catalog / (hashlib.sha256(iso.read_bytes()).hexdigest() + '.json'), record)
+            # The LoadExec check compares the disc's original (encrypted) module with the preparation's source.
+            self.assertEqual(psp.umd_game(iso), (module, 'c' * 64))
+            module.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'no longer verifies'):
+                psp.umd_game(iso)
+
     def test_prx_cache_identity(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)):
             identity = dict(source='a'*64, abi=1, version='1.0.0', core='b'*64,
