@@ -256,6 +256,10 @@ target_link_libraries(ge_parallel_tests PRIVATE psp_runtime)
 add_test(NAME software_ge_parallel_equivalence COMMAND ge_parallel_tests)
 add_test(NAME software_ge_parallel_direct_reads COMMAND ge_parallel_tests)
 set_tests_properties(software_ge_parallel_direct_reads PROPERTIES ENVIRONMENT "PSP_NATIVE_GE_READS=direct")
+# Replays local GE list captures (PSP_NATIVE_GE_CAPTURE) for path/lane equivalence and timing; captures hold game
+# data, so they stay out of the repository and of ctest.
+add_executable(ge_replay tests/ge_replay.cpp)
+target_link_libraries(ge_replay PRIVATE psp_runtime)
 add_executable(ge_bilinear_tests tests/ge_bilinear_tests.cpp)
 target_link_libraries(ge_bilinear_tests PRIVATE psp_runtime)
 add_test(NAME ge_bilinear_split COMMAND ge_bilinear_tests)

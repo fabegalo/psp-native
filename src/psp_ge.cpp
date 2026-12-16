@@ -5,6 +5,8 @@
 #include <bit>
 #include <cmath>
 #include <sstream>
+#include <fstream>
+#include <string>
 #include <cstdlib>
 #include <string_view>
 #include <chrono>
@@ -13,6 +15,10 @@
 #endif
 
 namespace pspnative {
+struct GeServices::Capture {
+    std::string directory;std::uint64_t first{},count{};
+    bool active{};ReplayState state;std::vector<std::uint8_t> vram;std::array<std::uint64_t,6> counters{};
+};
 void skin(const float* bones,const float* weights,unsigned count,const std::array<float,3>& position,const std::array<float,3>& normal,
     std::array<float,3>& skinned_position,std::array<float,3>& skinned_normal){
 #if defined(_M_X64) || defined(__x86_64__)
@@ -169,7 +175,36 @@ GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads
         throw psprecomp::Error("Vulkan was requested but this build has no Vulkan backend");
 #endif
     }
+    if(const char* v=std::getenv("PSP_NATIVE_GE_CAPTURE")){
+        const std::string setting=v;const auto a=setting.find('|'),b=setting.find('|',a==std::string::npos?a:a+1);
+        if(a==std::string::npos||b==std::string::npos)throw psprecomp::Error("PSP_NATIVE_GE_CAPTURE must be directory|first list|count");
+        capture_=std::make_unique<Capture>();capture_->directory=setting.substr(0,a);capture_->first=std::stoull(setting.substr(a+1,b-a-1));capture_->count=std::stoull(setting.substr(b+1));
+    }
     if(threaded_)thread_=std::thread([this]{run();});
+}
+void GeServices::capture_start(unsigned pc){
+    auto& c=*capture_;if(completed_lists<c.first||completed_lists>=c.first+c.count)return;
+    auto& s=c.state;s.registers=registers_;s.matrices=matrices_;s.palette=palette_;s.vertex_address=vertex_address_;s.index_address=index_address_;s.pc=pc;
+    s.translation_width=kernel_.memory.vram_translation_width();s.carry_u=carry_.u;s.carry_v=carry_.v;s.carry_normal=carry_.normal;s.zero_normal_sign=zero_normal_sign_;
+    c.vram=kernel_.memory.vram_bytes();c.counters={commands,draws,triangles,pixels,colored_pixels,fragment_inputs};c.active=true;
+}
+void GeServices::capture_end(){
+    auto& c=*capture_;if(!c.active)return;c.active=false;
+    const std::array<std::uint64_t,6> now{commands,draws,triangles,pixels,colored_pixels,fragment_inputs};
+    for(unsigned i=0;i<now.size();++i)c.counters[i]=now[i]-c.counters[i];
+    std::vector<std::uint8_t> ram(kernel_.memory.size());kernel_.memory.device_copy_out(0x08000000,ram);
+    const auto& vram=kernel_.memory.vram_bytes();
+    std::ofstream out(c.directory+"/list-"+std::to_string(completed_lists-1)+".gecap",std::ios::binary);
+    auto put=[&](const void* p,std::size_t n){out.write(static_cast<const char*>(p),std::streamsize(n));};
+    const std::uint32_t header[]={0x50414347u,1u,unsigned(sizeof(ReplayState)),unsigned(vram.size()),unsigned(ram.size())};
+    put(header,sizeof header);put(&c.state,sizeof c.state);put(c.counters.data(),sizeof c.counters);put(c.vram.data(),c.vram.size());put(vram.data(),vram.size());put(ram.data(),ram.size());
+    if(!out)throw psprecomp::Error("GE capture write failed");
+}
+void GeServices::restore(const ReplayState& s){
+    std::lock_guard lock(mutex_);if(!queue_.empty())throw psprecomp::Error("GE replay state needs an idle GE");
+    registers_=s.registers;matrices_=s.matrices;palette_=s.palette;palette_dirty_bytes_=unsigned(palette_.size());decoded_palette_format_=UINT32_MAX;
+    vertex_address_=s.vertex_address;index_address_=s.index_address;offset_=0;carry_.u=s.carry_u;carry_.v=s.carry_v;carry_.normal=s.carry_normal;
+    zero_normal_sign_=s.zero_normal_sign;vertex_layout_={};kernel_.memory.set_vram_translation_width(s.translation_width);
 }
 GeServices::~GeServices() {
     if(!thread_.joinable())return;
@@ -249,7 +284,7 @@ bool GeServices::execute(unsigned budget) {
         if(!front){std::lock_guard lock(mutex_);if(queue_.empty())break;front=&lists_.at(queue_.front());}
         auto& list=*front;
         if(list.paused.load(std::memory_order_relaxed)){std::lock_guard lock(mutex_);if(list.paused){list.status=4;break;}}
-        if(!list.started){offset_=0;list.started=true;}
+        if(!list.started){offset_=0;list.started=true;if(capture_)capture_start(list.pc);}
         // Acquire: the guest wrote the commands below a new stall address before publishing it.
         const auto stall=list.stall.load(std::memory_order_acquire);
         if(stall&&list.pc==stall){list.status=3;++stall_breaks;break;}
@@ -282,6 +317,7 @@ bool GeServices::execute(unsigned budget) {
                 if(list.finished&&callbacks_.contains(list.callback)){const auto& cb=callbacks_.at(list.callback);if(cb.finish){callbacks_pending_.push_back({cb.finish,list.finish,cb.finish_arg,cb.gp,queue_.front()});list.callback_pending=true;attention_=true;}}
                 queue_.pop_front();front=nullptr;
             }
+            if(capture_)capture_end();
             if(threaded_)Kernel::wake_idle();
             break;
         }

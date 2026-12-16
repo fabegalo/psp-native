@@ -75,7 +75,19 @@ public:
     bool busy()const{if(threaded_||queue_.empty())return false;const auto& list=lists_.at(queue_.front());return !list.paused&&!(list.stall&&list.pc==list.stall);}
     void toggle_parallel(){parallel_enabled_=!parallel_enabled_;}
     unsigned raster_lanes() const {return workers_?workers_->lanes():1;}
+    // GE state as a list starts, for local list captures (PSP_NATIVE_GE_CAPTURE=directory|first list|count) that
+    // tests/ge_replay.cpp replays; captures hold game data and stay local diagnostics, never in Git or releases.
+    struct ReplayState {
+        std::array<unsigned,256> registers{};std::array<float,148> matrices{};std::array<std::uint8_t,1024> palette{};
+        unsigned vertex_address{},index_address{},pc{},translation_width{};float carry_u{},carry_v{};std::array<float,3> carry_normal{};float zero_normal_sign{1};
+    };
+    // Replay only: an idle GE takes a captured state before its list is enqueued.
+    void restore(const ReplayState& state);
 private:
+    struct Capture;
+    std::unique_ptr<Capture> capture_;
+    void capture_start(unsigned pc);
+    void capture_end();
     // The guest thread writes stall, status and paused (under mutex_); the executing thread owns the rest once queued.
     struct List {unsigned pc{},callback{},finish{};std::atomic<unsigned> stall{},status{1};bool finished{},started{},callback_pending{};std::atomic<bool> paused{};std::vector<std::pair<unsigned,unsigned>> stack;};
     struct Callback {unsigned signal{},signal_arg{},finish{},finish_arg{},gp{};};
