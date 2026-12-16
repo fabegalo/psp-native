@@ -597,7 +597,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
         // A device copy moves with the draw; a live run stays where it is, and transfers that meet it land the draw first.
         const std::size_t run_bytes=std::size_t(index_kind?highest-lowest+1:count)*run_stride;
         const bool copied=run&&run==vertex_snapshot_.data();
-        if(copied){d.bytes.assign(run,run+run_bytes);run=d.bytes.data();}
+        if(copied){if(vertex_snapshot_.size()==run_bytes)d.bytes.swap(vertex_snapshot_);else d.bytes.assign(run,run+run_bytes);run=d.bytes.data();}
         d.registers=registers_;std::copy(matrices_.begin()+matrices_from,matrices_.end(),d.matrices.begin()+matrices_from);d.layout=layout;d.carry=carry_;d.run=run;d.run_stride=run_stride;d.lowest=index_kind?lowest:0;d.type=type;d.count=count;
         if(index_kind)d.indices.assign(indices.begin(),indices.begin()+count);else d.indices.clear();
         // The next draw carries this one's last decoded uv/normal.
