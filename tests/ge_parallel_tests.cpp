@@ -325,6 +325,7 @@ std::vector<std::uint8_t> batch_hazards(unsigned lanes,std::uint64_t& parallel,b
 // A GE transfer lands queued rows first only when it meets them: an earlier sprite keeps the texture the transfer
 // then replaces, a deferred triangle keeps the vertices it overwrites, and a disjoint copy leaves the batch queued.
 // Direct reads leave deferred triangles their live vertices; checked reads give them a device copy taken at their place.
+// A last transfer writes the list's next commands.
 std::vector<std::uint8_t> transfer_hazards(unsigned lanes,const char* reads="direct",bool threaded=false){
 #ifdef _WIN32
     _putenv_s("PSP_NATIVE_GE_READS",reads);
@@ -367,13 +368,21 @@ std::vector<std::uint8_t> transfer_hazards(unsigned lanes,const char* reads="dir
     command(0x1e,0);command(0x12,0x80011c);command(1,triangle&0xffffff);command(4,(3<<16)|3);  // deferred with direct reads
     copy(zeros,64,triangle,64,9,1);                             // overwrites its three vertices
     copy(moved,64,placed,64,9,1);command(1,placed&0xffffff);command(4,(3<<16)|3);  // a draw whose vertices a transfer just wrote
+    // A transfer writes the list's next two commands (NOPs until then): a vertex address and a triangle the GE must read
+    // as written, also when checked reads copied the commands ahead before the transfer.
+    constexpr unsigned patch=0x08A40000,drawn=0x08A50000;
+    const unsigned drawn_corners[3][2]{{200,150},{264,150},{200,214}};
+    for(unsigned i=0;i<3;++i){memory.device_store32(drawn+i*12,0xff13579b);memory.device_store16(drawn+i*12+4,drawn_corners[i][0]);memory.device_store16(drawn+i*12+6,drawn_corners[i][1]);memory.device_store16(drawn+i*12+8,0);memory.device_store16(drawn+i*12+10,0);}
+    memory.device_store32(patch,(1u<<24)|(drawn&0xffffff));memory.device_store32(patch+4,(4u<<24)|(3<<16)|3);
+    while(cursor&15)command(0,0);
+    copy(patch,64,cursor+32,64,2,1);command(0,0);command(0,0);
     command(15,0);command(12,0);
     auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
     memory.dcache_range(list,cursor-list,true,false);runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);require(!runtime.stopped());if(threaded)ge.drain();else ge.pump();
     // Without a stencil test the 8888 alpha (stencil) bits keep the cleared destination's zero.
     require(memory.device_load32(vram+20*row+20*4)==(old_texel&0xffffff)&&memory.device_load32(vram+20*row+120*4)==(new_texel&0xffffff));
-    require(memory.device_load32(vram+410*row+10*4)==new_texel&&memory.device_load32(vram+110*row+310*4)==0x445566&&(lanes==1||ge.deferred_draws==2));
-    require(memory.device_load32(vram+10*row+410*4)==0x778899);
+    require(memory.device_load32(vram+410*row+10*4)==new_texel&&memory.device_load32(vram+110*row+310*4)==0x445566&&(lanes==1||ge.deferred_draws==3));
+    require(memory.device_load32(vram+10*row+410*4)==0x778899&&memory.device_load32(vram+170*row+210*4)==0x13579b);
     std::vector<std::uint8_t> image_bytes(0x200000);memory.device_copy_out(vram,image_bytes);return image_bytes;
 }
 // One list over twice the GE thread's 4096-command pacing budget: thousands of overlapping blended sprites and
