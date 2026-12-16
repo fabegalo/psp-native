@@ -103,7 +103,7 @@ void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,
     else if(depth&&!batch_layout_[3]){batch_layout_[3]=layout[3];batch_layout_[4]=layout[4];}
     batch_color_=hull(batch_color_,color);batch_depth_=hull(batch_depth_,depth_rows);batch_textures_=hull(batch_textures_,texture);
     if(deferred)batch_vertices_=hull(batch_vertices_,deferred_vertices_);
-    if(deferred)++deferred_used_[arena_];
+    if(deferred)deferred_[arena_][deferred_used_[arena_]++].job=batch_.size();
     else {batch_first_=std::min(batch_first_,first);batch_last_=std::max(batch_last_,last);batch_work_+=work;}
     batch_.push_back(job);
 #ifdef PSP_NATIVE_VULKAN
@@ -119,8 +119,8 @@ void GeServices::run_jobs(void* jobs,int begin,int end,RasterCounters& counts){
     // Lanes claim row chunks of a whole batch; within each row, jobs keep primitive order.
     for(auto& job:*static_cast<std::vector<RasterJob>*>(jobs)){const int first=std::max(begin,job.first),last=std::min(end,job.last);if(first<last)job.call(job.body,first,last,counts);}
 }
-RasterWorkers::Prelude GeServices::geometry_prelude(unsigned arena){
-    geometry_arena_=arena;geometry_first_=deferred_pending_[arena];geometry_count_=deferred_used_[arena]-geometry_first_;
+RasterWorkers::Prelude GeServices::geometry_prelude(unsigned arena,std::vector<RasterJob>* jobs){
+    geometry_arena_=arena;geometry_first_=deferred_pending_[arena];geometry_count_=deferred_used_[arena]-geometry_first_;geometry_batch_=jobs;
     return {int(geometry_count_),this,geometry_jobs,geometry_rows};
 }
 void GeServices::start_raster(){
@@ -128,7 +128,7 @@ void GeServices::start_raster(){
     running_.swap(batch_);running_color_=batch_color_;running_depth_=batch_depth_;running_textures_=batch_textures_;running_vertices_=batch_vertices_;batch_color_=batch_depth_=batch_textures_=batch_vertices_={};
     running_arena_=arena_;++parallel_jobs;arena_^=1;
     // The lanes transform the batch's deferred draws, then rasterize its rows, while this thread decodes on.
-    workers_->start(batch_first_,batch_last_,&running_,run_jobs,geometry_prelude(running_arena_));
+    workers_->start(batch_first_,batch_last_,&running_,run_jobs,geometry_prelude(running_arena_,&running_));
 }
 void GeServices::land_running(){
     if(running_.empty())return;
@@ -155,7 +155,7 @@ void GeServices::flush_raster(){
 #ifdef PSP_NATIVE_VULKAN
             if(compute_&&pending==jobs.size()&&pending>=4){
                 if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
-                auto prelude=geometry_prelude(arena_);
+                auto prelude=geometry_prelude(arena_,nullptr);
                 prelude.rows=nullptr;
                 workers_->run(0,0,&jobs,run_jobs,prelude);
                 const auto rows=finish_geometry(arena_);
@@ -169,10 +169,10 @@ void GeServices::flush_raster(){
 #endif
             if(pending>=4){
                 if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
-                ++parallel_jobs;counts=workers_->run(batch_first_,batch_last_,&jobs,run_jobs,geometry_prelude(arena_));parallel_pixels+=counts.pixels;
+                ++parallel_jobs;counts=workers_->run(batch_first_,batch_last_,&jobs,run_jobs,geometry_prelude(arena_,&jobs));parallel_pixels+=counts.pixels;
                 finish_geometry(arena_);
             }else{
-                if(pending){RasterCounters unused;geometry_prelude(arena_);geometry_jobs(this,0,int(pending),unused);const auto rows=finish_geometry(arena_);
+                if(pending){RasterCounters unused;geometry_prelude(arena_,&jobs);geometry_jobs(this,0,int(pending),unused);narrow_deferred_rows();const auto rows=finish_geometry(arena_);
                     batch_first_=std::min(batch_first_,rows.y0);batch_last_=std::max(batch_last_,rows.y1);batch_work_+=rows.work;}
                 if(std::int64_t(batch_last_)-batch_first_>=8&&batch_work_>=4096){
                     if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);

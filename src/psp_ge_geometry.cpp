@@ -55,7 +55,7 @@ std::array<int,4> scissor(const unsigned* r){
 }
 GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned type,unsigned count,const std::uint16_t* indices,const std::uint8_t* run,unsigned run_stride,
     unsigned lowest,unsigned vertex_address,Scratch& s,std::vector<RasterTriangle>& out,std::uint64_t& triangle_count,std::uint64_t& culled,
-    std::vector<RasterLine>* lines,const Vertex* mesh) {
+    std::vector<RasterLine>* lines,const Vertex* mesh,std::vector<std::uint32_t>* rows) {
     const unsigned* r=c.r;
     const bool through=r[0x12]&(1u<<23),textured=!(r[0xd3]&1)&&(r[0x1e]&1);
     const bool fogged=!through&&(r[0x1f]&1);
@@ -193,7 +193,7 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
             const int x1=std::min(max_x,int(std::ceil((std::max(a.x,std::max(b.x,d.x))-8)/16.0))),y1=std::min(max_y,int(std::ceil((std::max(a.y,std::max(b.y,d.y))-8)/16.0)));
             const auto filter=r[0xc6];if(textured&&!supported_filter(filter,r[0xc2]))fail(c,"GE mipmapped triangle filtering requires implementation");
             if(x0>=x1||y0>=y1)continue;
-            out.push_back({a,b,d,area,{x0,y0,x1,y1},v2.color,v2.secondary});bounds.work+=std::uint64_t(x1-x0)*(y1-y0);
+            out.push_back({a,b,d,area,{x0,y0,x1,y1},v2.color,v2.secondary});if(rows)rows->push_back(packed_rows(y0,y1));bounds.work+=std::uint64_t(x1-x0)*(y1-y0);
             bounds.x0=std::min(bounds.x0,x0);bounds.y0=std::min(bounds.y0,y0);bounds.x1=std::max(bounds.x1,x1);bounds.y1=std::max(bounds.y1,y1);
         }
     };
@@ -234,16 +234,27 @@ void GeServices::geometry_jobs(void* context,int begin,int end,RasterCounters&){
     auto& draws=self.deferred_[self.geometry_arena_];
     for(int i=begin;i<end;++i){
         auto& d=draws[self.geometry_first_+i];auto carry=d.carry;
-        d.triangles.clear();d.triangle_count=d.culled=0;
+        d.triangles.clear();d.rows.clear();d.triangle_count=d.culled=0;
         d.bounds=self.build({d.registers.data(),d.matrices.data(),d.layout,false},carry,d.type,d.count,d.indices.empty()?nullptr:d.indices.data(),
-            d.run,d.run_stride,d.lowest,0,scratch,d.triangles,d.triangle_count,d.culled);
+            d.run,d.run_stride,d.lowest,0,scratch,d.triangles,d.triangle_count,d.culled,nullptr,nullptr,&d.rows);
     }
 }
 void GeServices::geometry_rows(void* context,int& first,int& last){
     // Rows of the transformed draws join those of the batch's other jobs; an empty union rasterizes nothing.
-    const auto& self=*static_cast<const GeServices*>(context);const auto& draws=self.deferred_[self.geometry_arena_];
+    auto& self=*static_cast<GeServices*>(context);const auto& draws=self.deferred_[self.geometry_arena_];
     for(std::size_t i=0;i<self.geometry_count_;++i){const auto& d=draws[self.geometry_first_+i];if(!d.triangles.empty()){first=std::min(first,d.bounds.y0);last=std::max(last,d.bounds.y1);}}
     if(first>=last)first=last=0;
+    self.narrow_deferred_rows();
+}
+void GeServices::narrow_deferred_rows(){
+    // A deferred job covered its scissor rows until its geometry was known; rows outside its triangles' hull draw
+    // nothing, so the lanes skip the job there instead of scanning its triangles.
+    if(!geometry_batch_)return;
+    auto& jobs=*geometry_batch_;const auto& draws=deferred_[geometry_arena_];
+    for(std::size_t i=0;i<geometry_count_;++i){
+        const auto& d=draws[geometry_first_+i];auto& job=jobs[d.job];
+        if(d.triangles.empty())job.first=job.last=0;else{job.first=std::max(job.first,d.bounds.y0);job.last=std::min(job.last,d.bounds.y1);}
+    }
 }
 GeServices::Bounds GeServices::finish_geometry(unsigned arena){
     Bounds rows{0,INT_MAX,0,INT_MIN,0};
@@ -446,10 +457,13 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
     const bool derivatives=textured&&((filter^(filter>>8))&1);
     const std::pair<float,float> behind_q{float((1u<<(registers_[0xb8]&15))-1),float((1u<<((registers_[0xb8]>>8)&15))-1)};
     // Rasterizes triangles [first_triangle, last_triangle) of `arena` (clamped to the ones it holds when the job runs).
-    auto body=[&](const std::vector<RasterTriangle>* arena,std::size_t first_triangle,std::size_t last_triangle){
+    auto body=[&](const std::vector<RasterTriangle>* arena,const std::vector<std::uint32_t>* arena_rows,std::size_t first_triangle,std::size_t last_triangle){
         return [=,this,fragments=fragment_state(),textures=texture_state()](int first,int last,RasterCounters& counts){
         const auto end=std::min(last_triangle,arena->size());
+        const auto* rows=arena_rows->data();
         for(auto index=first_triangle;index<end;++index){
+            // Packed rows: a triangle meets [first, last) when its first row is below last and its end above first.
+            if(const auto packed=rows[index];int(packed&0xffff)>=last||int(packed>>16)<=first)continue;
             const auto& item=(*arena)[index];
             const auto& a=item.a;const auto& b=item.b;const auto& c=item.c;const auto area=item.area;
             const auto [x0,y0,x1,y1]=item.bounds;
@@ -526,7 +540,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
         }
         if(!index_kind)vertex_address_+=count*run_stride;
         deferred_vertices_=copied?Span{}:Span{reinterpret_cast<std::uintptr_t>(run),reinterpret_cast<std::uintptr_t>(run)+run_bytes};
-        ++deferred_draws;queue(min_y,max_y,min_x,max_x,0,body(&d.triangles,0,SIZE_MAX),true);
+        ++deferred_draws;queue(min_y,max_y,min_x,max_x,0,body(&d.triangles,&d.rows,0,SIZE_MAX),true);
         return;
     }
     if(type<3){
@@ -542,12 +556,13 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
         return;
     }
     // Scratch storage reused across draws; batched triangles stay in the arena of their batch until it rasterizes.
-    static thread_local std::array<std::vector<RasterTriangle>,2> triangle_arenas;auto& triangle_arena=triangle_arenas[arena_];if(batch_.empty())triangle_arena.clear();
+    static thread_local std::array<std::vector<RasterTriangle>,2> triangle_arenas;auto& triangle_arena=triangle_arenas[arena_];
+    static thread_local std::array<std::vector<std::uint32_t>,2> row_arenas;auto& row_arena=row_arenas[arena_];if(batch_.empty()){triangle_arena.clear();row_arena.clear();}
     const auto first_triangle=triangle_arena.size();
-    const auto bounds=build(live,carry_,type,count,index_kind?indices.data():nullptr,run,run_stride,index_kind?lowest:0,vertex_address_,*serial_scratch_,triangle_arena,triangles,culled_triangles,nullptr,mesh);
+    const auto bounds=build(live,carry_,type,count,index_kind?indices.data():nullptr,run,run_stride,index_kind?lowest:0,vertex_address_,*serial_scratch_,triangle_arena,triangles,culled_triangles,nullptr,mesh,&row_arena);
     if(!index_kind&&count)vertex_address_+=count*run_stride;
     const auto last_triangle=triangle_arena.size();if(last_triangle==first_triangle)return;
-    raster_rows(bounds.y0,bounds.y1,bounds.x0,bounds.x1,body(&triangle_arena,first_triangle,last_triangle),bounds.work);
+    raster_rows(bounds.y0,bounds.y1,bounds.x0,bounds.x1,body(&triangle_arena,&row_arena,first_triangle,last_triangle),bounds.work);
 }
 // Pixels of a line follow the diamond-exit rule, as the PPSSPP reference describes it from hardware probes: a pixel
 // is lit when the segment meets its diamond (|ox|+|oy|<8 subpixels from the center; boundary points only with a

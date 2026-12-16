@@ -191,7 +191,10 @@ private:
     // referenced vertex from index `lowest` on.
     Bounds build(const DrawContext& c,Carry& carry,unsigned type,unsigned count,const std::uint16_t* indices,const std::uint8_t* run,unsigned run_stride,
         unsigned lowest,unsigned vertex_address,Scratch& scratch,std::vector<RasterTriangle>& out,std::uint64_t& triangle_count,std::uint64_t& culled,
-        std::vector<RasterLine>* lines=nullptr,const Vertex* mesh=nullptr);
+        std::vector<RasterLine>* lines=nullptr,const Vertex* mesh=nullptr,std::vector<std::uint32_t>* rows=nullptr);
+    // Row range of each triangle a draw keeps, packed first|last<<16 beside its triangles: a lane job scans these words
+    // and reads a triangle only when its rows meet the job's, in primitive order.
+    static std::uint32_t packed_rows(int first,int last){return std::uint32_t(first)|std::uint32_t(last)<<16;}
     // A batched draw whose geometry the lanes compute when its batch starts or flushes.
     struct DeferredDraw {
 #ifdef PSP_NATIVE_VULKAN
@@ -201,13 +204,14 @@ private:
         std::array<unsigned,256> registers;std::array<float,148> matrices;VertexLayout layout;Carry carry;
         const std::uint8_t* run{};unsigned run_stride{},lowest{},type{},count{};
         std::vector<std::uint8_t> bytes;  // the draw's own copy of a checked run
-        std::vector<std::uint16_t> indices;std::vector<RasterTriangle> triangles;std::uint64_t triangle_count{},culled{};Bounds bounds{};
+        std::vector<std::uint16_t> indices;std::vector<RasterTriangle> triangles;std::vector<std::uint32_t> rows;std::uint64_t triangle_count{},culled{};Bounds bounds{};
+        std::size_t job{};  // index of its raster job in the batch, whose rows narrow to the draw's once known
     };
     // Like triangles, deferred draws live in the arena of their batch; [pending, used) still need geometry.
     std::array<std::deque<DeferredDraw>,2> deferred_;std::array<std::size_t,2> deferred_used_{},deferred_pending_{};
+    struct RasterJob;
 #ifdef PSP_NATIVE_VULKAN
     struct Compute;
-    struct RasterJob;
     std::shared_ptr<Compute> compute_;
     void init_compute();
     bool compute_batch(std::vector<RasterJob>& jobs,RasterCounters& counts);
@@ -216,7 +220,7 @@ private:
     static void geometry_jobs(void* context,int begin,int end,RasterCounters&);
     static void geometry_rows(void* context,int& first,int& last);
     // The pending draws of `arena` as the first phase of a lane job.
-    RasterWorkers::Prelude geometry_prelude(unsigned arena);
+    RasterWorkers::Prelude geometry_prelude(unsigned arena,std::vector<RasterJob>* jobs);
     // Adds the computed draws' triangle counters and returns their row hull and raster work; marks them done.
     Bounds finish_geometry(unsigned arena);
     float zero_normal_sign_{1};
@@ -232,6 +236,8 @@ private:
     // Batched bodies live in the arena of their batch (like its triangles) until it lands; they are trivially
     // destructible, so resetting the arena releases them.
     struct RasterJob {int first{},last{};void(*call)(const void*,int,int,RasterCounters&){};const void* body{};};
+    std::vector<RasterJob>* geometry_batch_{};  // the batch of the draws geometry_jobs() indexes
+    void narrow_deferred_rows();  // each of their jobs takes the rows of its transformed draw
     struct BodyArena {
         static constexpr std::size_t capacity=1<<16;
         std::vector<std::unique_ptr<std::byte[]>> chunks;std::size_t chunk{},used{};
