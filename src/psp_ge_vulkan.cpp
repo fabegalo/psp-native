@@ -66,6 +66,9 @@ struct GeServices::Compute {
     bool timing=std::getenv("PSP_NATIVE_VK_TIMES")!=nullptr;
     Clock::time_point since=Clock::now();
     double pack_ms{},dispatch_ms{},write_ms{};
+    // With timing: host recording, submission and fence wait, and GPU timestamps around upload, shader and download.
+    double record_ms{},submit_ms{},wait_ms{},gpu_upload_ms{},gpu_shader_ms{},gpu_download_ms{};
+    vk::UniqueQueryPool stamps;double tick_ns{};
     unsigned calls{},words_sent{},tiles_sent{};
 
     Compute(){
@@ -105,6 +108,7 @@ struct GeServices::Compute {
         commands=d.createCommandPoolUnique({vk::CommandPoolCreateFlagBits::eResetCommandBuffer,q});
         cmd=d.allocateCommandBuffers({*commands,vk::CommandBufferLevel::ePrimary,1})[0];
         fence=d.createFenceUnique({});
+        if(timing){stamps=d.createQueryPoolUnique({{},vk::QueryType::eTimestamp,4});tick_ns=gpu.getProperties().limits.timestampPeriod;}
         std::cout<<"Vulkan GE: "<<gpu.getProperties().deviceName.data()<<" verify="<<verify<<'\n';
     }
     ~Compute(){
@@ -117,22 +121,38 @@ struct GeServices::Compute {
             vk::MemoryBarrier m(from,to);
             cmd.pipelineBarrier(before,after,{},m,{},{});
         };
+        using Ms=std::chrono::duration<double,std::milli>;
+        const auto t0=Clock::now();
         cmd.begin({vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+        if(timing){cmd.resetQueryPool(*stamps,0,4);cmd.writeTimestamp(S::eTopOfPipe,*stamps,0);}
         cmd.copyBuffer(*upload.handle,*input.handle,vk::BufferCopy{0,0,words*4});
         barrier(S::eTransfer,S::eComputeShader,A::eTransferWrite,A::eShaderRead);
+        if(timing)cmd.writeTimestamp(S::eTransfer,*stamps,1);
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute,*pipeline);
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute,*layout,0,descriptors,{});
         cmd.dispatch(tiles,1,1);
         barrier(S::eComputeShader,S::eTransfer,A::eShaderWrite,A::eTransferRead);
+        if(timing)cmd.writeTimestamp(S::eComputeShader,*stamps,2);
         cmd.copyBuffer(*output.handle,*download.handle,vk::BufferCopy{0,0,tiles*tile_words*4});
         barrier(S::eTransfer,S::eHost,A::eTransferWrite,A::eHostRead);
+        if(timing)cmd.writeTimestamp(S::eTransfer,*stamps,3);
         cmd.end();
         device->resetFences(*fence);
         vk::SubmitInfo sub;sub.setCommandBuffers(cmd);
+        const auto t1=Clock::now();
         queue.submit(sub,*fence);
+        const auto t2=Clock::now();
         if(device->waitForFences(*fence,true,5000000000ULL)!=vk::Result::eSuccess){
             device->waitIdle();
             throw psprecomp::Error("Vulkan GE dispatch timed out");
+        }
+        if(timing){
+            const auto t3=Clock::now();
+            record_ms+=Ms(t1-t0).count();submit_ms+=Ms(t2-t1).count();wait_ms+=Ms(t3-t2).count();
+            std::uint64_t ticks[4]{};
+            if(device->getQueryPoolResults(*stamps,0,4,sizeof(ticks),ticks,8,vk::QueryResultFlagBits::e64)==vk::Result::eSuccess){
+                gpu_upload_ms+=double(ticks[1]-ticks[0])*tick_ns/1e6;gpu_shader_ms+=double(ticks[2]-ticks[1])*tick_ns/1e6;gpu_download_ms+=double(ticks[3]-ticks[2])*tick_ns/1e6;
+            }
         }
     }
 };
@@ -304,9 +324,12 @@ bool GeServices::compute_batch(std::vector<RasterJob>& jobs,RasterCounters& coun
         ++gpu.calls;gpu.words_sent+=used;gpu.tiles_sent+=tiles;
         if(done-gpu.since>=std::chrono::seconds(1)){
             std::cout<<"Vulkan GE: calls="<<gpu.calls<<" pack="<<gpu.pack_ms<<" dispatch="<<gpu.dispatch_ms
+                     <<" (record="<<gpu.record_ms<<" submit="<<gpu.submit_ms<<" wait="<<gpu.wait_ms<<"; gpu upload="<<gpu.gpu_upload_ms
+                     <<" shader="<<gpu.gpu_shader_ms<<" download="<<gpu.gpu_download_ms<<")"
                      <<" write="<<gpu.write_ms<<" upload_MB="<<gpu.words_sent/250000.0<<" tiles="<<gpu.tiles_sent
                      <<" rejects="<<gpu.rejected<<'\n';
             gpu.pack_ms=gpu.dispatch_ms=gpu.write_ms=0;gpu.calls=gpu.words_sent=gpu.tiles_sent=0;gpu.since=done;
+            gpu.record_ms=gpu.submit_ms=gpu.wait_ms=gpu.gpu_upload_ms=gpu.gpu_shader_ms=gpu.gpu_download_ms=0;
         }
     }
     return true;
