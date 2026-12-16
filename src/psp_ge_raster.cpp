@@ -262,6 +262,15 @@ unsigned GeServices::texture(const TextureState& s,float u,float v,bool linear) 
         const unsigned a=column(x0),b=column(x1);
         std::memcpy(&t0,s.direct+r0+a,4);std::memcpy(&t1,s.direct+r0+b,4);
         std::memcpy(&t2,s.direct+r1+a,4);std::memcpy(&t3,s.direct+r1+b,4);
+    }else if(s.direct&&s.format==4&&(s.mode&0x1ffffc)==0xff00&&s.palette_size>=256){
+        // 4-bit indices: texel x is the low (even x) or high nibble of byte x/2, the decoded entry itself.
+        auto column=[&](unsigned i){const unsigned b=i/2;return s.swizzle?(b/16)*128+(b&15):b;};
+        auto entry=[&](unsigned r,unsigned i){return s.palette[(s.direct[r+column(i)]>>((i&1)*4))&15];};
+        t0=entry(r0,x0);t1=entry(r0,x1);t2=entry(r1,x0);t3=entry(r1,x1);
+    }else if(s.direct&&s.format<3){
+        auto column=[&](unsigned i){const unsigned b=i*2;return s.swizzle?(b/16)*128+(b&15):b;};
+        auto load=[&](unsigned r,unsigned i){std::uint16_t half;std::memcpy(&half,s.direct+r+column(i),2);return rgba_from_pixel(half,s.format);};
+        t0=load(r0,x0);t1=load(r0,x1);t2=load(r1,x0);t3=load(r1,x1);
     }else{
         t0=texel(s,r0,x0);t1=texel(s,r0,x1);t2=texel(s,r1,x0);t3=texel(s,r1,x1);
     }
