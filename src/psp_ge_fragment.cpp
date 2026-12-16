@@ -5,6 +5,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
 
 namespace pspnative {
 namespace {
@@ -51,8 +54,107 @@ GeServices::FragmentState GeServices::fragment_state() const {
         s.write_mask=((clear&0x100)?0:s.rgb_bits)|((clear&0x200)?0:s.stencil_max<<s.stencil_shift);
     }
     for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x){int dither=(registers_[0xe2+y]>>(x*4))&15;if(dither&8)dither-=16;s.dither_offsets[y*4+x]=dither;}
+    // Depth through a translated mirror (prepare_raster_memory keeps the view inside one 2 MiB image): its translation
+    // width cannot change while lists execute (translation_mutex_), so the eDRAM byte of each depth word is computed here.
+    if(!s.depth&&depth_memory_.size&&direct_memory_){
+        s.edram=kernel_.memory.raw_pointer(0x44000000u,0x200000u);s.translation=kernel_.memory.vram_translation_width();
+    }
+    const auto valid=[](unsigned op){return (op&7)<=5;};
+    const bool stencil_ops=!s.stencil_test||(valid(s.stencil_ops)&&valid(s.stencil_ops>>8)&&valid(s.stencil_ops>>16));
+    s.fast=s.format==3&&s.color&&s.width&&!s.logic&&!s.dither&&(!s.blend||((s.blend_register>>8)&7)<=5)&&stencil_ops
+        &&(!s.depth_test||(s.depth_width&&(s.depth||s.edram)));
     return s;
 }
+GeServices::Fragment GeServices::fragment_function(const FragmentState& s){
+    if(!s.fast)return &GeServices::fragment;
+    if(s.blend)return s.depth_test?&GeServices::fragment32<true,true>:&GeServices::fragment32<true,false>;
+    return s.depth_test?&GeServices::fragment32<false,true>:&GeServices::fragment32<false,false>;
+}
+template<bool Blend,bool DepthTest>
+void GeServices::fragment32(const FragmentState& s,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog){
+    ++counts.inputs;if(color&0xffffff)++counts.colored_inputs;
+    if(s.color_test){
+        const auto a=color&s.color_mask;
+        if(s.color_fn==0||(s.color_fn==2&&a!=s.color_ref)||(s.color_fn==3&&a==s.color_ref))return;
+    }
+    const auto alpha=color>>24,alpha_test=s.alpha_test_register;
+    if(s.alpha_test&&!compare(alpha_test,alpha&((alpha_test>>16)&255),(alpha_test>>8)&((alpha_test>>16)&255)))return;
+    if(!finite(z))throw psprecomp::Error("Invalid GE fragment framebuffer/depth");
+    const auto pixel=y*s.width+x;
+    std::uint8_t* const live=s.color+std::size_t(pixel)*4;
+    std::uint32_t old;std::memcpy(&old,live,4);
+    // 8888 keeps its eight stencil bits in the alpha byte.
+    const unsigned stencil=old>>24,protect=s.stencil_protected;
+    const auto updated=[stencil,protect,&s](unsigned operation){
+        unsigned next=stencil;
+        switch(operation&7){case 0:break;case 1:next=0;break;case 2:next=s.stencil_ref;break;case 3:next=stencil^255u;break;case 4:next=std::min(stencil+1,255u);break;default:next=stencil?stencil-1:0;break;}
+        return ((next&~protect)|(stencil&protect))&255u;
+    };
+    if(s.stencil_test&&!compare(s.stencil_test_register,s.stencil_ref&s.stencil_mask,stencil&s.stencil_mask)){
+        const std::uint32_t word=(old&0x00ffffffu)|(updated(s.stencil_ops)<<24);std::memcpy(live,&word,4);return;
+    }
+    const auto depth=static_cast<unsigned>(std::min(std::max(z,0.0f),65535.0f));
+    std::uint8_t* depth_live=nullptr;
+    if constexpr(DepthTest){
+        const auto depth_pixel=y*s.depth_width+x;
+        depth_live=s.depth?s.depth+std::size_t(depth_pixel)*2:s.edram+edram_offset(s.depth_base+depth_pixel*2,s.translation);
+        std::uint16_t stored;std::memcpy(&stored,depth_live,2);
+        if(!compare(s.depth_fn,depth,stored)){
+            if(s.stencil_test){const std::uint32_t word=(old&0x00ffffffu)|(updated(s.stencil_ops>>8)<<24);std::memcpy(live,&word,4);}
+            return;
+        }
+    }
+    if(fog<255){
+        unsigned mixed=color&0xff000000;
+        for(unsigned shift=0;shift<24;shift+=8)mixed|=((((color>>shift)&255)*fog+((s.fog_color>>shift)&255)*(255-fog))/255)<<shift;
+        color=mixed;
+    }
+    unsigned packed=color;
+    if constexpr(Blend){
+        const auto blend=s.blend_register,operation=(blend>>8)&7,destination_alpha=old>>24;
+#if defined(_M_X64) || defined(__x86_64__)
+        // fragment()'s per-channel terms in 32-bit lanes: (2c+1) has a zero high half, so madd multiplies the low
+        // halves as signed 16-bit values ((2f+1) lies in [-1019,1021]) exactly; >>10 is the same arithmetic shift.
+        const auto zero=_mm_setzero_si128();
+        auto widen=[&](unsigned value){return _mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(int(value)),zero),zero);};
+        const auto source=widen(color),target=widen(old);
+        auto factor=[&](unsigned kind,__m128i other,unsigned fixed)->__m128i{
+            switch(kind){case 0:return other;case 1:return _mm_sub_epi32(_mm_set1_epi32(255),other);
+            case 2:return _mm_set1_epi32(int(alpha));case 3:return _mm_set1_epi32(255-int(alpha));case 4:return _mm_set1_epi32(int(destination_alpha));case 5:return _mm_set1_epi32(255-int(destination_alpha));
+            case 6:return _mm_set1_epi32(int(2*alpha));case 7:return _mm_set1_epi32(255-int(2*alpha));case 8:return _mm_set1_epi32(int(2*destination_alpha));case 9:return _mm_set1_epi32(255-int(2*destination_alpha));
+            default:return widen(fixed);}
+        };
+        const auto one=_mm_set1_epi32(1);
+        auto term=[&](__m128i c,__m128i f){return _mm_srai_epi32(_mm_madd_epi16(_mm_add_epi32(_mm_add_epi32(c,c),one),_mm_add_epi32(_mm_add_epi32(f,f),one)),10);};
+        const auto weighted_s=term(source,factor(blend&15,target,s.fixed_source)),weighted_d=term(target,factor((blend>>4)&15,source,s.fixed_destination));
+        __m128i value;
+        switch(operation){case 0:value=_mm_add_epi32(weighted_s,weighted_d);break;case 1:value=_mm_sub_epi32(weighted_s,weighted_d);break;case 2:value=_mm_sub_epi32(weighted_d,weighted_s);break;
+        case 3:value=_mm_min_epi16(source,target);break;case 4:value=_mm_max_epi16(source,target);break;default:value=_mm_sub_epi16(_mm_max_epi16(source,target),_mm_min_epi16(source,target));break;}
+        const auto words=_mm_packs_epi32(value,zero);
+        packed=(unsigned(_mm_cvtsi128_si32(_mm_packus_epi16(words,zero)))&0xffffffu)|(alpha<<24);
+#else
+        auto term=[](int c,int f){return ((2*c+1)*(2*f+1))>>10;};
+        packed=alpha<<24;
+        for(unsigned shift=0;shift<24;shift+=8){
+            const int source=(color>>shift)&255,target=(old>>shift)&255;
+            const auto sf=blend_factor(blend&15,target,alpha,destination_alpha,(s.fixed_source>>shift)&255);
+            const auto df=blend_factor((blend>>4)&15,source,alpha,destination_alpha,(s.fixed_destination>>shift)&255);
+            const int weighted_s=term(source,sf),weighted_d=term(target,df);
+            const int value=operation==0?(weighted_s+weighted_d):operation==1?(weighted_s-weighted_d):operation==2?(weighted_d-weighted_s):operation==3?std::min(source,target):operation==4?std::max(source,target):std::abs(source-target);
+            packed|=static_cast<unsigned>(std::min(std::max(value,0),255))<<shift;
+        }
+#endif
+    }
+    packed=(packed&~s.write_mask)|(old&s.write_mask);
+    if(s.stencil_test)packed=(packed&0x00ffffffu)|(updated(s.stencil_ops>>16)<<24);
+    std::memcpy(live,&packed,4);
+    if constexpr(DepthTest){if(s.depth_write){const auto half=std::uint16_t(depth);std::memcpy(depth_live,&half,2);}}
+    ++counts.pixels;if(packed&0xffffffu)++counts.colored_pixels;
+}
+template void GeServices::fragment32<false,false>(const FragmentState&,RasterCounters&,int,int,float,unsigned,unsigned);
+template void GeServices::fragment32<false,true>(const FragmentState&,RasterCounters&,int,int,float,unsigned,unsigned);
+template void GeServices::fragment32<true,false>(const FragmentState&,RasterCounters&,int,int,float,unsigned,unsigned);
+template void GeServices::fragment32<true,true>(const FragmentState&,RasterCounters&,int,int,float,unsigned,unsigned);
 void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog) {
     ++counts.inputs;if(color&0xffffff)++counts.colored_inputs;
     if(s.color_test) {

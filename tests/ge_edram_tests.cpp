@@ -2,6 +2,7 @@
 #include "psp_ge.hpp"
 #include <bit>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <source_location>
 #include <stdexcept>
@@ -229,7 +230,27 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
     call(0xAB49E76A,{list,list,UINT32_MAX,0});require(call(0xB77905EA,{0x800})==0x1000);
     return memory.vram_bytes();
 }
+// edram_offset, which the fragment stage uses for depth through a translated mirror, against device reads: every
+// halfword of all four mirrors at every translation width, cached and uncached.
+void translation(){
+    psprecomp::Runtime runtime;auto& memory=runtime.memory();
+    auto* edram=memory.raw_pointer(0x44000000u,0x200000u);
+    require(edram&&edram==memory.vram_bytes().data());
+    std::uint64_t state=0x0edba5eull;
+    for(unsigned i=0;i<0x200000;++i){state=state*6364136223846793005ull+1442695040888963407ull;edram[i]=std::uint8_t(state>>56);}
+    for(unsigned width:{0u,0x200u,0x400u,0x800u,0x1000u}){
+        memory.set_vram_translation_width(width);
+        for(unsigned mirror=0;mirror<4;++mirror)for(unsigned offset=0;offset<0x200000;offset+=2){
+            const unsigned address=0x04000000u|(mirror<<21)|offset;
+            const auto physical=pspnative::edram_offset(address,width);
+            require(physical<0x200000&&pspnative::edram_offset(address|0x40000000u,width)==physical);
+            std::uint16_t half;std::memcpy(&half,edram+physical,2);
+            require(memory.device_load16(address)==half);
+        }
+    }
+}
 int main(int argc,char** argv){try{
+    translation();
 #ifdef _WIN32
     _putenv_s("PSP_NATIVE_GE_READS","checked");
 #else
@@ -253,5 +274,5 @@ int main(int argc,char** argv){try{
         require(render(true,4,true)==reference);
     }
 #endif
-    std::cout<<"PASS: GE eDRAM clear/depth, HLE and checked/direct/threaded equivalence\n";return 0;
+    std::cout<<"PASS: GE eDRAM translation, clear/depth, HLE and checked/direct/threaded equivalence\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

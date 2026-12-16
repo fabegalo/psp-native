@@ -320,12 +320,13 @@ void GeServices::rectangles(unsigned count) {
         const auto first_column=column_arena.size();if(textured&&x1>x0)column_arena.resize(first_column+(x1-x0));
         for(int x=x0;textured&&x<x1;++x)column_arena[first_column+(x-x0)]=a.u+(x+0.5f-a.x)*(b.u-a.u)/(b.x-a.x);
         raster_rows(y0,y1,x0,x1,[=,this,columns=&column_arena](int first,int last,RasterCounters& counts){
+        const auto pixel=fragment_function(fragments);
         for(int y=first;y<last;++y) {
             const float v=textured?a.v+(y+0.5f-a.y)*(b.v-a.v)/(b.y-a.y):0;
             for(int x=x0;x<x1;++x) {
                 unsigned color=b.color;
                 if(textured)color=shade(textures,color,(*columns)[first_column+(x-x0)],v,filter==1);
-                fragment(fragments,counts,x,y,b.z,color);
+                (this->*pixel)(fragments,counts,x,y,b.z,color,255);
             }
         }
         // Bilinear sprites sample four texels per pixel; weight their area so mid-sized strips use the row workers.

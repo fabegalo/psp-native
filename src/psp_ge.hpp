@@ -41,6 +41,17 @@ PSP_NATIVE_FORCEINLINE std::pair<int,unsigned> bilinear_split(float coordinate){
     const float s=coordinate-0.5f;const int scaled=floor_int(s*16),texel=scaled>>4;
     return {texel,unsigned(s>=0?scaled&15:std::min(std::max(floor_int((s-texel)*16),0),15))};
 }
+// Byte of the 2 MiB eDRAM image that a VRAM window address (any of its four mirrors) reaches with translation width
+// `width`: GuestMemory's bit routing, compared with device reads for every mirror, width and offset in ge_edram_tests.
+PSP_NATIVE_FORCEINLINE std::uint32_t edram_offset(std::uint32_t address,std::uint32_t width){
+    const auto relative=(address&0x1fffffffu)-0x04000000u,mirror=(relative>>21)&3u;auto offset=relative&0x1fffffu;
+    if(!(mirror&1u))return offset;
+    if(mirror==3u){
+        if(!width){const auto different=((offset>>9u)^(offset>>10u))&1u;offset^=different*0x600u;}
+        else{const auto mask=width-32u;const auto wrapped=(offset&(width>>1u))>>(std::countr_zero(width)-6u);offset=(offset&~mask)|(((offset&mask)<<1u)&mask)|wrapped;}
+    }
+    return offset^(width?(width<<3u)|0x40u:0x600u);
+}
 // Skinned position and normal: each bone's weighted 3x4 matrix (12 floats, translation last) accumulates into both,
 // truncating to 24 bits after every multiply and add in the GE's per-row order.
 void skin(const float* bones,const float* weights,unsigned count,const std::array<float,3>& position,const std::array<float,3>& normal,
@@ -121,6 +132,10 @@ private:
     struct FragmentState {
         unsigned format{},width{},depth_width{},bytes{},color_base{},depth_base{};
         std::uint8_t* color{};std::uint8_t* depth{};  // live views covering every pixel of the primitive, or null
+        // A depth view through a translated eDRAM mirror: the image and the translation width, fixed while lists execute.
+        std::uint8_t* edram{};unsigned translation{};
+        // 8888 color in a live view without logic operations or operations that stop rendering: fragment32 applies.
+        bool fast{};
         bool color_test{},alpha_test{},stencil_test{},depth_test{},depth_write{},blend{},dither{},logic{};
         unsigned color_fn{},color_ref{},color_mask{},alpha_test_register{};
         unsigned stencil_bits{},stencil_shift{},stencil_max{},stencil_ref{},stencil_mask{},stencil_protected{},stencil_test_register{},stencil_ops{};
@@ -355,6 +370,11 @@ private:
     FragmentState fragment_state() const;
     TextureState texture_state() const;
     void fragment(const FragmentState& state,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog=255);
+    // fragment() for states marked fast, with the same tests, arithmetic, writes and counters.
+    template<bool Blend,bool DepthTest>void fragment32(const FragmentState& state,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog);
+    using Fragment=void(GeServices::*)(const FragmentState&,RasterCounters&,int,int,float,unsigned,unsigned);
+    // The fragment function for a state: fragment32's variant when it is fast, otherwise fragment().
+    static Fragment fragment_function(const FragmentState& state);
     unsigned texture(const TextureState& state,float u,float v,bool linear) const;
     PSP_NATIVE_FORCEINLINE unsigned texel(const TextureState& state,unsigned row,unsigned x) const;
     unsigned shade(const TextureState& state,unsigned color,float u,float v,bool linear) const;

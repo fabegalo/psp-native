@@ -459,6 +459,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
     // Rasterizes triangles [first_triangle, last_triangle) of `arena` (clamped to the ones it holds when the job runs).
     auto body=[&](const std::vector<RasterTriangle>* arena,const std::vector<std::uint32_t>* arena_rows,std::size_t first_triangle,std::size_t last_triangle){
         return [=,this,fragments=fragment_state(),textures=texture_state()](int first,int last,RasterCounters& counts){
+        const auto pixel=fragment_function(fragments);
         const auto end=std::min(last_triangle,arena->size());
         const auto* rows=arena_rows->data();
         for(auto index=first_triangle;index<end;++index){
@@ -510,7 +511,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
                     }
                     // Value clamps (same results as std::clamp, NaN included) keep per-pixel values in registers.
                     const unsigned fog=fogged?unsigned(std::min(std::max(w0*a.fog+w1*b.fog+w2*c.fog,0.0),255.0)):255;
-                    fragment(fragments,counts,x,y,z,color,fog);
+                    (this->*pixel)(fragments,counts,x,y,z,color,fog);
                 }
             }
         }
