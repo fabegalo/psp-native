@@ -6,6 +6,7 @@
 #include <cmath>
 #include <iostream>
 #include <span>
+#include <tuple>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <emmintrin.h>
 #endif
@@ -45,6 +46,13 @@ inline unsigned interpolate_color(const Channels& a,const Channels& b,const Chan
 #endif
 }
 template<class Screen>std::int64_t edge(const Screen& a,const Screen& b,std::int64_t x,std::int64_t y){return (b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x);}
+#if defined(_M_X64) || defined(__x86_64__)
+// Two attributes per double-precision operation: ((w0*a+w1*b)+w2*c) in each lane, the scalar order and rounding.
+inline __m128d weigh(__m128d w0,__m128d w1,__m128d w2,__m128d a,__m128d b,__m128d c){
+    return _mm_add_pd(_mm_add_pd(_mm_mul_pd(w0,a),_mm_mul_pd(w1,b)),_mm_mul_pd(w2,c));
+}
+inline __m128d widen(float x,float y){return _mm_cvtps_pd(_mm_setr_ps(x,y,0.0f,0.0f));}
+#endif
 template<class Screen>bool inclusive(const Screen& a,const Screen& b){return b.y<a.y||(b.y==a.y&&b.x>a.x);}
 // Pixel rectangle the scissor and drawing region leave writable: min x, min y, max x, max y (exclusive).
 std::array<int,4> scissor(const unsigned* r){
@@ -470,6 +478,18 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
             const auto [x0,y0,x1,y1]=item.bounds;
             const int row_first=std::max(first,y0),row_last=std::min(last,y1);if(row_first>=row_last)continue;
             const auto flat=gouraud?0u:vertex_color(item.flat_color);
+#if defined(_M_X64) || defined(__x86_64__)
+            // Per-triangle attribute pairs in double: (z, q) and (u, v) of each vertex.
+            const auto area_d=_mm_set1_pd(double(area));
+            const auto zq_a=widen(a.z,a.q),zq_b=widen(b.z,b.q),zq_c=widen(c.z,c.q);
+            const auto uv_a=widen(a.u,a.v),uv_b=widen(b.u,b.v),uv_c=widen(c.u,c.v);
+            const auto s01_a=widen(a.secondary[0],a.secondary[1]),s01_b=widen(b.secondary[0],b.secondary[1]),s01_c=widen(c.secondary[0],c.secondary[1]);
+            const auto s2_a=widen(a.secondary[2],0.0f),s2_b=widen(b.secondary[2],0.0f),s2_c=widen(c.secondary[2],0.0f);
+            const auto c01_a=widen(a.color[0],a.color[1]),c01_b=widen(b.color[0],b.color[1]),c01_c=widen(c.color[0],c.color[1]);
+            const auto c23_a=widen(a.color[2],a.color[3]),c23_b=widen(b.color[2],b.color[3]),c23_c=widen(c.color[2],c.color[3]);
+            unsigned flat_add[3]{};
+            if(secondary_color&&!gouraud)for(unsigned channel=0;channel<3;++channel)flat_add[channel]=unsigned(std::min(std::max(item.flat_secondary[channel],0.0f),255.0f))*multiplier;
+#endif
             auto uv=[&](double w0,double w1,double w2){const auto q=w0*a.q+w1*b.q+w2*c.q;if(q<=0)return behind_q;return std::pair{float((w0*a.u+w1*b.u+w2*c.u)/q),float((w0*a.v+w1*b.v+w2*c.v)/q)};};
             // One-pixel barycentric steps, needed only to choose between differing min/mag filters.
             double ux0{},ux1{},ux2{},uy0{},uy1{},uy2{};
@@ -489,12 +509,40 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
                 // Half-plane intersections are convex, so a row's inside pixels are contiguous.
                 for(;x<x1&&inside();++x,e[0]+=step_x[0],e[1]+=step_x[1],e[2]+=step_x[2]) {
                     const auto e0=e[0],e1=e[1],e2=e[2];
+#if defined(_M_X64) || defined(__x86_64__)
+                    // The same IEEE divisions and products as the scalar expressions below, two lanes at a time.
+                    const auto w01=_mm_div_pd(_mm_setr_pd(double(e0),double(e1)),area_d);
+                    const double w0=_mm_cvtsd_f64(w01),w1=_mm_cvtsd_f64(_mm_unpackhi_pd(w01,w01)),w2=double(e2)/area;
+                    const auto v0=_mm_unpacklo_pd(w01,w01),v1=_mm_unpackhi_pd(w01,w01),v2=_mm_set1_pd(w2);
+                    const auto zq=weigh(v0,v1,v2,zq_a,zq_b,zq_c);
+                    const auto z=float(_mm_cvtsd_f64(zq));
+#else
                     const double w0=double(e0)/area,w1=double(e1)/area,w2=double(e2)/area;
                     const auto z=float(w0*a.z+w1*b.z+w2*c.z);
+#endif
                     if(!through&&(z<near_z||z>far_z))continue;
+#if defined(_M_X64) || defined(__x86_64__)
+                    unsigned color=flat;
+                    if(gouraud){
+                        // interpolate_color's operations on the triangle's pre-widened colors.
+                        const auto rgba=_mm_min_ps(_mm_max_ps(_mm_movelh_ps(_mm_cvtpd_ps(weigh(v0,v1,v2,c01_a,c01_b,c01_c)),_mm_cvtpd_ps(weigh(v0,v1,v2,c23_a,c23_b,c23_c))),_mm_setzero_ps()),_mm_set1_ps(255.0f));
+                        const auto words=_mm_packs_epi32(_mm_cvttps_epi32(rgba),_mm_setzero_si128());
+                        color=unsigned(_mm_cvtsi128_si32(_mm_packus_epi16(words,words)));
+                    }
+#else
                     unsigned color=gouraud?interpolate_color(a.color,b.color,c.color,w0,w1,w2):flat;
+#endif
                     if(textured) {
+#if defined(_M_X64) || defined(__x86_64__)
+                        float u,v;
+                        if(const double q=_mm_cvtsd_f64(_mm_unpackhi_pd(zq,zq));q<=0)std::tie(u,v)=behind_q;
+                        else{
+                            const auto uv_pair=_mm_cvtpd_ps(_mm_div_pd(weigh(v0,v1,v2,uv_a,uv_b,uv_c),_mm_set1_pd(q)));
+                            u=_mm_cvtss_f32(uv_pair);v=_mm_cvtss_f32(_mm_shuffle_ps(uv_pair,uv_pair,1));
+                        }
+#else
                         const auto [u,v]=uv(w0,w1,w2);
+#endif
                         bool linear=(filter&1)!=0;
                         // Derivatives cannot change the sampler when min/mag filters agree.
                         if(derivatives){
@@ -507,7 +555,25 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
                     }
                     if(secondary_color) {
                         unsigned result=color&0xff000000;
+#if defined(_M_X64) || defined(__x86_64__)
+                        if(!gouraud){for(unsigned channel=0;channel<3;++channel)result|=std::min(255u,((color>>(8*channel))&255)+flat_add[channel])<<(8*channel);color=result;}
+                        else{
+                            // float((w0*a+w1*b)+w2*c) per channel as below; clamps keep std::max/min order (NaN falls back).
+                            const auto secondary=_mm_movelh_ps(_mm_cvtpd_ps(weigh(v0,v1,v2,s01_a,s01_b,s01_c)),_mm_cvtpd_ps(weigh(v0,v1,v2,s2_a,s2_b,s2_c)));
+                            if(!(_mm_movemask_ps(_mm_cmpunord_ps(secondary,secondary))&7)){
+                                auto add=_mm_cvttps_epi32(_mm_min_ps(_mm_set1_ps(255.0f),_mm_max_ps(_mm_setzero_ps(),secondary)));
+                                if(multiplier==2)add=_mm_add_epi32(add,add);
+                                const auto zero=_mm_setzero_si128();
+                                const auto sum=_mm_add_epi32(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(int(color)),zero),zero),add);
+                                const auto words=_mm_packs_epi32(sum,sum);
+                                color=result|(unsigned(_mm_cvtsi128_si32(_mm_packus_epi16(words,words)))&0xffffff);
+                            }else{
+                                for(unsigned channel=0;channel<3;++channel){const auto secondary=float(w0*a.secondary[channel]+w1*b.secondary[channel]+w2*c.secondary[channel]);result|=std::min(255u,((color>>(8*channel))&255)+unsigned(std::min(std::max(secondary,0.0f),255.0f))*multiplier)<<(8*channel);}color=result;
+                            }
+                        }
+#else
                         for(unsigned channel=0;channel<3;++channel){const auto secondary=gouraud?float(w0*a.secondary[channel]+w1*b.secondary[channel]+w2*c.secondary[channel]):item.flat_secondary[channel];result|=std::min(255u,((color>>(8*channel))&255)+unsigned(std::min(std::max(secondary,0.0f),255.0f))*multiplier)<<(8*channel);}color=result;
+#endif
                     }
                     // Value clamps (same results as std::clamp, NaN included) keep per-pixel values in registers.
                     const unsigned fog=fogged?unsigned(std::min(std::max(w0*a.fog+w1*b.fog+w2*c.fog,0.0),255.0)):255;
