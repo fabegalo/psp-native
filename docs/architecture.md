@@ -175,6 +175,11 @@ live memory synchronization. The opt-in Vulkan session now processes eligible
 triangle batches in order, with software execution for unsupported batches.
 PSP_NATIVE_VK_VERIFY=1 compares GPU results against the software path.
 Software remains the default pending performance and fidelity qualification.
+On 2026-12-16 eight captured combat lists replayed through Vulkan (8 lanes, direct reads) gave the
+software digests for every list. Interleaved with software under background load, a list took the same
+time (56.5 against 55.6 ms) with 45% fewer CPU cycles: the GE thread limits both. Each second of batches
+spent about 24 ms packing, 6 ms recording, 8 ms submitting and 65 ms waiting on the fence (GPU: 9 ms
+upload, 37 ms shader, 3 ms download), then 23 ms writing results back (PSP_NATIVE_VK_TIMES).
 
 ### A12: shared savedata HLE
 
@@ -621,8 +626,11 @@ or geometry math. `PSP_NATIVE_GE_READS=direct` selects the candidate; the defaul
 remains `checked` until original gameplay is qualified. In `checked` mode a draw's
 vertex run and index run (up to 64 KiB each) are read with one device copy at the
 draw's place in the list, after its hazard checks: the bytes the per-word device reads
-would return there. A queued draw keeps its own copy, so later writes and transfers
+would return there. A queued draw keeps its own copy (it takes the copied buffer), so later writes and transfers
 cannot reach it; a direct run stays live and a transfer that meets it lands the draw first.
+Checked command fetches copy the published commands ahead (up to the stall, at most 256 bytes)
+with one device read after each word's hazard check; a primitive, a transfer, landed or flushed
+rows and any jump out of the copy refetch, so commands the GE wrote itself are read as written.
 On 2026-12-10 the maintainer kept `checked` as the 0.1.0-preview.1 default after the
 packaged LEGO Batman route measured 15–19 fps with it and 23–27 fps with `direct`
 (docs/testing.md); `direct` stays an opt-in environment setting.
@@ -637,7 +645,19 @@ are decoded only after CLUT load/format changes. Optional `PSP_NATIVE_RASTER_THR
 rows, preserving primitive order within every row; the caller waits only for chunks
 already claimed, never for a worker still waking. Chunks shrink with the rows left, and
 the caller polls the last ones for up to 100 µs before sleeping. Texture feedback and
-overlapping color/depth writes remain serial. A GE block transfer lands queued
+overlapping color/depth writes remain serial. A triangle draw whose texture spans its own
+color or depth rows bounds the texel rows it can sample from its vertices' v/q (every
+interpolated value lies between them), with nearest/bilinear margins after wrap or clamp;
+when those rows miss every pixel it writes, it queues with the sampled rows as its texture
+range. A job keeps the textures it reads as separate ranges, not one hull. Each kept
+triangle carries its packed row range, so a row chunk reads only the triangles that meet
+it. An 8888 draw in a live view without logic operations, dither or stopping blend and
+stencil operations uses one of four compiled fragment variants (blend and depth test on
+or off) instead of the general fragment stage; depth behind a translated eDRAM mirror is
+addressed with the translation width, which cannot change while lists execute. Triangle pixels weigh two
+attributes per SSE2 double operation (weights, z and q, u and v, colors) from vertex values widened once per
+triangle, in the scalar order and rounding; bilinear 4-bit indexed and 16-bit texels are read from the live view
+like 8-bit indexed and 32-bit ones. A GE block transfer lands queued
 rows first only when its rectangles meet their color/depth, the destination covers a texture they
 sample or the live vertices of a deferred draw, or a rectangle has no single host range. Row-independent draws sharing one
 color/depth layout queue and rasterize as one job. Once a job spans enough rows, the
