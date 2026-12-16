@@ -248,6 +248,34 @@ void finish_callback(bool threaded){
     require(entered()&&runtime.cpu().gpr[4]==0x1234&&runtime.cpu().gpr[5]==0x77);
     require(call(0x03444EB4,{queued,1})==0&&call(0xB287BD61,{1})==0&&ge.completed_lists==1);
 }
+// Passes that sample their own target buffer's memory (a 512x512 texture over the 512-wide framebuffer they draw
+// into): one reading rows it does not write runs on the lanes; one reading the rows it writes stays serial.
+std::vector<std::uint8_t> sampled_rows(unsigned lanes,std::uint64_t& parallel,std::uint64_t& feedback,bool threaded=false){
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
+    auto& memory=runtime.memory();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,true,lanes,threaded);
+    constexpr unsigned list=0x08900000,vertices=0x08901000,vram=0x04000000,row=512*4;
+    for(unsigned y=0;y<272;++y)for(unsigned x=0;x<512;++x)memory.device_store32(vram+y*row+x*4,0xff000000u|((y*7)<<16)|((x*3)<<8)|((x^y)&255));
+    unsigned cursor=list,vertex=vertices;auto command=[&](unsigned op,unsigned value){memory.store32(cursor,(op<<24)|(value&0xffffff));cursor+=4;};
+    // Two through-mode triangles over [x0,x1)x[y0,y1) whose texel coordinates run over [u0,u1]x[v0,v1].
+    auto quad=[&](unsigned x0,unsigned y0,unsigned x1,unsigned y1,unsigned u0,unsigned v0,unsigned u1,unsigned v1){
+        command(1,vertex&0xffffff);
+        for(const auto& [x,y,u,v]:{std::array{x0,y0,u0,v0},std::array{x1,y0,u1,v0},std::array{x0,y1,u0,v1},std::array{x1,y0,u1,v0},std::array{x1,y1,u1,v1},std::array{x0,y1,u0,v1}}){
+            memory.store16(vertex,u);memory.store16(vertex+2,v);memory.store32(vertex+4,0xffc0e0ff);memory.store16(vertex+8,x);memory.store16(vertex+10,y);memory.store16(vertex+12,0);vertex+=16;
+        }
+        command(4,(3<<16)|6);
+    };
+    command(0x10,0x080000);command(0x12,0x80011e);command(0x15,0);command(0x16,511|(271<<10));command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0xd4,0);command(0xd5,511|(271<<10));
+    command(0x1e,1);command(0xa0,0);command(0xa8,0x040200);command(0xb8,0x0909);command(0xc3,3);command(0xc6,0x101);command(0xc9,0);command(0x21,1);command(0xdf,0x32);
+    command(0xc7,0x101);quad(0,128,256,192,256,0,511,61);           // clamped rows 0-61 into rows 128-191
+    command(0xc7,0);quad(256,128,512,192,0,8,255,60);                // wrapped coordinates that stay inside rows 8-60
+    command(0xc7,0x101);quad(300,200,400,240,300,190,400,236);        // feedback: rows 190-236 into rows 200-239
+    command(15,0);command(12,0);
+    memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,vertex-vertices,true,false);
+    auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
+    runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);require(!runtime.stopped());if(threaded)ge.drain();else while(ge.busy())ge.pump();
+    parallel=ge.parallel_pixels;feedback=ge.pixels-ge.parallel_pixels;
+    const auto& bytes=memory.vram_bytes();return {bytes.begin(),bytes.begin()+272*row};
+}
 std::vector<std::uint8_t> batch_hazards(unsigned lanes,std::uint64_t& parallel,bool threaded=false){
     psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
     auto& memory=runtime.memory();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,true,lanes,threaded);
@@ -475,6 +503,10 @@ int main(){try{
      for(const unsigned lanes:{2u,8u})require(paced_list(lanes,true,paced_groups)==serial&&paced_list(lanes,true,paced_groups,"checked")==serial);}
     std::uint64_t batched{};const auto serial_image=batch_hazards(1,batched);require(batched==0);require(batch_hazards(4,batched)==serial_image&&batched>0);
     for(const unsigned lanes:{2u,4u,8u})require(batch_hazards(lanes,batched,true)==serial_image);
+    {std::uint64_t parallel{},feedback{};const auto serial=sampled_rows(1,parallel,feedback);require(parallel==0&&feedback==2*256*64+100*40);
+     for(const unsigned lanes:{2u,4u,8u})for(const bool threaded:{false,true}){
+         require(sampled_rows(lanes,parallel,feedback,threaded)==serial&&parallel==2*256*64&&feedback==100*40);
+     }}
     {const auto serial=palette_versions(1,false);for(const unsigned lanes:{2u,4u,8u})require(palette_versions(lanes,true)==serial);}
     abandoned_work();
     // Claimed chunks cover each row once, also when lanes wake after the caller already finished a job.

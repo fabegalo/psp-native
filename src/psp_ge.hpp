@@ -5,6 +5,7 @@
 #include "psp_device_reads.hpp"
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <cmath>
 #include <deque>
 #include <functional>
@@ -244,9 +245,21 @@ private:
     // Clear mode overrides the regular depth and texture enables.
     bool uses_depth()const{return (registers_[0xd3]&1)?(registers_[0xd3]&0x400):(registers_[0x23]&1);}
     bool uses_texture()const{return !(registers_[0xd3]&1)&&(registers_[0x1e]&1);}
-    bool independent_rows(int first,int last,int left,int right)const;
+    struct Span;
+    bool independent_rows(int first,int last,int left,int right,const Span* sampled=nullptr)const;
     // Row-independent draws rasterize together when the GE next touches overlapping memory or pump() returns.
     struct Span {std::uintptr_t first{},last{};};
+    // The textures a batch reads, as separate ranges: one hull of a VRAM and a main RAM texture would cover all the
+    // memory between them, and every later transfer or draw target in it would wait for the batch.
+    struct Spans {
+        std::vector<Span> ranges;
+        void add(Span span){
+            if(span.first==span.last)return;
+            for(auto& range:ranges)if(span.first<=range.last&&range.first<=span.last){range={std::min(range.first,span.first),std::max(range.last,span.last)};return;}
+            ranges.push_back(span);
+        }
+        void clear(){ranges.clear();}
+    };
     Span depth_span(int first,int last,int left,int right) const;
     // Batched bodies live in the arena of their batch (like its triangles) until it lands; they are trivially
     // destructible, so resetting the arena releases them.
@@ -265,7 +278,7 @@ private:
     };
     std::array<BodyArena,2> body_arenas_;
     std::vector<RasterJob> batch_;
-    Span batch_color_,batch_depth_,batch_textures_;
+    Span batch_color_,batch_depth_;Spans batch_textures_;
     // Live vertices of deferred draws, which the lanes decode only when the job runs: a GE transfer over them lands
     // the draws first. geometry() sets deferred_vertices_ for the draw it is about to queue.
     Span batch_vertices_,running_vertices_,deferred_vertices_;
@@ -273,14 +286,15 @@ private:
     int batch_first_{},batch_last_{};std::uint64_t batch_work_{};
     // A batch the lanes rasterize while this thread decodes the next draws. It lands before the GE reads memory it
     // writes and with every flush; its triangles and columns stay in the other of two arenas.
-    std::vector<RasterJob> running_;Span running_color_,running_depth_,running_textures_;unsigned arena_{};
+    std::vector<RasterJob> running_;Span running_color_,running_depth_;Spans running_textures_;unsigned arena_{};
     unsigned running_arena_{};
     static void run_jobs(void* jobs,int begin,int end,RasterCounters& counts);
     void start_raster();
     void land_running();
     static bool overlaps(Span a,Span b){return a.first<b.last&&b.first<a.last;}
+    static bool overlaps(Span a,const Spans& b){for(const auto& range:b.ranges)if(overlaps(a,range))return true;return false;}
     // Deferred jobs cover their scissor rectangle; their rows and work count once their geometry is known.
-    void batch(int first,int last,int left,int right,std::uint64_t work,RasterJob job,bool deferred=false);
+    void batch(int first,int last,int left,int right,std::uint64_t work,RasterJob job,bool deferred=false,const Span* sampled=nullptr);
     void flush_raster();
     void pace_raster();  // lands the running group, then starts the queued one on the lanes
     // A draw's vertex or index run, hazard-checked at its place in the list: live bytes in direct mode, otherwise one
@@ -307,16 +321,21 @@ private:
         else if(overlaps(read,running_color_)||overlaps(read,running_depth_))land_running();
     }
     // Bodies own their state (captured by value); the batch may run them after this draw's locals are gone.
-    bool batchable(int first,int last,int left,int right)const{return parallel_enabled_&&parallel_raster_&&raster_threads_!=1&&right>left&&last>first&&independent_rows(first,last,left,right);}
-    template<class Body>void queue(int first,int last,int left,int right,std::uint64_t work,Body&& body,bool deferred=false){
+    // `sampled`, when given, holds the texture bytes the draw can read (texture_rows); otherwise the whole texture.
+    bool batchable(int first,int last,int left,int right,const Span* sampled=nullptr)const{return parallel_enabled_&&parallel_raster_&&raster_threads_!=1&&right>left&&last>first&&independent_rows(first,last,left,right,sampled);}
+    Span texture_span(const Span* sampled)const{if(sampled)return *sampled;const auto base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);return {base,base+texture_memory_.size};}
+    // The bytes of the texture rows that texel coordinates within [low, high] can sample, nearest or bilinear, after
+    // wrapping or clamping; none when the coordinates are not finite or within range.
+    std::optional<Span> texture_rows(float low,float high)const;
+    template<class Body>void queue(int first,int last,int left,int right,std::uint64_t work,Body&& body,bool deferred=false,const Span* sampled=nullptr){
         using Stored=std::decay_t<Body>;static_assert(std::is_trivially_destructible_v<Stored>&&alignof(Stored)<=16);
         auto& arena=body_arenas_[arena_];if(batch_.empty())arena.clear();
         const auto* stored=new(arena.allocate(sizeof(Stored),alignof(Stored))) Stored(std::forward<Body>(body));
-        batch(first,last,left,right,work,{first,last,[](const void* item,int begin,int end,RasterCounters& counts){(*static_cast<const Stored*>(item))(begin,end,counts);},stored},deferred);
+        batch(first,last,left,right,work,{first,last,[](const void* item,int begin,int end,RasterCounters& counts){(*static_cast<const Stored*>(item))(begin,end,counts);},stored},deferred,sampled);
     }
-    template<class Body>void raster_rows(int first,int last,int left,int right,Body&& body,std::uint64_t work=0){
+    template<class Body>void raster_rows(int first,int last,int left,int right,Body&& body,std::uint64_t work=0,const Span* sampled=nullptr){
         if(!work&&right>left&&last>first)work=std::uint64_t(right-left)*(last-first);
-        if(batchable(first,last,left,right)){queue(first,last,left,right,work,std::forward<Body>(body));return;}
+        if(batchable(first,last,left,right,sampled)){queue(first,last,left,right,work,std::forward<Body>(body),false,sampled);return;}
         flush_raster();
         RasterCounters counts{};body(first,last,counts);
         fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;

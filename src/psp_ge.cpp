@@ -521,7 +521,7 @@ void GeServices::transfer(unsigned value) {
             return Span{reinterpret_cast<std::uintptr_t>(p),reinterpret_cast<std::uintptr_t>(p)+length};
         };
         const auto read=rectangle(source,source_width,sx,sy),written=rectangle(destination,destination_width,dx,dy);
-        auto touches=[&](Span color,Span depth,Span textures,Span vertices){
+        auto touches=[&](Span color,Span depth,const Spans& textures,Span vertices){
             return overlaps(*read,color)||overlaps(*read,depth)||overlaps(*written,color)||overlaps(*written,depth)||overlaps(*written,textures)
                 ||overlaps(*written,vertices);
         };

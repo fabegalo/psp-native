@@ -563,7 +563,18 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
     const auto bounds=build(live,carry_,type,count,index_kind?indices.data():nullptr,run,run_stride,index_kind?lowest:0,vertex_address_,*serial_scratch_,triangle_arena,triangles,culled_triangles,nullptr,mesh,&row_arena);
     if(!index_kind&&count)vertex_address_+=count*run_stride;
     const auto last_triangle=triangle_arena.size();if(last_triangle==first_triangle)return;
-    raster_rows(bounds.y0,bounds.y1,bounds.x0,bounds.x1,body(&triangle_arena,&row_arena,first_triangle,last_triangle),bounds.work);
+    // A pass that samples another part of its own color or depth buffer's memory (a texture spanning both) still runs
+    // on the lanes when the rows its coordinates reach miss every pixel it writes. Inside a triangle the barycentric
+    // weights are nonnegative, so each interpolated v/q lies between the vertices' v/q (every q positive).
+    std::optional<Span> sampled;
+    if(textured&&!batchable(bounds.y0,bounds.y1,bounds.x0,bounds.x1)){
+        float low=INFINITY,high=-INFINITY;bool positive=true;
+        for(auto i=first_triangle;i<last_triangle&&positive;++i)for(const auto* p:{&triangle_arena[i].a,&triangle_arena[i].b,&triangle_arena[i].c}){
+            if(!(p->q>0)){positive=false;break;}const auto v=float(double(p->v)/p->q);low=std::min(low,v);high=std::max(high,v);
+        }
+        if(positive)sampled=texture_rows(low,high);
+    }
+    raster_rows(bounds.y0,bounds.y1,bounds.x0,bounds.x1,body(&triangle_arena,&row_arena,first_triangle,last_triangle),bounds.work,sampled?&*sampled:nullptr);
 }
 // Pixels of a line follow the diamond-exit rule, as the PPSSPP reference describes it from hardware probes: a pixel
 // is lit when the segment meets its diamond (|ox|+|oy|<8 subpixels from the center; boundary points only with a

@@ -75,23 +75,37 @@ GeServices::Span GeServices::depth_span(int first,int last,int left,int right) c
     const auto offset=depth_memory_.address&0x1fffff;
     return {base+((offset+begin)&~mask),base+((offset+end+mask)&~mask)};
 }
-bool GeServices::independent_rows(int first,int last,int left,int right)const{
+std::optional<GeServices::Span> GeServices::texture_rows(float low,float high)const{
+    if(!texture_memory_.bytes||!(low>=-1048576.0f&&high<=1048576.0f&&low<=high))return std::nullopt;
+    const unsigned height=1u<<((registers_[0xb8]>>8)&15),bits=std::array<unsigned,8>{16,16,16,32,4,8,16,32}[registers_[0xc3]&7];
+    const unsigned row_bytes=((registers_[0xa8]&0x7ff)*bits+7)/8;
+    // Nearest sampling reads row floor(v), bilinear rows floor(v-0.5) and the next; one more row each way is margin.
+    std::int64_t first=std::int64_t(std::floor(low))-2,last=std::int64_t(std::floor(high))+2;
+    if(first<0||last>=std::int64_t(height)){
+        if(!(registers_[0xc7]&0x100)){first=0;last=height-1;}  // wrapping reaches every row
+        else{first=std::max<std::int64_t>(first,0);last=std::min<std::int64_t>(last,height-1);}
+    }
+    std::uint64_t begin=std::uint64_t(first)*row_bytes,end=std::uint64_t(last+1)*row_bytes;
+    if(registers_[0xc2]&1){begin=std::uint64_t(first/8)*(row_bytes/16)*128;end=std::uint64_t(last/8+1)*(row_bytes/16)*128;}
+    const auto base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);
+    return Span{base+std::min<std::uint64_t>(begin,texture_memory_.size),base+std::min<std::uint64_t>(end,texture_memory_.size)};
+}
+bool GeServices::independent_rows(int first,int last,int left,int right,const Span* sampled)const{
     const auto width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff;
     if(first<0||left<0||last<=first||unsigned(right)>width)return false;
     auto rows=[&](const WriteView& view,unsigned stride,unsigned bytes){const auto base=reinterpret_cast<std::uintptr_t>(view.bytes);return Span{base+(std::size_t(first)*stride+left)*bytes,base+(std::size_t(last-1)*stride+right)*bytes};};
     const auto color=rows(color_memory_,width,(registers_[0xd2]&3)==3?4:2);
     Span depth{};
     if(uses_depth()){if(unsigned(right)>depth_width)return false;depth=depth_span(first,last,left,right);if(overlaps(color,depth))return false;}
-    if(uses_texture()){const auto base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);const Span texture{base,base+texture_memory_.size};if(overlaps(texture,color)||(uses_depth()&&overlaps(texture,depth)))return false;}
+    if(uses_texture()){const auto texture=texture_span(sampled);if(overlaps(texture,color)||(uses_depth()&&overlaps(texture,depth)))return false;}
     return true;
 }
-void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,RasterJob job,bool deferred){
+void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,RasterJob job,bool deferred,const Span* sampled){
     const unsigned width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff,bytes=(registers_[0xd2]&3)==3?4:2;
     const bool depth=uses_depth();
     auto rows=[&](const WriteView& view,unsigned stride,unsigned size){const auto base=reinterpret_cast<std::uintptr_t>(view.bytes);return Span{base+(std::size_t(first)*stride+left)*size,base+(std::size_t(last-1)*stride+right)*size};};
     const Span color=rows(color_memory_,width,bytes),depth_rows=depth?depth_span(first,last,left,right):Span{};
-    const auto texture_base=reinterpret_cast<std::uintptr_t>(texture_memory_.bytes);
-    const Span texture=uses_texture()?Span{texture_base,texture_base+texture_memory_.size}:Span{};
+    const Span texture=uses_texture()?texture_span(sampled):Span{};
     // Equal layouts map a row to the same bytes in every job, so the lane owning a row makes all its writes in order.
     const std::array<std::uintptr_t,5> layout{reinterpret_cast<std::uintptr_t>(color_memory_.bytes),width,bytes,depth?depth_memory_.address:0,depth?depth_width:0};
     // Rows of different jobs may also meet through color/depth aliasing or a texture another job writes or reads.
@@ -99,9 +113,9 @@ void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,
         ||overlaps(texture,batch_color_)||overlaps(texture,batch_depth_)||overlaps(color,batch_textures_)||overlaps(depth_rows,batch_textures_)
         ||overlaps(color,batch_depth_)||overlaps(depth_rows,batch_color_)))flush_raster();
     auto hull=[](Span a,Span b){return a.first==a.last?b:b.first==b.last?a:Span{std::min(a.first,b.first),std::max(a.last,b.last)};};
-    if(batch_.empty()){batch_layout_=layout;batch_color_=batch_depth_=batch_textures_=batch_vertices_={};batch_first_=INT_MAX;batch_last_=INT_MIN;batch_work_=0;}
+    if(batch_.empty()){batch_layout_=layout;batch_color_=batch_depth_=batch_vertices_={};batch_textures_.clear();batch_first_=INT_MAX;batch_last_=INT_MIN;batch_work_=0;}
     else if(depth&&!batch_layout_[3]){batch_layout_[3]=layout[3];batch_layout_[4]=layout[4];}
-    batch_color_=hull(batch_color_,color);batch_depth_=hull(batch_depth_,depth_rows);batch_textures_=hull(batch_textures_,texture);
+    batch_color_=hull(batch_color_,color);batch_depth_=hull(batch_depth_,depth_rows);batch_textures_.add(texture);
     if(deferred)batch_vertices_=hull(batch_vertices_,deferred_vertices_);
     if(deferred)deferred_[arena_][deferred_used_[arena_]++].job=batch_.size();
     else {batch_first_=std::min(batch_first_,first);batch_last_=std::max(batch_last_,last);batch_work_+=work;}
@@ -125,7 +139,7 @@ RasterWorkers::Prelude GeServices::geometry_prelude(unsigned arena,std::vector<R
 }
 void GeServices::start_raster(){
     if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
-    running_.swap(batch_);running_color_=batch_color_;running_depth_=batch_depth_;running_textures_=batch_textures_;running_vertices_=batch_vertices_;batch_color_=batch_depth_=batch_textures_=batch_vertices_={};
+    running_.swap(batch_);running_color_=batch_color_;running_depth_=batch_depth_;std::swap(running_textures_,batch_textures_);running_vertices_=batch_vertices_;batch_color_=batch_depth_=batch_vertices_={};batch_textures_.clear();
     running_arena_=arena_;++parallel_jobs;arena_^=1;
     // The lanes transform the batch's deferred draws, then rasterize its rows, while this thread decodes on.
     workers_->start(batch_first_,batch_last_,&running_,run_jobs,geometry_prelude(running_arena_,&running_));
@@ -135,7 +149,7 @@ void GeServices::land_running(){
     RasterCounters counts;
     try{counts=workers_->finish();}catch(...){running_.clear();batch_.clear();deferred_pending_=deferred_used_;throw;}  // a throwing job leaves no stale batch
     finish_geometry(running_arena_);
-    running_.clear();running_color_=running_depth_=running_textures_=running_vertices_={};
+    running_.clear();running_color_=running_depth_=running_vertices_={};running_textures_.clear();
     fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;parallel_pixels+=counts.pixels;
 }
 void GeServices::pace_raster(){
