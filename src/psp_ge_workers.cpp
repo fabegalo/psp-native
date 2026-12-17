@@ -61,9 +61,9 @@ struct RasterWorkers::State {
             if(prelude_next<prelude_last)return claim(begin,end,rows,lock);  // a new job started meanwhile
         }
         const int first=next,limit=last;if(first>=limit)return false;
-        // Every chunk visits the batch's triangle lists. Avoid repeated
-        // single-row scans at the tail of a tall batch.
-        ++active;begin=first;end=std::min(limit,first+std::max(4,(limit-first)/int(2*lanes)));next=end;rows=true;return true;
+        // A chunk reads only the triangles indexed for its rows, so the tail goes down to single rows: the last
+        // chunks end close together and the caller seldom waits on a long one.
+        ++active;begin=first;end=std::min(limit,first+std::max(1,(limit-first)/int(4*lanes)));next=end;rows=true;return true;
     }
     // Called with the mutex held after a claimed chunk ran (or threw).
     void finished(bool rows,std::exception_ptr failure){
