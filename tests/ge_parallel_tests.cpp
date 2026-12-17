@@ -249,7 +249,8 @@ void finish_callback(bool threaded){
     require(call(0x03444EB4,{queued,1})==0&&call(0xB287BD61,{1})==0&&ge.completed_lists==1);
 }
 // Passes that sample their own target buffer's memory (a 512x512 texture over the 512-wide framebuffer they draw
-// into): one reading rows it does not write runs on the lanes; one reading the rows it writes stays serial.
+// into): one reading rows it does not write runs on the lanes; one reading the rows it writes stays serial. In the
+// same rows, a pass beside its source's columns runs on the lanes; one whose source columns meet its own stays serial.
 std::vector<std::uint8_t> sampled_rows(unsigned lanes,std::uint64_t& parallel,std::uint64_t& feedback,bool threaded=false){
     psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
     auto& memory=runtime.memory();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,true,lanes,threaded);
@@ -269,6 +270,8 @@ std::vector<std::uint8_t> sampled_rows(unsigned lanes,std::uint64_t& parallel,st
     command(0xc7,0x101);quad(0,128,256,192,256,0,511,61);           // clamped rows 0-61 into rows 128-191
     command(0xc7,0);quad(256,128,512,192,0,8,255,60);                // wrapped coordinates that stay inside rows 8-60
     command(0xc7,0x101);quad(300,200,400,240,300,190,400,236);        // feedback: rows 190-236 into rows 200-239
+    command(0xa0,384*4);command(0xb8,0x0707);quad(0,0,128,64,0,0,127,63);       // columns 384-511 into columns 0-127
+    command(0xa0,100*4);command(0xb8,0x0706);quad(120,64,184,96,0,64,63,95);    // feedback: columns 100-163 into 120-183
     command(15,0);command(12,0);
     memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,vertex-vertices,true,false);
     auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
@@ -512,9 +515,9 @@ int main(){try{
      for(const unsigned lanes:{2u,8u})require(paced_list(lanes,true,paced_groups)==serial&&paced_list(lanes,true,paced_groups,"checked")==serial);}
     std::uint64_t batched{};const auto serial_image=batch_hazards(1,batched);require(batched==0);require(batch_hazards(4,batched)==serial_image&&batched>0);
     for(const unsigned lanes:{2u,4u,8u})require(batch_hazards(lanes,batched,true)==serial_image);
-    {std::uint64_t parallel{},feedback{};const auto serial=sampled_rows(1,parallel,feedback);require(parallel==0&&feedback==2*256*64+100*40);
+    {std::uint64_t parallel{},feedback{};const auto serial=sampled_rows(1,parallel,feedback);require(parallel==0&&feedback==2*256*64+100*40+128*64+64*32);
      for(const unsigned lanes:{2u,4u,8u})for(const bool threaded:{false,true}){
-         require(sampled_rows(lanes,parallel,feedback,threaded)==serial&&parallel==2*256*64&&feedback==100*40);
+         require(sampled_rows(lanes,parallel,feedback,threaded)==serial&&parallel==2*256*64+128*64&&feedback==100*40+64*32);
      }}
     {const auto serial=palette_versions(1,false);for(const unsigned lanes:{2u,4u,8u})require(palette_versions(lanes,true)==serial);}
     abandoned_work();

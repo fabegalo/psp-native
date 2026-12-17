@@ -3,6 +3,7 @@
 #include "psprecomp/common.hpp"
 #include <algorithm>
 #include <bit>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -14,6 +15,27 @@
 #endif
 
 namespace pspnative {
+namespace {
+// `width` bytes every `stride` bytes, `rows` times from `start`: the rows of a framebuffer or texture rectangle.
+struct Strided {std::uintptr_t start{};std::size_t stride{},width{},rows{};};
+// True when two such areas with one stride share no byte. In address space cut into rows of `stride` bytes, each
+// area is a column range over consecutive rows (two ranges when its pieces cross a row boundary). Other strides,
+// or pieces wider than a row, are not compared: the caller keeps the linear answer.
+bool apart(const Strided& a,const Strided& b){
+    if(a.stride!=b.stride||!a.stride||a.width>a.stride||b.width>b.stride)return false;
+    const auto stride=a.stride;
+    struct Rect {std::uintptr_t first,last;std::size_t left,right;};
+    auto rects=[stride](const Strided& area,std::array<Rect,2>& out){
+        const std::uintptr_t row=area.start/stride;const std::size_t column=area.start%stride;
+        if(column+area.width<=stride){out[0]={row,row+area.rows,column,column+area.width};return 1;}
+        out[0]={row,row+area.rows,column,stride};out[1]={row+1,row+1+area.rows,0,column+area.width-stride};return 2;
+    };
+    std::array<Rect,2> x,y;const int nx=rects(a,x),ny=rects(b,y);
+    for(int i=0;i<nx;++i)for(int j=0;j<ny;++j)
+        if(x[i].first<y[j].last&&y[j].first<x[i].last&&x[i].left<y[j].right&&y[j].left<x[i].right)return false;
+    return true;
+}
+}
 void GeServices::prepare_raster_memory() {
     texture_memory_={};color_memory_={};depth_memory_={};decoded_palette_size_=0;parallel_raster_=false;
     if(!direct_memory_)return;
@@ -97,7 +119,25 @@ bool GeServices::independent_rows(int first,int last,int left,int right,const Sp
     const auto color=rows(color_memory_,width,(registers_[0xd2]&3)==3?4:2);
     Span depth{};
     if(uses_depth()){if(unsigned(right)>depth_width)return false;depth=depth_span(first,last,left,right);if(overlaps(color,depth))return false;}
-    if(uses_texture()){const auto texture=texture_span(sampled);if(overlaps(texture,color)||(uses_depth()&&overlaps(texture,depth)))return false;}
+    if(uses_texture()){
+        const auto texture=texture_span(sampled);
+        const bool color_hit=overlaps(texture,color),depth_hit=uses_depth()&&overlaps(texture,depth);
+        if(color_hit||depth_hit){
+            // Rows of a texture and a target may interleave without sharing a byte: a pass beside its source in the
+            // same buffer rows. Texel coordinates wrap or clamp inside the texture's width, so every texel it reads
+            // lies in the columns [0, width) of the texture rows it reaches.
+            const unsigned format=registers_[0xc3]&7,stride=registers_[0xa8]&0x7ff;
+            const unsigned bits=std::array<unsigned,8>{16,16,16,32,4,8,16,32}[format];
+            if((registers_[0xc2]&1)||(stride*bits)%8)return false;
+            const std::size_t row_bytes=stride*bits/8,texture_bytes=((std::size_t(1)<<(registers_[0xb8]&15))*bits+7)/8;
+            const Strided read{texture.first,row_bytes,texture_bytes,(texture.last-texture.first+row_bytes-1)/row_bytes};
+            const std::size_t bytes=(registers_[0xd2]&3)==3?4:2;
+            const auto color_base=reinterpret_cast<std::uintptr_t>(color_memory_.bytes);
+            if(color_hit&&!apart(read,{color_base+(std::size_t(first)*width+left)*bytes,std::size_t(width)*bytes,std::size_t(right-left)*bytes,std::size_t(last-first)}))return false;
+            const auto depth_base=reinterpret_cast<std::uintptr_t>(depth_memory_.bytes);
+            if(depth_hit&&!(depth_memory_.bytes&&apart(read,{depth_base+(std::size_t(first)*depth_width+left)*2,std::size_t(depth_width)*2,std::size_t(right-left)*2,std::size_t(last-first)})))return false;
+        }
+    }
     return true;
 }
 void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,RasterJob job,bool deferred,const Span* sampled){
