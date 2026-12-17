@@ -280,7 +280,7 @@ bool GeServices::execute(unsigned budget) {
     // its queued work; only shutdown does. The synchronous pump runs on the guest thread and yields to the stop.
     for(;(threaded_||(count<budget&&!kernel_.machine.stopped()))&&!stopping_.load(std::memory_order_relaxed);++count) {
         // The GE thread goes on with its lists without landing the batch: every budget of commands it hands the
-        // queued rows to the lanes (after the previous group lands) and decodes on, which bounds the batched work.
+        // queued rows to the lanes once the previous group has landed, and decodes on.
         if(threaded_&&count==budget){count=0;pace_raster();}
         if(!front){std::lock_guard lock(mutex_);if(queue_.empty())break;front=&lists_.at(queue_.front());}
         auto& list=*front;

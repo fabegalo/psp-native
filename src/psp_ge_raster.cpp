@@ -197,6 +197,9 @@ void GeServices::pace_raster(){
 #ifdef PSP_NATIVE_VULKAN
     if(compute_){flush_raster();return;}  // compute batches keep their own grouping
 #endif
+    // Lanes still holding the previous group keep it: this thread decodes on rather than waiting for their last chunks,
+    // and the queued draws start once a later draw or pace point finds the lanes done.
+    if(!running_.empty()&&!workers_->idle())return;
     land_running();
     if(!batch_.empty())start_raster();
 }
