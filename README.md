@@ -4,7 +4,7 @@
 
 </div>
 
-<sub>Concept artwork, not a screenshot from psp-native. The original XMB/VSH remains a research goal; see the actual implementation status below.</sub>
+<sub>Concept artwork, not a screenshot from psp-native. The original XMB/VSH runs only in development builds, not in the published package; see the actual implementation status below.</sub>
 
 # psp-native
 
@@ -24,8 +24,17 @@ about 15–19 fps on the automated route, and at 23–27 fps with the opt-in dir
 while other programs kept 6–10 host cores busy; quieter runs with direct reads reached
 29–30 fps ([evidence](docs/testing.md#observed-integration-evidence)). This is not full-game
 compatibility: complete progression, save/reload, suspend/resume, other models and the
-original firmware/XMB are not qualified. **The original XMB does not run yet**; the launcher
-manages content and never imitates it.
+original firmware/XMB are not qualified. **This package does not start the original XMB**; the
+launcher manages content and never imitates it.
+
+**Development builds (not in the package).** On `main`, the developer probe `check-prx --start-vsh`
+enters the user's own 6.61 (01g) VSH directly, not from POWER ON. The original XMB renders,
+navigates and plays its sounds, starts God of War: Chains of Olympus from its disc, and HOME
+returns to the XMB for the next launch in the same process. Its combat reached a median of about
+30 presented frames per second on a quiet host (frame times 33/39/43 ms at the median, 95th and
+99th percentiles), and less while other programs load the CPU
+([evidence](docs/testing.md#observed-integration-evidence)). This path needs a source build, your
+own firmware and a VSH index decrypted outside psp-native, and is not qualified.
 
 ## Download and install
 
@@ -100,9 +109,10 @@ for a newer release of the chosen channel and opens its page; it never downloads
 | LEGO Batman (ULUS10380, USA) | plain ELF | Direct boot on PSP-1000: intro, movies, menus, Gotham gameplay with audio, controls and grappling hook; about 15–19 fps on the automated route with the default checked GE reads, 23–27 fps with the opt-in direct reads (both under heavy background load). Not certified to the end of the game. |
 | God of War: Chains of Olympus (UCUS98653, USA 1.00) | encrypted EBOOT | Optional offline container preparation with an external tool (below); native initialization passes eDRAM setup and reaches original audio PRX loading, which is not implemented. No game frames or gameplay yet. |
 | God of War: Ghost of Sparta | encrypted EBOOT | Identified; offline preparation and native execution untested. |
-| Original firmware / XMB | 6.61 update PBP | Stored and identified; does not boot. |
+| Original firmware / XMB | 6.61 update PBP | Stored and identified; does not boot from this package. |
 
 Other titles are untested: a successful import or preparation is not compatibility evidence.
+The table describes the package; development builds go further, as described above.
 
 ## Troubleshooting
 
