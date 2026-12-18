@@ -643,13 +643,15 @@ retain all guards. Write-watch diagnostics disable these views. Indexed palettes
 are decoded only after CLUT load/format changes. Optional `PSP_NATIVE_RASTER_THREADS`
 (1–8, default 1) lets the caller and workers claim chunks of independent destination
 rows, preserving primitive order within every row; the caller waits only for chunks
-already claimed, never for a worker still waking. Chunks shrink with the rows left, and
-the caller polls the last ones for up to 100 µs before sleeping. Texture feedback and
+already claimed, never for a worker still waking. Chunks shrink with the rows left down
+to single rows, and the caller polls the last ones for up to 100 µs before sleeping. Texture feedback and
 overlapping color/depth writes remain serial. A triangle draw whose texture spans its own
 color or depth rows bounds the texel rows it can sample from its vertices' v/q (every
 interpolated value lies between them), with nearest/bilinear margins after wrap or clamp;
 when those rows miss every pixel it writes, it queues with the sampled rows as its texture
-range. A job keeps the textures it reads as separate ranges, not one hull. Each kept
+range. A texture and a target that share rows of one buffer but not columns (a pass
+beside its source) are compared as column ranges over rows of one stride, so such a pass
+also runs on the lanes. A job keeps the textures it reads as separate ranges, not one hull. Each kept
 triangle carries its packed row range, so a row chunk reads only the triangles that meet
 it. An 8888 draw in a live view without logic operations, dither or stopping blend and
 stencil operations uses one of four compiled fragment variants (blend and depth test on
@@ -663,8 +665,9 @@ sample or the live vertices of a deferred draw, or a rectangle has no single hos
 color/depth layout queue and rasterize as one job. Once a job spans enough rows, the
 workers start it while the caller decodes the next draws into a second job, which
 starts only after the first lands. The GE thread does not land jobs at its command
-budget: every 4096 commands it lands the running job, starts the queued one and
-decodes on, so only a stall, an empty queue or a list end waits for the rows. Draws whose pixels could reach an unsupported
+budget: every 4096 commands it lands the running job once the workers have finished it,
+starts the queued one and decodes on, so only a stall, an empty queue, a conflicting draw
+or a list end waits for the rows. Draws whose pixels could reach an unsupported
 operation stay serial, so no worker reports an error beside the decoder. Queued
 indexed draws keep the CLUT colors decoded for them; a reload or format change
 decodes into a new version. A queued triangle draw whose vertices and indices form
