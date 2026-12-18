@@ -652,6 +652,13 @@ int main(int argc,char** argv) {
                 require(call(video,0x745A7B7A,{v,0})==0);
                 memory.store32(v+0x24,au);memory.store32(v+0x28,static_cast<unsigned>(stream.size()));
                 memory.store32(v+0x2c,descriptors);memory.store32(v+0x30,records);memory.store32(v+0x34,0);memory.store32(v+0x38,0);memory.store32(v+0x3c,1);
+#ifndef _WIN32
+                // A4 approves only the Windows Media Foundation decoder: other hosts refuse the access unit explicitly.
+                bool refused=false;
+                try{call(video,0xDBA273FA,{v,0});}
+                catch(const psprecomp::Error& error){refused=std::string_view(error.what()).starts_with("H.264 decoding is unsupported on this host");}
+                require(refused);
+#else
                 require(call(video,0xDBA273FA,{v,0})==0);
                 unsigned published=memory.load32(info+0x20);
                 if(!published){require(call(video,0xA2F0564E,{v,0})==0);published=memory.load32(info+0x20);}
@@ -663,6 +670,7 @@ int main(int argc,char** argv) {
                 memory.dcache_range(rgb,48*48*4,false,true);
                 for(unsigned y:{0u,1u,17u,46u,47u})for(unsigned x:{0u,15u,16u,31u,32u,47u})require(memory.load32(rgb+(y*48+x)*4)==(x<16?0x00ffffffu:0u));
                 require(call(video,0x307E6E1C,{v,0})==0);
+#endif
             }
             kernel.interrupts_enabled=true;
         }
