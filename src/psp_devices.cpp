@@ -2,13 +2,17 @@
 #include "psp_clock.hpp"
 #include "psprecomp/common.hpp"
 #include <algorithm>
+#include <climits>
 #include <cstring>
 #include <ctime>
+#include <utility>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
 #include <bcrypt.h>
 #else
+// getentropy(): <sys/random.h> on macOS (10.12+) and glibc (2.25+); glibc also declares it in <unistd.h>.
+#include <sys/random.h>
 #include <unistd.h>
 #endif
 
@@ -202,19 +206,22 @@ void DeviceServices::savedata_kirk(){
         0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xfe,0xff,0xff,
         0xb5,0xae,0x3c,0x52,0x3e,0x63,0x94,0x4f,0x21,0x27};
     std::array<std::uint8_t,bytes> sample{};
-    for(unsigned attempt=0;attempt<8;++attempt){
-#ifdef _WIN32
-        if(BCryptGenRandom(nullptr,sample.data(),bytes,BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)break;
-#else
-        if(getentropy(sample.data(),bytes)!=0)break;
-#endif
+    for(unsigned attempt=0;attempt<entropy_attempts;++attempt){
+        if(!entropy_(sample.data(),bytes)){kernel_.machine.stop("Host entropy source failed for savedata KIRK");return;}
         if(sample>=order||std::all_of(sample.begin(),sample.end(),[](auto b){return b==0;}))continue;
         memory.dcache_range(out,bytes,true,true);
         memory.device_copy_in(out,sample);
         kernel_.result(0);
         return;
     }
-    kernel_.machine.stop("No valid host entropy for savedata KIRK");
+    kernel_.machine.stop("No valid host entropy for savedata KIRK after "+std::to_string(entropy_attempts)+" samples");
+}
+bool DeviceServices::system_entropy(std::uint8_t* bytes,std::size_t size){
+#ifdef _WIN32
+    return size<=ULONG_MAX&&BCryptGenRandom(nullptr,bytes,static_cast<ULONG>(size),BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0;
+#else
+    return size<=256&&getentropy(bytes,size)==0;  // getentropy serves at most 256 bytes per call
+#endif
 }
 void DeviceServices::load_font_registry(const psprecomp::Elf32Image& vsh){
     // Read the VSH factory defaults from this firmware's file-backed segment.

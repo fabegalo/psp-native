@@ -1,6 +1,8 @@
 #pragma once
 #include "psp_kernel.hpp"
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <optional>
@@ -32,6 +34,12 @@ public:
     DeviceServices(Kernel& kernel,bool disc_present);
     ~DeviceServices();
     void savedata_kirk();
+    // KIRK 0x0E's host entropy: fills every byte or returns false. The system source (BCryptGenRandom or getentropy)
+    // unless a test replaces it to exercise the provider failure and the sample limit.
+    using EntropySource=bool(*)(std::uint8_t* bytes,std::size_t size);
+    static bool system_entropy(std::uint8_t* bytes,std::size_t size);
+    static constexpr unsigned entropy_attempts=8;  // samples drawn before an invalid run stops the machine
+    void use_entropy_source(EntropySource source){entropy_=source;}
     void bind_vsh_boot();
     void bind_game_boot();
     // A mesg_led resource container and the plaintext decrypted outside the runtime (scripts/psp.py).
@@ -55,6 +63,7 @@ public:
 private:
     void bind_init_callbacks();
     Kernel& kernel_;
+    EntropySource entropy_{&system_entropy};
     std::array<unsigned,16> power_callbacks_{};
     unsigned power_locks_{},power_flags_{0x1000|0x80|100},umd_callback_{},umd_error_{};
     bool disc_present_{},disc_active_{};

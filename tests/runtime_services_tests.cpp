@@ -229,8 +229,63 @@ static void kirk_request(unsigned command,unsigned capacity,unsigned input,unsig
     }
     require(memory.load32(address-4)==0x12345678&&memory.load32(address+20)==0x76543210);
 }
+// KIRK 0x0E with a replaced entropy source: a failing provider and a run of invalid samples stop the machine
+// explicitly without touching the output, and an out-of-range sample is drawn again.
+static unsigned entropy_calls;
+static void kirk_entropy(pspnative::DeviceServices::EntropySource source,const char* stop,unsigned calls,unsigned first_byte=0){
+    psprecomp::Runtime runtime;
+    auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());
+    auto& memory=runtime.memory();
+    image.load_into(memory);
+    memory.enable_data_cache();
+    pspnative::Kernel kernel(runtime,image,psprecomp::kDefaultPspUserLoadBase);
+    pspnative::DeviceServices devices(kernel,false);
+    devices.use_entropy_source(source);entropy_calls=0;
+    constexpr unsigned address=0x08900038;
+    auto& regs=runtime.cpu().gpr;
+    regs[2]=UINT32_MAX;regs[4]=address;regs[5]=20;regs[6]=0;regs[7]=0;regs[8]=14;
+    memory.store32(address-4,0x12345678);memory.store32(address+20,0x76543210);
+    memory.zero(address,20);
+    devices.savedata_kirk();
+    require(entropy_calls==calls);
+    if(stop){
+        require(runtime.stopped()&&runtime.stop_reason().starts_with(stop)&&regs[2]==UINT32_MAX);
+        for(unsigned i=0;i<20;++i)require(memory.load8(address+i)==0&&memory.device_load8(address+i)==0);
+    }else{
+        require(!runtime.stopped()&&regs[2]==0);
+        for(unsigned i=0;i<20;++i)require(memory.device_load8(address+i)==(i?i:first_byte));
+    }
+    require(memory.load32(address-4)==0x12345678&&memory.load32(address+20)==0x76543210);
+}
 int main(int argc,char** argv) {
     try {
+        {
+            std::array<std::uint8_t,20> a{},b{};
+            require(pspnative::DeviceServices::system_entropy(a.data(),a.size())&&pspnative::DeviceServices::system_entropy(b.data(),b.size())&&a!=b);
+            kirk_entropy([](std::uint8_t*,std::size_t){++entropy_calls;return false;},"Host entropy source failed",1);
+            kirk_entropy([](std::uint8_t* p,std::size_t n){++entropy_calls;std::fill(p,p+n,std::uint8_t{});return true;},
+                "No valid host entropy for savedata KIRK after 8 samples",pspnative::DeviceServices::entropy_attempts);
+            // At or above the curve order (0xFFFFFFFFFFFFFFFEFFFFB5AE3C523E63944F2127), then a valid scalar 0x7f 01 02 .. 13.
+            kirk_entropy([](std::uint8_t* p,std::size_t n){
+                for(std::size_t i=0;i<n;++i)p[i]=entropy_calls?std::uint8_t(i?i:0x7f):0xff;++entropy_calls;return true;},nullptr,2,0x7f);
+        }
+        {
+            // scePowerCancelRequest returns and clears the pending power-switch request word; nothing posts one, so
+            // repeated cancels and queries keep reporting none and leave the suspend word and clocks alone.
+            psprecomp::Runtime machine;
+            auto fixture=psprecomp::Elf32Image::from_bytes(fixture_elf());fixture.load_into(machine.memory());
+            machine.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel owner(machine,fixture,0x08804000);owner.boot(0x08804000,"test");
+            pspnative::DeviceServices power(owner,false);
+            auto call=[&](const char* library,unsigned nid,unsigned argument=0){
+                auto& cpu=machine.cpu();cpu.gpr[4]=argument;cpu.gpr[2]=0xdeadbeef;machine.invoke_import(library,nid,cpu);
+                require(!machine.stopped());return cpu.gpr[2];
+            };
+            const auto bus=call("scePower",0x478FE6F5);require(bus!=0xdeadbeef);
+            for(int i=0;i<3;++i)require(call("scePower",0xDB62C9CF)==0&&call("scePower",0x7FA406DD)==0);
+            require(call("scePower_driver",0xBA566CD0,0x1234)==0);
+            require(call("scePower",0xDB62C9CF)==0&&call("scePower",0xDB62C9CF)==0&&call("scePower",0x7FA406DD)==0&&call("scePower",0x478FE6F5)==bus);
+        }
         kirk_request(14,20,0,0);
         kirk_request(14,19,0,0);
         kirk_request(14,21,0,0);
