@@ -1,14 +1,17 @@
-// Replays local GE list captures (PSP_NATIVE_GE_CAPTURE) on a fresh console per run and reports host time, counters
+// Replays local GE list captures (PSP_NATIVE_GE_CAPTURE) after restoring their inputs and reports host time, counters
 // and a digest of the resulting VRAM and RAM, so GE paths and lane counts can be compared on real lists.
-// usage: ge_replay [--lanes N] [--threaded] [--raster-memory direct|checked] [--repeat R] files...
+// usage: ge_replay [--lanes N] [--threaded] [--raster-memory direct|checked] [--repeat R] [--allow-vram-difference] files...
 // Each run starts from the VRAM captured before the list; session_vram tells whether it ends with the VRAM the session had.
+// Only use --allow-vram-difference for an intentional diagnostic comparison. Counters must still match.
 // PSP_NATIVE_GE_READS selects checked or direct reads as in a session.
 #include "fixture_elf.hpp"
 #include "psp_ge.hpp"
 #include "psp_cost.hpp"
 #include "psprecomp/common.hpp"
 #include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <string_view>
 #include <cstring>
 #include <span>
 #include <fstream>
@@ -28,15 +31,25 @@ struct CaptureFile {
     pspnative::GeServices::ReplayState state;std::array<std::uint64_t,6> counters{};
     std::vector<std::uint8_t> vram_start,vram_end,ram;
 };
-CaptureFile load(const std::string& path){
+CaptureFile load(const std::string& path,std::size_t vram_size,std::size_t ram_size){
     std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error("cannot open "+path);
-    std::uint32_t header[5];in.read(reinterpret_cast<char*>(header),sizeof header);
+    std::uint32_t header[5]{};
+    if(!in.read(reinterpret_cast<char*>(header),sizeof header))throw std::runtime_error("truncated header "+path);
     if(header[0]!=0x50414347u||header[1]!=1u||header[2]!=sizeof(pspnative::GeServices::ReplayState))throw std::runtime_error("unsupported capture "+path);
+    if(header[3]!=vram_size||header[4]!=ram_size)throw std::runtime_error("capture memory size differs from replay console: "+path);
     CaptureFile c;in.read(reinterpret_cast<char*>(&c.state),sizeof c.state);in.read(reinterpret_cast<char*>(c.counters.data()),sizeof c.counters);
     c.vram_start.resize(header[3]);c.vram_end.resize(header[3]);c.ram.resize(header[4]);
     in.read(reinterpret_cast<char*>(c.vram_start.data()),header[3]);in.read(reinterpret_cast<char*>(c.vram_end.data()),header[3]);in.read(reinterpret_cast<char*>(c.ram.data()),header[4]);
     if(!in)throw std::runtime_error("truncated capture "+path);
+    if(in.peek()!=std::char_traits<char>::eof())throw std::runtime_error("unexpected trailing capture data "+path);
     return c;
+}
+unsigned positive(std::string_view text,const char* option){
+    unsigned n=0;
+    const auto end=text.data()+text.size();
+    auto result=std::from_chars(text.data(),end,n);
+    if(result.ec!=std::errc{}||result.ptr!=end||!n)throw std::runtime_error(std::string("invalid ")+option);
+    return n;
 }
 std::uint64_t digest(const std::vector<std::uint8_t>& bytes,std::uint64_t h=1469598103934665603ull){for(auto b:bytes)h=(h^b)*1099511628211ull;return h;}
 double cpu_seconds(){
@@ -50,15 +63,24 @@ double cpu_seconds(){
 }
 int main(int argc,char** argv){
     try{
-        unsigned lanes=1,repeat=1;bool threaded=false,direct=false;std::vector<std::string> files;
+        unsigned lanes=1,repeat=1;bool threaded=false,direct=false,allow_difference=false;std::vector<std::string> files;
         for(int i=1;i<argc;++i){
             const std::string a=argv[i];
-            if(a=="--lanes"&&i+1<argc)lanes=std::stoul(argv[++i]);
+            if(a=="--lanes"&&i+1<argc)lanes=positive(argv[++i],"--lanes");
             else if(a=="--threaded")threaded=true;
-            else if(a=="--raster-memory"&&i+1<argc)direct=std::string(argv[++i])=="direct";
-            else if(a=="--repeat"&&i+1<argc)repeat=std::stoul(argv[++i]);
+            else if(a=="--allow-vram-difference")allow_difference=true;
+            else if(a=="--raster-memory"&&i+1<argc){
+                const std::string_view mode=argv[++i];
+                if(mode!="direct"&&mode!="checked")throw std::runtime_error("invalid --raster-memory");
+                direct=mode=="direct";
+            }
+            else if(a=="--repeat"&&i+1<argc)repeat=positive(argv[++i],"--repeat");
+            else if(a.starts_with("--"))throw std::runtime_error("invalid or incomplete option "+a);
             else files.push_back(a);
         }
+        if(lanes>8)throw std::runtime_error("--lanes exceeds the GE limit of 8");
+        if(files.empty())throw std::runtime_error("expected at least one GE capture");
+        unsigned differences=0;
         double total_wall=0,total_cpu=0;std::uint64_t combined=1469598103934665603ull;
         // One console and GE for every run, as in a session: each run reloads the captured memory (the fixture module's
         // few code bytes excepted) and GE state before its list.
@@ -69,8 +91,7 @@ int main(int argc,char** argv){
         // RAM pages the replay console holds as code (fixture module, kernel stubs) keep their bytes; the GE reads none.
         std::vector<bool> code_page;
         for(const auto& file:files){
-            const auto capture=load(file);
-            if(memory.size()!=capture.ram.size())throw std::runtime_error("capture RAM size differs from the replay console");
+            const auto capture=load(file,memory.vram_bytes().size(),memory.size());
             for(unsigned r=0;r<repeat;++r){
                 const bool first=code_page.empty();if(first)code_page.assign(capture.ram.size()/4096,false);
                 for(std::size_t page=0;page<code_page.size();++page){
@@ -86,18 +107,31 @@ int main(int argc,char** argv){
                 const auto costs0=ge.thread_costs();const double cpu0=cpu_seconds();const auto t0=std::chrono::steady_clock::now();
                 runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);if(threaded)ge.drain();else{while(ge.busy())ge.pump();ge.pump();}
                 const double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count(),used=cpu_seconds()-cpu0;
-                std::vector<std::uint8_t> vram(memory.vram_bytes()),ram(memory.size());memory.device_copy_out(0x08000000,ram);
+                // GE is drained. Hash its physical buffers in place before restoring the next list.
+                const auto& vram=memory.vram_bytes();
+                const auto& ram=memory.bytes();
                 const auto h=digest(ram,digest(vram));combined=(combined^h)*1099511628211ull;
                 total_wall+=wall;total_cpu+=used;
                 const std::array<std::uint64_t,6> counts{ge.commands-before[0],ge.draws-before[1],ge.triangles-before[2],ge.pixels-before[3],ge.colored_pixels-before[4],ge.fragment_inputs-before[5]};
                 if(counts!=capture.counters)throw std::runtime_error("replay counters differ from the captured list in "+file);
+                const auto first_diff=std::mismatch(vram.begin(),vram.end(),capture.vram_end.begin()).first;
+                const bool matched=first_diff==vram.end();
                 std::cout<<file.substr(file.find_last_of("/\\")+1)<<" run="<<r<<" ms="<<std::fixed<<std::setprecision(2)<<wall*1e3<<" mcycles="<<used*1e3
-                    <<" digest="<<std::hex<<h<<std::dec<<" session_vram="<<(vram==capture.vram_end)<<" draws="<<counts[1]<<" triangles="<<counts[2]<<" pixels="<<counts[3]<<" inputs="<<counts[5];
+                    <<" digest="<<std::hex<<h<<std::dec<<" session_vram="<<matched<<" draws="<<counts[1]<<" triangles="<<counts[2]<<" pixels="<<counts[3]<<" inputs="<<counts[5];
+                if(!matched){
+                    ++differences;
+                    const auto offset=std::size_t(first_diff-vram.begin());
+                    std::size_t changed=0,last=offset;
+                    for(auto i=offset;i<vram.size();++i)if(vram[i]!=capture.vram_end[i]){++changed;last=i;}
+                    std::cout<<" first_vram_offset="<<offset<<" last_vram_offset="<<last<<" changed_bytes="<<changed;
+                }
                 if(threaded){const auto costs=ge.thread_costs();std::cout<<" ge_ms="<<(costs[unsigned(pspnative::Cost::Ge)]-costs0[unsigned(pspnative::Cost::Ge)])/1e6<<" gewait_ms="<<(costs[unsigned(pspnative::Cost::GeWait)]-costs0[unsigned(pspnative::Cost::GeWait)])/1e6;}
                 std::cout<<'\n';
             }
         }
         std::cout<<"total ms="<<std::fixed<<std::setprecision(2)<<total_wall*1e3<<" mcycles="<<total_cpu*1e3<<" combined="<<std::hex<<combined<<std::dec<<'\n';
+        if(differences&&!allow_difference)
+            throw std::runtime_error("session VRAM differs in "+std::to_string(differences)+" replay(s)");
         return 0;
     }catch(const std::exception& e){std::cerr<<"ge_replay: "<<e.what()<<'\n';return 1;}
 }

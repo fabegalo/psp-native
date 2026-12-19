@@ -434,6 +434,7 @@ endif()
 # Release contracts (computed version, update channels, package verifier); no network, games or firmware.
 find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
 if(Python3_FOUND)
+    add_test(NAME ge_replay_contracts COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ge_replay_contracts.py" $<TARGET_FILE:ge_tests> $<TARGET_FILE:ge_replay>)
     add_test(NAME release_contracts COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_contracts.py")
     add_test(NAME psp_container_preparation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/psp_container_tests.py")
 endif()
