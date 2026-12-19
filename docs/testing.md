@@ -136,6 +136,25 @@ containment. Real original-menu progression is recorded separately from these ch
 
 ## Focused correctness checks
 
+GE capture v2 appends each executed address and command word in order (8 bytes per command).
+Recording and replay reject traces exceeding 8,388,608 commands per list (64 MiB).
+`ge_replay` checks the address before using each recorded word and reports how often it
+differed from memory. Vertex, texture and other data still depend on the memory snapshot.
+Use `--watch-vram BYTE_OFFSET` for serial, single-step diagnostics. It changes batching,
+so compare the ordinary replay too. A counter or VRAM mismatch fails by default.
+
+On Windows x64, seven of eight original v1 lists (6600-6607) matched. In a temporary
+copy of 6605, reverting just the light 3 enable byte at `0x0905DD40` to its value in
+6604 resolved all 24,444 differing VRAM bytes. The original v1 capture only has final
+RAM and cannot prove the exact timing. Re-recording the reconstructed lists as v2 and
+restoring that late RAM change gave 13 differing fetches and eight matching outputs
+with 1, 3 and 6 lanes. The portable regression overwrites a subroutine between calls.
+
+Three fresh v2 lists from LEGO Batman (20-22) matched VRAM on all 12 replays
+(two repeats at 1 and 3 lanes). Their command streams used 3,736, 3,688 and
+3,688 extra bytes. Converting copies to v1 reproduced a mismatch on list 20.
+This checks capture fidelity against the recorded session, not hardware accuracy.
+
 | Area | Required checks |
 | --- | --- |
 | Content | Malformed/truncated/oversized ELF/PBP/PRX and containers, overflow-safe ranges, paths and mount isolation, content hashes, modules beyond the main EBOOT, import/export library/version identity. |

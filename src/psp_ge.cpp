@@ -17,6 +17,24 @@
 namespace pspnative {
 struct GeServices::Capture {
     std::string directory;std::uint64_t first{},count{};
+    std::vector<ReplayCommand> trace,expected;
+    std::size_t next{},changes{};
+    unsigned observe(unsigned pc,unsigned word){
+        // Record the value actually fetched, including repeated calls to a mutable address.
+        // On replay the recorded stream is authoritative, but control flow must still agree.
+        if(!expected.empty()){
+            if(next>=expected.size()||expected[next].pc!=pc)
+                throw psprecomp::Error("GE replay command address mismatch at command "+std::to_string(next+1));
+            const auto recorded=expected[next++].word;
+            changes+=recorded!=word;
+            word=recorded;
+        }
+        if(active){
+            if(trace.size()>=max_replay_commands)throw psprecomp::Error("GE capture exceeds command limit");
+            trace.push_back({pc,word});
+        }
+        return word;
+    }
     bool active{};ReplayState state;std::vector<std::uint8_t> vram;std::array<std::uint64_t,6> counters{};
 };
 void skin(const float* bones,const float* weights,unsigned count,const std::array<float,3>& position,const std::array<float,3>& normal,
@@ -186,22 +204,29 @@ void GeServices::capture_start(unsigned pc){
     auto& c=*capture_;if(completed_lists<c.first||completed_lists>=c.first+c.count)return;
     auto& s=c.state;s.registers=registers_;s.matrices=matrices_;s.palette=palette_;s.vertex_address=vertex_address_;s.index_address=index_address_;s.pc=pc;
     s.translation_width=kernel_.memory.vram_translation_width();s.carry_u=carry_.u;s.carry_v=carry_.v;s.carry_normal=carry_.normal;s.zero_normal_sign=zero_normal_sign_;
-    c.vram=kernel_.memory.vram_bytes();c.counters={commands,draws,triangles,pixels,colored_pixels,fragment_inputs};c.active=true;
+    c.trace.clear();c.vram=kernel_.memory.vram_bytes();c.counters={commands,draws,triangles,pixels,colored_pixels,fragment_inputs};c.active=true;
 }
 void GeServices::capture_end(){
-    auto& c=*capture_;if(!c.active)return;c.active=false;
+    auto& c=*capture_;
+    if(c.next!=c.expected.size())throw psprecomp::Error("GE replay ended before the recorded command stream");
+    if(!c.active)return;c.active=false;
     const std::array<std::uint64_t,6> now{commands,draws,triangles,pixels,colored_pixels,fragment_inputs};
     for(unsigned i=0;i<now.size();++i)c.counters[i]=now[i]-c.counters[i];
     std::vector<std::uint8_t> ram(kernel_.memory.size());kernel_.memory.device_copy_out(0x08000000,ram);
     const auto& vram=kernel_.memory.vram_bytes();
     std::ofstream out(c.directory+"/list-"+std::to_string(completed_lists-1)+".gecap",std::ios::binary);
     auto put=[&](const void* p,std::size_t n){out.write(static_cast<const char*>(p),std::streamsize(n));};
-    const std::uint32_t header[]={0x50414347u,1u,unsigned(sizeof(ReplayState)),unsigned(vram.size()),unsigned(ram.size())};
+    const std::uint32_t header[]={0x50414347u,2u,unsigned(sizeof(ReplayState)),unsigned(vram.size()),unsigned(ram.size())};
     put(header,sizeof header);put(&c.state,sizeof c.state);put(c.counters.data(),sizeof c.counters);put(c.vram.data(),c.vram.size());put(vram.data(),vram.size());put(ram.data(),ram.size());
+    static_assert(sizeof(ReplayCommand)==8);
+    put(c.trace.data(),c.trace.size()*sizeof(ReplayCommand));
     if(!out)throw psprecomp::Error("GE capture write failed");
 }
-void GeServices::restore(const ReplayState& s){
+std::size_t GeServices::replay_word_changes()const{return capture_?capture_->changes:0;}
+void GeServices::restore(const ReplayState& s,const std::vector<ReplayCommand>& trace){
     std::lock_guard lock(mutex_);if(!queue_.empty())throw psprecomp::Error("GE replay state needs an idle GE");
+    if(!trace.empty()&&!capture_)capture_=std::make_unique<Capture>();
+    if(capture_){capture_->expected=trace;capture_->next=0;capture_->changes=0;}
     registers_=s.registers;matrices_=s.matrices;palette_=s.palette;palette_dirty_bytes_=unsigned(palette_.size());decoded_palette_format_=UINT32_MAX;
     vertex_address_=s.vertex_address;index_address_=s.index_address;offset_=0;carry_.u=s.carry_u;carry_.v=s.carry_v;carry_.normal=s.carry_normal;
     zero_normal_sign_=s.zero_normal_sign;vertex_layout_={};kernel_.memory.set_vram_translation_width(s.translation_width);
@@ -264,6 +289,10 @@ void GeServices::pump() {
     service();
 }
 bool GeServices::execute(unsigned budget) {
+    // Select once per pump. Normal gameplay has no trace allocation or per-command observation.
+    return capture_?execute_commands<true>(budget):execute_commands<false>(budget);
+}
+template<bool Observe> bool GeServices::execute_commands(unsigned budget) {
     CostScope scope(Cost::Ge);
     // Keep the row permutation stable until this bounded group lands, including on stalls.
     std::lock_guard translation(translation_mutex_);
@@ -310,6 +339,7 @@ bool GeServices::execute(unsigned budget) {
             }
             else try{word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
         }
+        if constexpr(Observe)word=capture_->observe(address,word);
         recent_commands_[recent_count_++%16]={address,word};const auto op=word>>24,value=word&0x00ffffff;list.pc+=4;++commands;
         registers_[op]=value;
         try{switch(op) {

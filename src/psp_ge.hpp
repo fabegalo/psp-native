@@ -94,7 +94,22 @@ public:
         unsigned vertex_address{},index_address{},pc{},translation_width{};float carry_u{},carry_v{};std::array<float,3> carry_normal{};float zero_normal_sign{1};
     };
     // Replay only: an idle GE takes a captured state before its list is enqueued.
-    void restore(const ReplayState& state);
+    static constexpr std::size_t max_replay_commands=8u*1024u*1024u;  // 64 MiB at eight bytes per command
+    struct ReplayCommand {std::uint32_t pc,word;};
+    void restore(const ReplayState& state,const std::vector<ReplayCommand>& trace={});
+    std::size_t replay_word_changes()const;  // read after drain only
+    // Diagnostic replay only. execute(1) lands every draw, changing batch boundaries.
+    struct ReplayStep {unsigned pc,word,vertex,texture;};
+    ReplayStep replay_step(){
+        if(!busy())throw psprecomp::Error("GE step needs a runnable synchronous list");
+        const auto vertex=vertex_address_;
+        const auto texture=uses_texture()?(registers_[0xa0]&0xfffff0u)|((registers_[0xa8]&0xff0000u)<<8):0u;
+        const auto before=commands;
+        execute(1);
+        if(commands!=before+1)throw psprecomp::Error("GE replay made no progress");
+        const auto [pc,word]=recent_commands_[(recent_count_-1)%recent_commands_.size()];
+        return {pc,word,vertex,texture};
+    }
 private:
     struct Capture;
     std::unique_ptr<Capture> capture_;
@@ -124,6 +139,7 @@ private:
     std::thread thread_;
     void kick(){{std::lock_guard lock(mutex_);kicked_=true;}work_.notify_one();}
     void run();
+    template<bool Observe> bool execute_commands(unsigned budget);
     bool execute(unsigned budget);  // true when it stopped at the budget with commands possibly left
     void service();
     bool parallel_enabled_{true};
