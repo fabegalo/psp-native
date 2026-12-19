@@ -312,6 +312,10 @@ unsigned GeServices::texture(const TextureState& s,float u,float v,bool linear) 
         auto column=[&](unsigned i){const unsigned b=i/2;return s.swizzle?(b/16)*128+(b&15):b;};
         auto entry=[&](unsigned r,unsigned i){return s.palette[(s.direct[r+column(i)]>>((i&1)*4))&15];};
         t0=entry(r0,x0);t1=entry(r0,x1);t2=entry(r1,x0);t3=entry(r1,x1);
+    }else if(s.direct&&s.format==0){
+        auto column=[&](unsigned i){const unsigned b=i*2;return s.swizzle?(b/16)*128+(b&15):b;};
+        auto load=[&](unsigned r,unsigned i){const auto* p=s.direct+r+column(i);return rgba_from_565_bytes(p[0],p[1]);};
+        t0=load(r0,x0);t1=load(r0,x1);t2=load(r1,x0);t3=load(r1,x1);
     }else if(s.direct&&s.format<3){
         auto column=[&](unsigned i){const unsigned b=i*2;return s.swizzle?(b/16)*128+(b&15):b;};
         auto load=[&](unsigned r,unsigned i){std::uint16_t half;std::memcpy(&half,s.direct+r+column(i),2);return rgba_from_pixel(half,s.format);};
@@ -319,10 +323,7 @@ unsigned GeServices::texture(const TextureState& s,float u,float v,bool linear) 
     }else{
         t0=texel(s,r0,x0);t1=texel(s,r0,x1);t2=texel(s,r1,x0);t3=texel(s,r1,x1);
     }
-    // Two channels per word in 16-bit lanes: a lane peaks at 255*16 < 4096, so per-channel results are unchanged.
-    auto lerp=[](unsigned a,unsigned b,unsigned f){return ((a*(16-f)+b*f)>>4)&0x00ff00ffu;};
-    auto channels=[&](unsigned shift){constexpr unsigned lanes=0x00ff00ffu;return lerp(lerp((t0>>shift)&lanes,(t1>>shift)&lanes,fx),lerp((t2>>shift)&lanes,(t3>>shift)&lanes,fx),fy);};
-    return channels(0)|(channels(8)<<8);
+    return bilinear_rgba(t0,t1,t2,t3,fx,fy);
 }
 unsigned GeServices::shade(const TextureState& s,unsigned color,float u,float v,bool linear) const {
     const auto tex=texture(s,u,v,linear),function=s.function;
