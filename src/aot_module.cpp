@@ -11,6 +11,9 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#include <bcrypt.h>
+#include <array>
+#include <fstream>
 #else
 #include <dlfcn.h>
 #endif
@@ -18,6 +21,37 @@
 namespace pspnative {
 using psprecomp::Error;
 namespace {
+// Stream every byte on every mapping, including reloads after ExitGame. A large
+// DLL must not require a same-sized temporary allocation in the console process.
+std::string artifact_digest(const std::filesystem::path& path){
+#ifdef _WIN32
+    std::ifstream input(path,std::ios::binary);
+    if(!input)throw Error("Cannot open AOT artifact");
+    struct Hash {
+        BCRYPT_HASH_HANDLE handle=nullptr;
+        ~Hash(){if(handle)BCryptDestroyHash(handle);}
+    } hash;
+    if(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE,&hash.handle,nullptr,0,nullptr,0,0)<0)
+        throw Error("Cannot initialize AOT artifact SHA-256");
+    std::vector<unsigned char> block(256*1024);
+    do{
+        input.read(reinterpret_cast<char*>(block.data()),block.size());
+        if(input.bad()||(input.fail()&&!input.eof()))throw Error("Cannot read AOT artifact");
+        const auto count=static_cast<ULONG>(input.gcount());
+        if(count&&BCryptHashData(hash.handle,block.data(),count,0)<0)
+            throw Error("Cannot hash AOT artifact");
+    }while(!input.eof());
+    std::array<unsigned char,32> bytes{};
+    if(BCryptFinishHash(hash.handle,bytes.data(),static_cast<ULONG>(bytes.size()),0)<0)
+        throw Error("Cannot finish AOT artifact SHA-256");
+    std::string result;
+    result.reserve(64);
+    for(const auto byte:bytes){result+="0123456789abcdef"[byte>>4];result+="0123456789abcdef"[byte&15];}
+    return result;
+#else
+    return psprecomp::sha256_file(path);
+#endif
+}
 void close_native(void* handle){
 #ifdef _WIN32
     FreeLibrary(static_cast<HMODULE>(handle));
@@ -39,7 +73,7 @@ PspAotQuery open_native(const std::filesystem::path& path,void*& handle){
 
 unsigned AotModules::load(const AotArtifact& a,bool main){
     if(!a.library.is_absolute()||a.library_hash.size()!=64||a.source_hash.size()!=64||
-       psprecomp::sha256_file(a.library)!=a.library_hash||psprecomp::sha256_file(a.image)!=a.source_hash)
+       artifact_digest(a.library)!=a.library_hash||artifact_digest(a.image)!=a.source_hash)
         throw Error("AOT artifact verification failed");
     const auto elf=psprecomp::Elf32Image::from_file(a.image);
     if(!elf.is_psp_prx()||(a.base&255))throw Error("Invalid PRX mapping");

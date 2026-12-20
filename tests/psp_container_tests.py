@@ -189,6 +189,35 @@ class Containers(unittest.TestCase):
                     self.assertTrue(any('-DPSP_NATIVE_PRX_DIRS=' + generated.as_posix() in c for c in calls))
                 self.assertEqual(len(prepared('release')), 2)
 
+    def test_prx_multi_module_generation_rejects_mismatched_report(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)):
+            root = Path(tmp)
+            jobs = []
+            for n in range(3):
+                source = root / f'{n}.prx'
+                source.write_bytes(bytes(n+1))
+                identity = dict(source=psp.sha_file(source), base=f'0x0880{n}000', optimization='diagnostic')
+                jobs.append((identity, source, source.stem, root/f'{n}.dll'))
+
+            def generate(command):
+                _, source, _, stage, base, _ = command
+                output = Path(stage)
+                (output/'generated_0.cpp').write_text(source.name)
+                psp.write_json(output/'auto_codegen_report.json', dict(
+                    source_sha256=psp.sha_file(source), load_base=base if source.name != bad else '0x08000000'))
+
+            with patch.object(psp, 'run', side_effect=generate):
+                bad = '1.prx'
+                with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                    psp.generate_prx_inputs('tool', list(jobs), 2)
+                self.assertFalse(list(root.rglob('receipt.json')))
+                bad = None
+                results = psp.generate_prx_inputs('tool', list(jobs), 2)
+                self.assertEqual(len(results), len(jobs))
+                for identity, target, generated in results:
+                    self.assertEqual(generated, psp.prx_cache(identity)/'generated')
+                    self.assertEqual((generated/'generated_0.cpp').read_text(), target+'.prx')
+
     def test_prx_incremental_inputs_require_exact_match(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)):
             identity = dict(version=psp.VERSION, generator='a', base='0x08000000', extension='.dll')

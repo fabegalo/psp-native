@@ -824,6 +824,37 @@ def start_prepared_vsh(args):
         prepare_prxs(args)
 
 
+def generate_prx_inputs(generator, jobs, parallelism):
+    """Generate independent modules before any CMake build or receipt publication."""
+    from concurrent.futures import ThreadPoolExecutor
+    builds = prior_prx_builds() if any(binary.is_file() for _, _, _, binary in jobs) else None
+
+    def generate(job):
+        identity, source, target, binary = job
+        base = identity['base']
+        root = prx_cache(identity)
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as stage:
+            # MSVC skips /O2 for functions as large as 16 KiB units (C4883); 4 KiB units stay optimized.
+            unit = '0x1000' if identity['optimization'] == 'release' else '0x4000'
+            run([generator, source, '--auto', stage, base, unit])
+            report = read_json(Path(stage) / 'auto_codegen_report.json')
+            if report['source_sha256'] != identity['source'] or report['load_base'] != base:
+                raise ValueError('PRX code generation identity mismatch')
+            generated = matching_prx_sources(identity, binary, Path(stage), builds)
+            if generated is None:
+                generated = root / 'generated'
+                sync_generated(Path(stage), generated)
+            else:
+                print('Reusing identical PRX build inputs:', source)
+        return identity, target, generated
+
+    # Dispatch large images first. The original mapping order stays in requests.
+    jobs.sort(key=lambda job: job[1].stat().st_size, reverse=True)
+    with ThreadPoolExecutor(max_workers=min(parallelism, len(jobs))) as pool:
+        return list(pool.map(generate, jobs))
+
+
 def prepare_prxs(args):
     """Prepare relocatable images by source and base, independently of any game."""
     cmake = shutil.which('cmake')
@@ -863,8 +894,7 @@ def prepare_prxs(args):
                   build=sha_file(ROOT / 'CMakeLists.txt'), fp_model=FP_MODEL, configuration='Release')
     # As for a main module, auto prefers verified Release code and prepares Diagnostic code when cold.
     modes = ('release', 'diagnostic') if args.optimization == 'auto' else (args.optimization,)
-    requests, pending = [], []
-    builds = None
+    requests, missing = [], {}
     for address, source in sources:
         base = f'0x{address:08X}'
         source_sha = sha_file(source)
@@ -878,26 +908,9 @@ def prepare_prxs(args):
         requests.append((source.resolve(), identity))
         if checking:
             raise MissingPrx(f'Missing or stale PRX cache for {source}, run prepare-prx offline')
-        root = prx_cache(identity)
-        root.mkdir(parents=True, exist_ok=True)
         target = 'prx_' + identity['source'] + '_' + base
-        binary = BUILD / (prefix + target + extension)
-        with tempfile.TemporaryDirectory(dir=root) as stage:
-            # MSVC skips /O2 for functions as large as 16 KiB units (C4883); 4 KiB units stay optimized.
-            unit = '0x1000' if identity['optimization'] == 'release' else '0x4000'
-            run([generator, source.resolve(), '--auto', stage, base, unit])
-            report = read_json(Path(stage) / 'auto_codegen_report.json')
-            if report['source_sha256'] != identity['source'] or report['load_base'] != base:
-                raise ValueError('PRX code generation identity mismatch')
-            if builds is None and binary.is_file():
-                builds = prior_prx_builds()
-            generated = matching_prx_sources(identity, binary, Path(stage), builds)
-            if generated is None:
-                generated = root / 'generated'
-                sync_generated(Path(stage), generated)
-            else:
-                print('Reusing identical PRX build inputs:', source)
-        pending.append((identity, target, generated))
+        missing[target] = (identity, source.resolve(), target, BUILD / (prefix + target + extension))
+    pending = generate_prx_inputs(generator, list(missing.values()), args.jobs) if missing else []
     candidates = {}
     for mode in sorted({i['optimization'] for i, _, _ in pending}):
         group = [item for item in pending if item[0]['optimization'] == mode]

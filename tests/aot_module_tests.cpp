@@ -451,7 +451,10 @@ int main(int argc,char** argv){
         };
         if(reserve_volatile)volatile_call(0x3E0271D3);
         auto bad=artifacts.front();
-        bad.library_hash[0]^=1;
+        bad.library_hash[0]=bad.library_hash[0]=='0'?'1':'0';
+        reject([&]{modules.load(bad);});
+        bad=artifacts.front();
+        bad.source_hash[0]=bad.source_hash[0]=='0'?'1':'0';
         reject([&]{modules.load(bad);});
         bad=artifacts.front();bad.base+=0x1000;
         reject([&]{modules.load(bad);});
