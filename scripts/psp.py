@@ -51,7 +51,6 @@ FP_MODEL = 'strict'
 MODELS = {'psp-1000': True, 'psp-2000': False, 'psp-3000': False, 'psp-go': False, 'psp-street': False}
 UMD_EXECUTABLE = 'PSP_GAME/SYSDIR/EBOOT.BIN'
 DIRECT_EXECUTABLE = 'PSP_GAME/SYSDIR/BOOT.BIN'
-BOOT_ENTRIES = (UMD_EXECUTABLE, DIRECT_EXECUTABLE, 'DATA.PSP', 'module')
 # Optional, separately installed GPLv3 CLI; never linked, bundled or downloaded by psp-native.
 # John-K/pspdecrypt 1.0, source e1c1dd6adccc84e0b95c0036d5343237fb06d7d5, official Windows asset.
 DECRYPT_TOOL_SHA256 = '6eea3ad4003718e36fb8655f74f30101553d97fe95f01ebe09c1d4f66741e756'
@@ -201,31 +200,24 @@ def identify(path):
     record = dict(path=str(path), size=path.stat().st_size, sha256=sha_file(path), container=inventory['container'],
                   entry_count=len(entries), sfo=sfo, module=None, kind='game', status='ready', reason=None,
                   icon=dict(offset=icon['offset'], size=icon['size']) if icon and icon['size'] <= ICON_LIMIT else None)
-    if 'DATA.PSAR' in by_path:
+    if record['container'] == 'pbp' and 'DATA.PSAR' in by_path:
         # A system update package: identified, but the original firmware/XMB does not boot yet.
         record.update(kind='firmware', status='unsupported', reason='firmware-not-bootable')
         return record
-    # VSH chooses a path, not the first ELF in the directory. Keep the
-    # original disc entry visible even when only direct boot is available.
-    if record['container'] == 'iso9660' and UMD_EXECUTABLE in by_path:
-        record['umd_entry'] = dict(by_path[UMD_EXECUTABLE])
-    blocked = False
-    for name in BOOT_ENTRIES:
-        entry = by_path.get(name)
-        if not entry:
-            continue
-        if entry['format'] == 'encrypted_or_compressed_psp':
-            if not decryption_tool():
-                blocked = True
-                continue
-        elif entry['format'] != 'elf':
-            continue
-        if entry['size'] > MODULE_LIMIT:
-            raise ValueError('Executable exceeds the current 64 MiB preparation limit')
-        record['module'] = entry
-        break
+    # The container determines which entry can start. In particular, a plain
+    # BOOT.BIN cannot make a disc ready when VSH requests EBOOT.BIN.
+    name = {'iso9660': UMD_EXECUTABLE, 'pbp': 'DATA.PSP'}.get(record['container'], 'module')
+    entry = by_path.get(name)
+    if entry and name == UMD_EXECUTABLE:
+        record['umd_entry'] = dict(entry)
+    if not entry or entry['format'] not in ('elf', 'encrypted_or_compressed_psp'):
+        record.update(status='unsupported', reason='no-boot-module')
+    elif entry['size'] > MODULE_LIMIT:
+        raise ValueError('Executable exceeds the current 64 MiB preparation limit')
+    elif entry['format'] == 'encrypted_or_compressed_psp' and not decryption_tool():
+        record.update(status='unsupported', reason='encrypted-executable')
     else:
-        record.update(status='unsupported', reason='encrypted-executable' if blocked else 'no-boot-module')
+        record['module'] = entry
     return record
 
 
@@ -233,13 +225,17 @@ def import_content(path, *, umd_digest=None):
     """Catalog entry plus the boot module extracted (and verified) once per source hash."""
     step('Identifying the game')
     record = identify(path)
+    if umd_digest is not None and record['sha256'] != umd_digest:
+        raise ValueError('The UMD changed during identification')
+    if record['container'] == 'iso9660' and record['status'] != 'ready':
+        if record['reason'] == 'encrypted-executable':
+            raise ValueError('The UMD contains a protected EBOOT.BIN. An authorized preparation is required.')
+        raise ValueError('The UMD has no supported EBOOT.BIN for the PSP menu')
     if record['status'] != 'ready':
         raise ValueError({'encrypted-executable': 'Encrypted boot module: set PSP_NATIVE_DECRYPT_TOOL to pspdecrypt 1.0 (see the README)',
                           'firmware-not-bootable': 'Firmware update packages cannot boot yet: the original XMB is not functional',
                           'no-boot-module': 'No plain ELF boot module was found'}[record['reason']])
     if umd_digest is not None:
-        if record['sha256'] != umd_digest:
-            raise ValueError('The UMD changed during identification')
         if record['container'] != 'iso9660' or record['module']['path'] != UMD_EXECUTABLE:
             raise ValueError('The PSP menu requires a verified EBOOT.BIN. Direct boot cannot replace it')
     catalog = LOCAL / 'catalog'

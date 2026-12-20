@@ -590,6 +590,16 @@ class Containers(unittest.TestCase):
             self.assertEqual(source.read_bytes(), header)
             self.assertEqual(sorted(p.name for p in work.iterdir()), ['source.psp', 'tool.exe'])
 
+    def test_disc_without_menu_entry_cannot_import_an_unrelated_module(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            iso = Path(tmp) / 'disc.iso'
+            iso.write_bytes(b'synthetic')
+            entries = [dict(path=name, format='elf', size=6) for name in (psp.DIRECT_EXECUTABLE, 'DATA.PSP', 'module')]
+            with patch.object(psp, 'inspect', return_value=dict(container='iso9660', entries=entries)):
+                info = psp.identify(iso)
+                self.assertIsNone(info['module'])
+                self.assertEqual(info['reason'], 'no-boot-module')
+
     def test_disc_menu_and_direct_modules_stay_distinct(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)), \
                 patch.object(psp, 'inspector', return_value='inspector'), contextlib.redirect_stdout(io.StringIO()):
@@ -611,16 +621,27 @@ class Containers(unittest.TestCase):
                     patch.object(psp.subprocess, 'run', side_effect=extract) as extraction:
                 self.assertEqual(psp.identify(iso)['module'], menu)
                 provider.return_value = None
-                legacy = psp.import_content(iso)
-                self.assertEqual(legacy['umd_entry'], menu)
-                original = Path(legacy['module']['local_path'])
+                unavailable = psp.identify(iso)
+                self.assertIsNone(unavailable['module'])
+                self.assertEqual(unavailable['umd_entry'], menu)
+                self.assertEqual(unavailable['reason'], 'encrypted-executable')
+                with self.assertRaisesRegex(ValueError, 'EBOOT.BIN'):
+                    psp.import_content(iso)
+                self.assertFalse(index.exists())
+                extraction.assert_not_called()
+                # Emulate the catalog previously written by a direct-only import.
+                original = index.with_suffix('') / 'entry.elf'
+                original.parent.mkdir(parents=True)
+                original.write_bytes(b'direct')
+                legacy = dict(sha256=digest, module=dict(direct, local_path=str(original), sha256=psp.sha_file(original)))
+                psp.write_json(index, legacy)
                 old = index.read_bytes()
                 with self.assertRaisesRegex(psp.MissingPrx, 'BOOT.BIN'):
                     psp.umd_game(iso)
-                with self.assertRaisesRegex(ValueError, 'Direct boot'):
+                with self.assertRaisesRegex(ValueError, 'EBOOT.BIN'):
                     psp.umd_game(iso, prepare=True)
                 self.assertEqual(index.read_bytes(), old)
-                self.assertEqual(extraction.call_count, 1)
+                extraction.assert_not_called()
                 menu['format'] = 'elf'
                 with self.assertRaisesRegex(ValueError, 'changed'):
                     psp.import_content(iso, umd_digest='0' * 64)
@@ -629,10 +650,11 @@ class Containers(unittest.TestCase):
                 self.assertEqual(source, psp.sha_file(prepared))
                 self.assertEqual(original.read_bytes(), b'direct')
                 self.assertEqual(psp.umd_game(iso), (prepared, source))
-                self.assertEqual(extraction.call_count, 2)
+                self.assertEqual(extraction.call_count, 1)
+                self.assertEqual(extraction.call_args.args[0][-2], psp.UMD_EXECUTABLE)
                 self.assertEqual(psp.import_content(iso)['module']['local_path'], str(prepared))
                 menu['format'] = 'unknown'
-                with self.assertRaisesRegex(ValueError, 'Refusing'):
+                with self.assertRaisesRegex(ValueError, 'EBOOT.BIN'):
                     psp.import_content(iso)
                 self.assertEqual(psp.umd_game(iso), (prepared, source))
                 psp.write_json(index, dict(legacy, sha256='0' * 64))

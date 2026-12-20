@@ -96,10 +96,10 @@ if __name__ == '__main__':
     game_sfo = sfo({'CATEGORY': 'UG', 'DISC_ID': 'ULUS99001', 'DISC_VERSION': '1.00', 'PSP_SYSTEM_VER': '3.52',
                     'TITLE': 'Launcher Test', 'PARENTAL_LEVEL': 1})
     (games / 'Launcher Test (USA).iso').write_bytes(iso({
-        'PSP_GAME/PARAM.SFO': game_sfo, 'PSP_GAME/ICON0.PNG': png(144, 80, (26, 140, 255)), 'PSP_GAME/SYSDIR/BOOT.BIN': ELF}))
+        'PSP_GAME/PARAM.SFO': game_sfo, 'PSP_GAME/ICON0.PNG': png(144, 80, (26, 140, 255)), 'PSP_GAME/SYSDIR/EBOOT.BIN': ELF}))
     (games / 'Encrypted Test (Europe).iso').write_bytes(iso({
         'PSP_GAME/PARAM.SFO': sfo({'DISC_ID': 'UCES99002', 'TITLE': 'Encrypted Test'}),
-        'PSP_GAME/SYSDIR/EBOOT.BIN': b'~PSP' + bytes(300)}))
+        'PSP_GAME/SYSDIR/BOOT.BIN': ELF, 'PSP_GAME/SYSDIR/EBOOT.BIN': b'~PSP' + bytes(300)}))
     (games / 'Broken.iso').write_bytes(bytes(777))
     (games / 'notes.txt').write_text('ignored by folder scans\n')
     (homebrew / 'Launcher Homebrew' / 'EBOOT.PBP').write_bytes(pbp({

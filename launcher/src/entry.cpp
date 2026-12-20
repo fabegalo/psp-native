@@ -112,6 +112,15 @@ Entry entry_from_json(const QJsonObject& o) {
     e.preparedAt = o.value(QStringLiteral("preparedAt")).toInteger();
     e.size = o.value(QStringLiteral("size")).toInteger();
     e.modified = o.value(QStringLiteral("modified")).toInteger();
+    // Reinspect old direct-only discs once. Refreshing the file keeps user metadata.
+    if (e.isDisc() && e.ready()) {
+        for (const auto& detail : e.details) {
+            if (detail.toMap().value(QStringLiteral("value")).toString() == QLatin1String("PSP_GAME/SYSDIR/BOOT.BIN")) {
+                e.modified = -1;
+                break;
+            }
+        }
+    }
     e.playCount = o.value(QStringLiteral("playCount")).toInt();
     e.lastResult = o.value(QStringLiteral("lastResult")).toString();
     if (e.title.isEmpty()) e.title = QFileInfo(e.path).completeBaseName();

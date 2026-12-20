@@ -17,12 +17,15 @@ game = records['games/Launcher Test (USA).iso']
 assert game['ok'] and game['kind'] == 'game' and game['system'] == 'psp' and game['status'] == 'ready', game
 assert game['title'] == 'Launcher Test' and game['headerTitle'] == 'ULUS99001' and game['region'] == 'NTSC-U', game
 assert game['badges'] == ['UMD', 'Plain ELF'] and game['icon'] and game['icon']['size'] > 0, game
-for row in ({'label': 'Boot module', 'value': 'PSP_GAME/SYSDIR/BOOT.BIN', 'mono': True},
+for row in ({'label': 'Boot module', 'value': 'PSP_GAME/SYSDIR/EBOOT.BIN', 'mono': True},
             {'label': 'Firmware the disc requires', 'value': '3.52'}, {'label': 'Container', 'value': 'iso9660'}):
     assert row in game['details'], (row, game)
 encrypted = records['games/Encrypted Test (Europe).iso']
 assert encrypted['ok'] and encrypted['status'] == 'unsupported' and encrypted['reason']['code'] == 'encrypted-executable', encrypted
 assert encrypted['region'] == 'PAL', encrypted
+assert encrypted['badges'] == ['UMD', 'Encrypted'], encrypted
+assert any(d['value'] == 'PSP_GAME/SYSDIR/EBOOT.BIN' for d in encrypted['details']), encrypted
+assert not any(d['value'] == 'PSP_GAME/SYSDIR/BOOT.BIN' for d in encrypted['details']), encrypted
 homebrew = records['Launcher Homebrew/EBOOT.PBP']
 assert homebrew['ok'] and homebrew['system'] == 'homebrew' and homebrew['status'] == 'ready', homebrew
 assert homebrew['title'] == 'Launcher Homebrew' and homebrew['badges'] == ['PBP', 'Plain ELF'], homebrew

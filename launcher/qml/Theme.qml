@@ -93,8 +93,8 @@ QtObject {
     function reasonText(code, arg) {
         switch (code) {
         case "firmware-not-bootable": return qsTr("PSP update %1. Select your flash0 folder in Console.").arg(arg)
-        case "encrypted-executable": return qsTr("The game's boot module is encrypted. Offline preparation requires the separately installed pspdecrypt 1.0 tool; see the README.")
-        case "no-boot-module": return qsTr("No boot module (EBOOT.BIN or BOOT.BIN) was found in this image.")
+        case "encrypted-executable": return qsTr("The game needs a verified preparation of its protected executable.")
+        case "no-boot-module": return qsTr("No supported startup executable was found in this image.")
         }
         return ""
     }
