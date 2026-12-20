@@ -201,8 +201,8 @@ void Automation::check_saves() {
     const auto empty = request(nullptr, "play");
     const auto refused = [&] { return !request(&disc, "play").error.isEmpty(); };
     if (!empty.error.isEmpty() || empty.arguments.contains(QStringLiteral("--umd")) ||
-        !refused() || request(&disc, "prepare").error.isEmpty())
-        fail(QStringLiteral("XMB: empty drive or missing offline import"));
+        !refused() || !request(&disc, "prepare").arguments.contains(QStringLiteral("--umd")))
+        fail(QStringLiteral("XMB: first preparation must not require an existing catalog"));
     const QString catalog = data.filePath(QStringLiteral("catalog/%1.json").arg(disc.sha256));
     const auto record = [&](const QString& file) {
         return QJsonDocument(QJsonObject{{QStringLiteral("sha256"), disc.sha256},
@@ -211,10 +211,11 @@ void Automation::check_saves() {
     if (!put(catalog, "{}") || !refused() ||
         !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/BOOT.BIN"))) || !refused())
         return fail(QStringLiteral("XMB: catalog filter"));
-    disc.canImportUmd = true;
-    if (!request(&disc, "prepare").arguments.contains(QStringLiteral("--umd")) || !refused())
-        fail(QStringLiteral("XMB: import candidate can prepare but cannot play"));
-    disc.canImportUmd = false;
+    disc.status = QStringLiteral("ready");
+    if (!request(&disc, "prepare").arguments.contains(QStringLiteral("--umd")) || !refused() ||
+        request(&disc, "prepare", false).error.isEmpty() || request(&disc, "play", false).error.isEmpty())
+        fail(QStringLiteral("XMB: a direct-only import must be preparable through the menu only"));
+    disc.status = QStringLiteral("unsupported");
     if (!put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/EBOOT.BIN"))) || !refused() ||
         console::prepared_umd(disc, fixture.path(), fixture.path(), QStringLiteral("auto")))
         return fail(QStringLiteral("XMB: catalog alone cannot authorize insertion"));
@@ -232,11 +233,14 @@ void Automation::check_saves() {
         !play.join(' ').contains(QStringLiteral("--volume 0")) || !play.join(' ').contains(QStringLiteral("--lanes 4")) ||
         !play.join(' ').contains(QStringLiteral("Home=72")) || request(&disc, "play", false).error.isEmpty())
         fail(QStringLiteral("XMB: offline preparation, controls or direct-boot gate"));
-    disc.viaXmb = false;
-    disc.status = QStringLiteral("ready");
-    const auto direct = request(&disc, "play", false).arguments;
-    if (direct.value(1) != QStringLiteral("play") || direct.value(2) != disc.path || direct.contains(QStringLiteral("--vsh-set")))
-        fail(QStringLiteral("XMB: direct boot changed"));
+    Entry homebrew = disc;
+    homebrew.viaXmb = false;
+    homebrew.system = QStringLiteral("homebrew");
+    homebrew.path = data.filePath(QStringLiteral("test.elf"));
+    homebrew.status = QStringLiteral("ready");
+    const auto direct = request(&homebrew, "play", false).arguments;
+    if (direct.value(1) != QStringLiteral("play") || direct.value(2) != homebrew.path || direct.contains(QStringLiteral("--vsh-set")))
+        fail(QStringLiteral("XMB: homebrew command changed"));
     out() << "automation: original XMB and direct boot commands ok" << Qt::endl;
     out() << "automation: saves, controls and session settings ok" << Qt::endl;
 }
@@ -368,9 +372,10 @@ void Automation::finish() {
             fail(QStringLiteral("library.json was not written"));
     } else {
         const auto entries = QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("entries")).toArray();
-        int ready = 0;
-        for (const auto& value : entries) ready += value.toObject().value(QStringLiteral("status")).toString() == QLatin1String("ready");
-        out() << "automation: persisted " << entries.size() << " entries (" << ready << " ready)" << Qt::endl;
+        // A persisted probe describes the source. Only the active profile knows
+        // which UMDs have verified artifacts for the XMB.
+        const int ready = launcher_.readyCount();
+        out() << "automation: persisted " << entries.size() << " entries (" << ready << " ready in profile)" << Qt::endl;
         if (options_.expect_entries >= 0 && entries.size() != options_.expect_entries)
             fail(QStringLiteral("expected %1 persisted entries").arg(options_.expect_entries));
         if (options_.expect_ready >= 0 && ready != options_.expect_ready)

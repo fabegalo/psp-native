@@ -279,12 +279,14 @@ Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonOb
     if (xmb) {
         if (!flash_available(flash))
             return {{}, QStringLiteral("Choose an extracted PSP-1000 6.61 flash0 folder")};
+        // Preparation inspects the actual disc with the current profile. A previous
+        // probe cannot determine what the importer can prepare now.
         if (entry && (!entry->isDisc() || !QFileInfo(entry->path).isFile() ||
-                      (!entry->canImportUmd && !catalogued_umd(*entry, data))))
+                      (mode == QLatin1String("play") && !catalogued_umd(*entry, data))))
             return {{}, QStringLiteral("The UMD or its offline catalog is missing")};
         if (entry && mode == QLatin1String("play") && !entry->viaXmb)
             return {{}, QStringLiteral("Prepare the disc before inserting it")};
-    } else if (!entry || entry->kind != QLatin1String("game") || !entry->ready()) {
+    } else if (!entry || entry->isDisc() || entry->kind != QLatin1String("game") || !entry->ready()) {
         return {{}, QStringLiteral("This game cannot be prepared")};
     }
     const auto session = session_settings(settings);

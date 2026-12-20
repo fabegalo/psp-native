@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from psp import UMD_EXECUTABLE, identify  # noqa: E402  (the importer the CLI uses)
+from psp import identify  # noqa: E402  (the importer the CLI uses)
 
 # Third letter of a PSP product code (ULUS10380 -> U): the disc's sales region.
 REGIONS = {'U': ('NTSC-U', 'North America'), 'E': ('PAL', 'Europe'), 'J': ('NTSC-J', 'Japan'),
@@ -69,7 +69,6 @@ def probe(name):
                        dict(label='Boot module', value=module['path'] if module else '—', mono=True)]
             if module:
                 details.append(dict(label='Module size', value=size_text(module['size'])))
-            record['canImportUmd'] = bool(umd and module and module['path'] == UMD_EXECUTABLE)
             menu = info.get('umd_entry')
             if menu and (not module or module['path'] != menu['path']):
                 details.append(dict(label='PSP menu executable', value=menu['path'], mono=True))

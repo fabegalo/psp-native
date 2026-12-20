@@ -558,8 +558,12 @@ bool Launcher::insertDisc(const QString& id) {
         const Entry* disc = model_.find(id);
         if (!disc || !disc->isDisc() || !disc->viaXmb || !console::prepared_umd(*disc, xmb_data(), root_,
                 console::session_settings(settings_).value(QStringLiteral("optimization")).toString())) {
-            refresh_disc_routes();
-            changed();
+            if (disc && disc->viaXmb) {
+                Entry stale = *disc;
+                stale.viaXmb = false;
+                model_.upsert(stale);
+                changed();
+            }
             emit notify(QStringLiteral("warning"), QStringLiteral("Cannot start"),
                         QStringLiteral("Prepare the disc before inserting it"), {});
             return false;
@@ -714,7 +718,6 @@ void Launcher::checkToolchain() {
         Toolchain result = detect_toolchain(python, dev, configured_tools, root_);
         QMetaObject::invokeMethod(this, [this, result] {
             toolchain_ = result;
-            refresh_disc_routes();
             toolchain_checking_ = false;
             emit toolchainChanged();
             emit activityChanged();

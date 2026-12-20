@@ -103,7 +103,7 @@ def main():
         if sys.platform == 'win32':
             gui['QT_QPA_FONTDIR'] = os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Fonts')
         for imported in (True, False):
-            command = [str(executable), '--automate', '--data-dir', str(work / 'launcher'), '--expect-entries', '5', '--expect-ready', '2']
+            command = [str(executable), '--automate', '--data-dir', str(work / 'launcher'), '--expect-entries', '5', '--expect-ready', '1']
             if imported:
                 command += ['--import', str(work / 'launcher-test/content')]
             result = subprocess.run(command, env=gui, capture_output=True, text=True, timeout=300)

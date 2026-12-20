@@ -112,9 +112,9 @@ if(Python3_FOUND AND TARGET psp-content)
   add_test(NAME launcher-probe COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/probe_test.py" "${LAUNCHER_TEST_DIR}/content")
   add_test(NAME launcher-ui-import COMMAND psp-native --automate --data-dir "${LAUNCHER_TEST_DIR}/data"
-    --python "${Python3_EXECUTABLE}" --import "${LAUNCHER_TEST_DIR}/content" --expect-entries 5 --expect-ready 2)
+    --python "${Python3_EXECUTABLE}" --import "${LAUNCHER_TEST_DIR}/content" --expect-entries 5 --expect-ready 1)
   add_test(NAME launcher-ui-restore COMMAND psp-native --automate --data-dir "${LAUNCHER_TEST_DIR}/data"
-    --python "${Python3_EXECUTABLE}" --expect-entries 5 --expect-ready 2)
+    --python "${Python3_EXECUTABLE}" --expect-entries 5 --expect-ready 1)
   set_tests_properties(launcher-fixtures PROPERTIES FIXTURES_SETUP launcher_content)
   set_tests_properties(launcher-probe PROPERTIES FIXTURES_REQUIRED launcher_content
     ENVIRONMENT "PSP_NATIVE_CONTENT_TOOL=$<TARGET_FILE:psp-content>;PYTHONIOENCODING=utf-8")
