@@ -27,7 +27,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import compute_version  # noqa: E402
-from verify_package import EXECUTION_VALIDATED, LAUNCHER, verify  # noqa: E402
+from verify_package import ACHIEVEMENTS, EXECUTION_VALIDATED, LAUNCHER, verify  # noqa: E402
 
 PLATFORMS = [f'{system}-{arch}' for system in ('windows', 'linux', 'macos') for arch in ('x64', 'arm64')]
 SOURCES = ['CMakeLists.txt', 'deps.lock.json', 'release-tools.lock.json', 'LICENSE', 'README.md', 'README.pt-BR.md',
@@ -283,6 +283,12 @@ def main():
         parser.error('packages are built on their own operating system')
     build, output = args.build.resolve(), args.output.resolve()
     values = dict(re.findall(r'^([A-Za-z_0-9]+):[^=]*=(.*)$', (build / 'CMakeCache.txt').read_text(encoding='utf-8'), re.M))
+    if host == 'windows' and 'Qt6_DIR' not in values and (build / 'launcher/CMakeCache.txt').is_file():
+        launcher = dict(re.findall(r'^([A-Za-z_0-9]+):[^=]*=(.*)$',
+                                   (build / 'launcher/CMakeCache.txt').read_text(encoding='utf-8'), re.M))
+        if launcher.get('NativeAchievements_DIR') != values.get('NativeAchievements_DIR'):
+            parser.error('launcher and runtime must use the same achievements SDK')
+        values.update({k: v for k, v in launcher.items() if k in ('Qt6_DIR', 'QT_HOST_PATH')})
     if values.get('CMAKE_BUILD_TYPE', 'Release') != 'Release' or 'Qt6_DIR' not in values:
         parser.error('a Release build with the launcher (Qt 6) is required')
     if output.is_relative_to(ROOT) and not output.is_relative_to(ROOT / '.local'):
@@ -294,6 +300,10 @@ def main():
     revision = export_psprecomp(output)
     qt_version = deploy_qt(build, output, values, target)
     tools = windows_runtime(output, target.split('-')[1], args.cache) if host == 'windows' else {}
+    if host == 'windows':
+        sdk = Path(values['NativeAchievements_DIR'])
+        for name in ACHIEVEMENTS:
+            copy(sdk / name, output / 'tools/achievements' / name)
     qt_licenses(output, args.cache)
     files = {p.relative_to(output).as_posix(): sha(p) for p in sorted(output.rglob('*')) if p.is_file() and not p.is_symlink()}
     manifest = dict(format=1, name='psp-native', version=version, platform=target,

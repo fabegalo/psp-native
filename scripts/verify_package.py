@@ -30,6 +30,24 @@ REQUIRED = ['VERSION', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README
             'external/psprecomp/LICENSE', 'external/psprecomp-source.json']
 
 
+ACHIEVEMENTS = ('native_achievements.hpp', 'NativeAchievementsConfig.cmake',
+                'cmake/NativeAchievementsTargets.cmake', 'cmake/NativeAchievementsTargets-release.cmake',
+                'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt')
+
+
+def verify_achievements(root):
+    for name in ACHIEVEMENTS:
+        path = root / 'tools/achievements' / name
+        if not path.is_file() or path.is_symlink() or not path.stat().st_size:
+            raise ValueError('missing RetroAchievements component: ' + name)
+    with (root / 'tools/achievements/lib/NativeAchievements.lib').open('rb') as archive:
+        if archive.read(8) != b'!<arch>\n':
+            raise ValueError('invalid RetroAchievements archive')
+    launcher = (root / (LAUNCHER + '.exe')).read_bytes()
+    if b'CredReadW' not in launcher or b'WinHttpOpen' not in launcher:
+        raise ValueError('launcher missing RetroAchievements host services')
+
+
 def verify_psprecomp_export(sdk, revision):
     """An exported PSPRecomp cone holds exactly the recorded files, byte for byte, without profiles."""
     sdk = Path(sdk)
@@ -94,7 +112,8 @@ def verify(root):
         if relative.is_absolute() or '..' in relative.parts or not path.resolve().is_relative_to(root):
             raise ValueError('unsafe package path: ' + name)
         lowered = {part.lower() for part in relative.parts[:-1]} | {relative.name.lower()}
-        if relative.suffix.lower() in FORBIDDEN_SUFFIXES or lowered & FORBIDDEN_PARTS:
+        sdk_library = manifest['platform'].startswith('windows-') and name == 'tools/achievements/lib/NativeAchievements.lib'
+        if (relative.suffix.lower() in FORBIDDEN_SUFFIXES and not sdk_library) or lowered & FORBIDDEN_PARTS:
             raise ValueError('user content or local data in the package: ' + name)
         if name in links:
             if Path(links[name]).is_absolute() or not path.is_symlink() or str(path.readlink()) != links[name]:
@@ -104,6 +123,8 @@ def verify(root):
             if hashlib.file_digest(stream, 'sha256').hexdigest() != manifest['files'][name]:
                 raise ValueError('package file changed: ' + name)
         check_binary(path, name, manifest['platform'])
+    if manifest['platform'].startswith('windows-'):
+        verify_achievements(root)
     if 'psprecomp_revision' in manifest:
         verify_psprecomp_export(root / 'external/psprecomp', manifest['psprecomp_revision'])
     return manifest

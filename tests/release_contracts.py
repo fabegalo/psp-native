@@ -146,12 +146,14 @@ def package_verifier():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(text, encoding='utf-8', newline='\n')
 
-        def seal():
-            manifest = dict(format=1, version=version, platform='windows-x64',
+        def seal(platform='linux-x64'):
+            manifest = dict(format=1, version=version, platform=platform,
                             files={p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                                    for p in root.rglob('*') if p.is_file() and p.name != 'package-manifest.json'
                                    and '__pycache__' not in p.parts})
             (root / 'package-manifest.json').write_text(json.dumps(manifest))
+        seal('windows-x64')
+        expect_error(lambda: verify(root), 'missing RetroAchievements')
         seal()
         verify(root)
         (root / 'scripts/__pycache__').mkdir()
@@ -169,7 +171,7 @@ def package_verifier():
             expect_error(lambda: verify(root), 'user content')
             (root / name).unlink()
         (root / 'psp-native.exe').write_bytes(b'not a binary')
-        seal()
+        seal('windows-x64')
         expect_error(lambda: verify(root), 'Invalid Windows binary')
         (root / 'psp-native.exe').unlink()
         seal()

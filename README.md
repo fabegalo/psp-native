@@ -49,15 +49,9 @@ session options (`--seconds` limits a measured run; `--ge sync`, `--lanes`, `--c
 `scripts/package.py` stages a release package outside the source tree and
 `scripts/verify_package.py` checks one; see [release process](docs/testing.md#release-packages).
 
-On **Home**, choose **Insert disc** for one ISO, then **Start PSP**.
-Choose **Game → UMD** in the original menu. To boot without a game,
-choose **Eject** first. If needed, select your extracted 6.61 `flash0`
-folder under **Console**.
+Choose the extracted 6.61 flash0 in **Console**. In the library, **Prepare** a game before using **Insert disc**. Select **Start PSP** and choose **Game → UMD**. Eject the disc to start the PSP with an empty drive. A direct-only boot module cannot be inserted.
 
-The launcher prepares missing modules before starting the PSP. **Menu only**
-means the disc is readable but the executable requested by the firmware is
-not available in the verified catalog. Direct launch remains available in
-the CLI. Persistent console data lives in `state/console`.
+Windows packages include [NativeAchievements](https://github.com/fabegalo/native-achievements). Sign in under **Settings → RetroAchievements** for casual play on supported editions. Original media stays local.
 
 For automated original-menu navigation, set `PSP_NATIVE_INPUT_FILE` before starting
 the session. The opt-in controller adapter accepts timed PSP button/analog holds

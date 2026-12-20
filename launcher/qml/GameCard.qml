@@ -75,7 +75,7 @@ Item {
         // Disc insertion or standalone homebrew launch.
         Rectangle {
             id: playButton
-            readonly property bool available: !Launcher.jobRunning && (Theme.isDisc(card.status) || !!card.actionState.canPlay)
+            readonly property bool available: !Launcher.jobRunning && !!card.actionState.canPlay
             visible: card.hovered && available
             width: 48; height: 48; radius: 24
             anchors.centerIn: coverArt

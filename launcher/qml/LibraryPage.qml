@@ -14,7 +14,8 @@ Item {
 
     function activateGame(id, status) {
         if (Theme.isDisc(status)) {
-            if (Launcher.insertDisc(id)) page.requestHome()
+            if (!Launcher.actions(id).canPlay) page.selectedId = id
+            else if (Launcher.insertDisc(id)) page.requestHome()
         } else if (Launcher.actions(id).canPlay) Launcher.play(id)
         else page.selectedId = id
     }

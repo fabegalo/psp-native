@@ -117,9 +117,8 @@ Flickable {
                     visible: !!page.disc.id && page.configured && !page.blocked
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    color: page.disc.status === "media" ? Theme.warning : Theme.accentBright
-                    text: page.disc.status === "media" ? qsTr("The PSP can show this disc but cannot start the game yet.")
-                        : qsTr("In the PSP menu, choose Game → UMD.")
+                    color: Theme.accentBright
+                    text: qsTr("In the PSP menu, choose Game → UMD.")
                     font.pixelSize: Theme.bodySize - 1
                 }
                 AppButton {
@@ -233,19 +232,24 @@ Flickable {
                                         color: Theme.textMuted
                                         font.pixelSize: Theme.bodySize - 1
                                         text: game.inserted ? qsTr("Disc inserted") : game.status === "media"
-                                            ? qsTr("Menu only") : game.umd ? qsTr("PSP disc") : Theme.statusLabel(game.status)
+                                            ? qsTr("Not prepared") : game.umd ? qsTr("PSP disc") : Theme.statusLabel(game.status)
                                     }
                                 }
                             }
                         }
                         AppButton {
                             objectName: "gameAction-" + game.entryId
-                            text: game.umd ? game.inserted ? qsTr("Eject") : qsTr("Insert disc")
+                            text: game.inserted ? qsTr("Eject") : game.umd && game.state.canPlay ? qsTr("Insert disc")
+                                : game.umd && game.state.canPrepare ? qsTr("Prepare")
                                 : game.state.canPlay ? qsTr("Play") : qsTr("Details")
-                            iconName: game.umd ? "disc" : game.state.canPlay ? "play" : "info"
+                            iconName: game.inserted || (game.umd && game.state.canPlay) ? "disc"
+                                : game.umd && game.state.canPrepare ? "bolt" : game.state.canPlay ? "play" : "info"
                             available: !Launcher.jobRunning
                             onClicked: {
-                                if (game.umd) {
+                                if (game.umd && !game.inserted && !game.state.canPlay) {
+                                    if (game.state.canPrepare) Launcher.prepare(game.entryId)
+                                    else page.showGame(game.entryId)
+                                } else if (game.umd) {
                                     if (Launcher.insertDisc(game.inserted ? "" : game.entryId)) page.contentY = 0
                                 } else if (game.state.canPlay) Launcher.play(game.entryId)
                                 else page.showGame(game.entryId)

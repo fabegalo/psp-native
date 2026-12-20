@@ -29,7 +29,7 @@ class Containers(unittest.TestCase):
             self.assertEqual(psp.achievements_sdk(), sdk)
             with self.assertRaises(FileNotFoundError):
                 psp.achievements_inputs(sdk)
-            for name in ('native_achievements.hpp', 'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt',
+            for name in ('native_achievements.hpp', 'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt',
                          'NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
                          'cmake/NativeAchievementsTargets-release.cmake'):
                 path = sdk / name
@@ -93,17 +93,9 @@ class Containers(unittest.TestCase):
                 iso = root / 'disc.iso'
                 iso.write_bytes(b'fixture')
                 media = ['psp.py', 'check-prx', str(root), '--vsh-set', '--start-vsh', '--disc-media', str(iso)]
-                with patch.object(psp, 'vsh_index', return_value=None), \
-                        patch.object(psp, 'VSH_661_01G', [(0x08804000, source.name)]), \
-                        patch.dict(os.environ, PSP_NATIVE_VSH_GAME='stale', PSP_NATIVE_VSH_UMD='old.iso'), \
-                        patch.object(sys, 'argv', media):
-                    self.assertEqual(psp.main(), 0)
-                    env = run.call_args.kwargs['env']
-                    self.assertEqual(env['PSP_NATIVE_VSH_UMD'], str(iso.resolve()))
-                    self.assertNotIn('PSP_NATIVE_VSH_GAME', env)
-                    with patch.object(sys, 'argv', media + ['--umd', str(iso)]):
-                        with self.assertRaisesRegex(ValueError, 'single ISO'):
-                            psp.main()
+                with patch.object(sys, 'argv', media), patch('sys.stderr'), self.assertRaises(SystemExit):
+                    psp.main()
+                self.assertEqual(run.call_count, 4)
 
     def test_check_prx_never_prepares_a_missing_module(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -125,14 +117,19 @@ class Containers(unittest.TestCase):
 
     def test_interactive_vsh_prepares_once_only_on_cache_miss(self):
         from argparse import Namespace
-        args = Namespace(command='check-prx', start_vsh=True, console_state=True, umd='disc.iso')
+        args = Namespace(command='check-prx', start_vsh=True, console_state=True, umd=None)
         with patch.object(psp, 'prepare_prxs', side_effect=[psp.MissingPrx(), None, None]) as check:
             psp.start_prepared_vsh(args)
             phases = [c.args[0] for c in check.call_args_list]
             self.assertEqual([p.command for p in phases], ['check-prx', 'prepare-prx', 'check-prx'])
             self.assertEqual([p.start_vsh for p in phases], [True, False, True])
             self.assertFalse(phases[1].console_state)
-            self.assertTrue(all(p.umd == args.umd for p in phases))
+            self.assertTrue(all(p.umd is None for p in phases))
+        args.umd = 'disc.iso'
+        with patch.object(psp, 'prepare_prxs', side_effect=psp.MissingPrx()) as check:
+            with self.assertRaisesRegex(psp.MissingPrx, 'Prepare the disc'):
+                psp.start_prepared_vsh(args)
+            check.assert_called_once_with(args)
         with patch.object(psp, 'prepare_prxs') as check:
             psp.start_prepared_vsh(args)
             check.assert_called_once_with(args)

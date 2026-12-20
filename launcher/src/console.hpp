@@ -40,6 +40,7 @@ struct Command {
 // An XMB request has its own identity, independent of the UMD (which may be absent).
 bool flash_available(const QString& flash);
 bool catalogued_umd(const Entry& entry, const QString& data);
+bool prepared_umd(const Entry& entry, const QString& data, const QString& root, const QString& optimization);
 QString installed_flash(const QString& data, const QVector<Entry>& entries);
 Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonObject& settings,
                 const QString& root, const QString& data);

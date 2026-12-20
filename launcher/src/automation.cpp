@@ -74,6 +74,26 @@ void Automation::start() {
         if (!options_.imports.isEmpty()) launcher_.importPaths(options_.imports);
         wait_idle([this] {
             if (!options_.imports.isEmpty()) check_saves();
+            const auto previous = launcher_.insertedDisc();
+            int accepted = 0, rejected = 0;
+            for (int i = 0; i < launcher_.games()->count(); ++i) {
+                const auto id = launcher_.games()->idAt(i);
+                const auto status = launcher_.entry(id).value(QStringLiteral("status")).toString();
+                if (status != QLatin1String("umd") && status != QLatin1String("media")) continue;
+                const auto before = launcher_.insertedDisc();
+                if (status == QLatin1String("umd")) {
+                    if (!launcher_.insertDisc(id) || launcher_.insertedDisc() != id || !launcher_.insertDisc({}))
+                        fail(QStringLiteral("UMD: verified disc not inserted or ejected"));
+                    ++accepted;
+                } else {
+                    if (launcher_.insertDisc(id) || launcher_.insertedDisc() != before ||
+                        launcher_.actions(id).value(QStringLiteral("canPlay")).toBool())
+                        fail(QStringLiteral("UMD: unprepared disc changed drive or allowed play"));
+                    ++rejected;
+                }
+            }
+            if (!previous.isEmpty() && !launcher_.insertDisc(previous)) fail(QStringLiteral("UMD: drive restore"));
+            out() << "automation: UMD prepared " << accepted << ", blocked " << rejected << Qt::endl;
             step();
         });
     });
@@ -179,32 +199,26 @@ void Automation::check_saves() {
     if (!put(flash + QStringLiteral("/kd/registry.prx"), "prx") || !put(flash + QStringLiteral("/vsh/module/vshmain.prx"), "prx") ||
         !put(disc.path, "iso")) return fail(QStringLiteral("XMB: fixture"));
     const auto empty = request(nullptr, "play");
-    const auto media_only = [&] {
-        const auto play = request(&disc, "play");
-        return play.error.isEmpty() && play.arguments.contains(QStringLiteral("--disc-media")) &&
-               !play.arguments.contains(QStringLiteral("--umd")) && !request(&disc, "prepare").error.isEmpty();
-    };
+    const auto refused = [&] { return !request(&disc, "play").error.isEmpty(); };
     if (!empty.error.isEmpty() || empty.arguments.contains(QStringLiteral("--umd")) ||
-        empty.arguments.contains(QStringLiteral("--disc-media")) || !media_only())
+        !refused() || request(&disc, "prepare").error.isEmpty())
         fail(QStringLiteral("XMB: empty drive or missing offline import"));
     const QString catalog = data.filePath(QStringLiteral("catalog/%1.json").arg(disc.sha256));
     const auto record = [&](const QString& file) {
         return QJsonDocument(QJsonObject{{QStringLiteral("sha256"), disc.sha256},
                                          {QStringLiteral("module"), QJsonObject{{QStringLiteral("path"), file}}}}).toJson();
     };
-    if (!put(catalog, "{}") || !media_only() ||
-        !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/BOOT.BIN"))) || !media_only())
+    if (!put(catalog, "{}") || !refused() ||
+        !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/BOOT.BIN"))) || !refused())
         return fail(QStringLiteral("XMB: catalog filter"));
     disc.canImportUmd = true;
-    if (!media_only()) fail(QStringLiteral("XMB: import requires a ready toolchain"));
-    disc.viaXmb = true;
-    if (!request(&disc, "prepare").arguments.contains(QStringLiteral("--umd")) ||
-        !request(&disc, "play").arguments.contains(QStringLiteral("--umd")))
-        fail(QStringLiteral("XMB: prepare the verified menu candidate over a direct-only catalog"));
+    if (!request(&disc, "prepare").arguments.contains(QStringLiteral("--umd")) || !refused())
+        fail(QStringLiteral("XMB: import candidate can prepare but cannot play"));
     disc.canImportUmd = false;
-    if (!media_only() || !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/EBOOT.BIN"))))
-        return fail(QStringLiteral("XMB: stale route or missing catalog"));
-    disc.viaXmb = console::catalogued_umd(disc, fixture.path());
+    if (!put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/EBOOT.BIN"))) || !refused() ||
+        console::prepared_umd(disc, fixture.path(), fixture.path(), QStringLiteral("auto")))
+        return fail(QStringLiteral("XMB: catalog alone cannot authorize insertion"));
+    disc.viaXmb = true; // Exercise command construction after the preparation gate.
     if (disc.libraryStatus() != QLatin1String("umd") || disc.ready() ||
         console::session_setting_valid(QStringLiteral("xmbSeconds"), QStringLiteral("oops")))
         fail(QStringLiteral("XMB: library route or invalid timeout"));

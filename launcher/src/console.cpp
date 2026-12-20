@@ -1,6 +1,8 @@
 // Direct UMD boot and original XMB sessions both use scripts/psp.py.
 #include "console.hpp"
 
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -216,6 +218,56 @@ bool catalogued_umd(const Entry& entry, const QString& data) {
                QLatin1String("PSP_GAME/SYSDIR/EBOOT.BIN");
 }
 
+// Match psp.py's canonical PRX identity. Check only at library refresh and insertion,
+// never per paint. The supervisor re-hashes the full ISO and every PRX before boot.
+bool prepared_umd(const Entry& entry, const QString& data, const QString& root, const QString& optimization) {
+    const QFileInfo iso(entry.path);
+    if (!entry.isDisc() || !iso.isFile() || entry.size != iso.size() ||
+        entry.modified != iso.lastModified().toMSecsSinceEpoch() || !catalogued_umd(entry, data)) return false;
+    const auto hash = [](const QString& path) {
+        QFile file(path);
+        QCryptographicHash digest(QCryptographicHash::Sha256);
+        return file.open(QIODevice::ReadOnly) && digest.addData(&file)
+            ? QString::fromLatin1(digest.result().toHex()) : QString();
+    };
+    const auto json = [](const QString& path) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly) || file.size() > 1024 * 1024) return QJsonObject{};
+        return QJsonDocument::fromJson(file.readAll()).object();
+    };
+    const QDir profile(data), project(root);
+    const auto module = json(profile.filePath(QStringLiteral("catalog/%1.json").arg(entry.sha256)))
+                            .value(QStringLiteral("module")).toObject();
+    const auto source = module.value(QStringLiteral("sha256")).toString();
+    if (source.size() != 64 || hash(module.value(QStringLiteral("local_path")).toString()) != source) return false;
+    QFile abi(profile.filePath(QStringLiteral("build/prx-abi.txt")));
+    if (!abi.open(QIODevice::ReadOnly) || abi.size() > 512) return false;
+    const auto parts = QString::fromUtf8(abi.readAll()).split('|');
+    if (parts.size() != 3 || parts.first().size() != 64 || parts.last() != QLatin1String(".dll")) return false;
+    const auto generator = hash(profile.filePath(QStringLiteral("build/external/psprecomp/psp_recomp.exe")));
+    const auto entryHash = hash(project.filePath(QStringLiteral("src/aot_entry.cpp")));
+    const auto buildHash = hash(project.filePath(QStringLiteral("CMakeLists.txt")));
+    if (generator.isEmpty() || entryHash.isEmpty() || buildHash.isEmpty() ||
+        !QFileInfo(profile.filePath(QStringLiteral("build/psp-aot-check.exe"))).isFile()) return false;
+    QJsonObject identity{{"abi", 1}, {"version", QStringLiteral(LAUNCHER_VERSION)}, {"core", parts.first()},
+                         {"extension", parts.last()}, {"generator", generator}, {"entry", entryHash},
+                         {"build", buildHash}, {"fp_model", "strict"}, {"configuration", "Release"},
+                         {"source", source}, {"base", "0x08804000"}};
+    for (const QString& mode : {QStringLiteral("release"), QStringLiteral("diagnostic")}) {
+        if (optimization != QLatin1String("auto") && optimization != mode) continue;
+        identity.insert(QStringLiteral("optimization"), mode);
+        const auto key = QCryptographicHash::hash(QJsonDocument(identity).toJson(QJsonDocument::Compact),
+                                                  QCryptographicHash::Sha256).toHex().left(32);
+        const QDir cache(profile.filePath(QStringLiteral("prx/") + QString::fromLatin1(key)));
+        const auto receipt = json(cache.filePath(QStringLiteral("receipt.json")));
+        const auto artifact = receipt.value(QStringLiteral("artifact_sha256")).toString();
+        static const QRegularExpression hex(QStringLiteral("^[a-f0-9]{64}$"));
+        if (receipt.value(QStringLiteral("identity")).toObject() == identity && hex.match(artifact).hasMatch() &&
+            hash(cache.filePath(artifact + parts.last())) == artifact) return true;
+    }
+    return false;
+}
+
 bool flash_available(const QString& flash) {
     return QDir::isAbsolutePath(flash) && QFileInfo(QDir(flash).filePath(QStringLiteral("vsh/module/vshmain.prx"))).isFile() &&
            QFileInfo(QDir(flash).filePath(QStringLiteral("kd/registry.prx"))).isFile();
@@ -224,15 +276,14 @@ bool flash_available(const QString& flash) {
 Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonObject& settings,
                 const QString& root, const QString& data) {
     const QString flash = settings.value(QStringLiteral("xmbFlash")).toString();
-    // A recognized disc can be read by the console even without a verified LoadExec module.
-    const bool media_only = xmb && entry && entry->isDisc() &&
-                            !(entry->canImportUmd && entry->viaXmb) && !catalogued_umd(*entry, data);
     if (xmb) {
         if (!flash_available(flash))
             return {{}, QStringLiteral("Choose an extracted PSP-1000 6.61 flash0 folder")};
         if (entry && (!entry->isDisc() || !QFileInfo(entry->path).isFile() ||
-                      (media_only && mode != QLatin1String("play"))))
+                      (!entry->canImportUmd && !catalogued_umd(*entry, data))))
             return {{}, QStringLiteral("The UMD or its offline catalog is missing")};
+        if (entry && mode == QLatin1String("play") && !entry->viaXmb)
+            return {{}, QStringLiteral("Prepare the disc before inserting it")};
     } else if (!entry || entry->kind != QLatin1String("game") || !entry->ready()) {
         return {{}, QStringLiteral("This game cannot be prepared")};
     }
@@ -243,7 +294,7 @@ Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonOb
     if (xmb) {
         args << (mode == QLatin1String("play") ? QStringLiteral("check-prx") : QStringLiteral("prepare-prx"))
              << flash << QStringLiteral("--vsh-set");
-        if (entry) args << (media_only ? QStringLiteral("--disc-media") : QStringLiteral("--umd")) << entry->path;
+        if (entry) args << QStringLiteral("--umd") << entry->path;
         if (mode == QLatin1String("play")) {
             args << QStringLiteral("--start-vsh") << QStringLiteral("--seconds") << session.value(QStringLiteral("xmbSeconds")).toString();
             if (session.value(QStringLiteral("xmbPersistent")).toBool()) args << QStringLiteral("--console-state");

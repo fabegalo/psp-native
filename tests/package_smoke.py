@@ -70,6 +70,10 @@ def main():
         prepared = Path(next(line for line in output.splitlines() if line.startswith('Prepared:')).split(':', 1)[1].strip())
         assert prepared.is_relative_to(data), 'preparation must live in the data folder'
         binary = next((data / 'sessions').glob('*/psp-session.exe'))
+        linked = binary.read_bytes()
+        assert b'CredReadW' in linked and b'WinHttpOpen' in linked, 'session missing achievements'
+        for notice in ('LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
+            assert (binary.parent / notice).read_bytes() == (package / 'tools/achievements' / notice).read_bytes()
         native = subprocess.run([str(binary), '--version'], capture_output=True, text=True, timeout=60)
         assert native.stdout.strip() == version, native
         stamp = binary.stat().st_mtime_ns

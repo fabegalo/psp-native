@@ -61,3 +61,7 @@ including an FFmpeg configuration, requires a concrete license/distribution revi
 and maintainer decision before integration. No code from PPSSPP is authorized by
 calling it a reference. Proprietary firmware, games, keys and derived translations
 remain local regardless of the recompiler's license.
+
+## RetroAchievements
+
+Windows packages include [NativeAchievements](https://github.com/fabegalo/native-achievements) and [rcheevos](https://github.com/RetroAchievements/rcheevos). The BSD-3-Clause and MIT notices are under `tools/achievements`.

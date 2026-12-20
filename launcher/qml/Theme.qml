@@ -58,7 +58,7 @@ QtObject {
     function statusLabel(status) {
         switch (status) {
         case "pending": return qsTr("Identifying…")
-        case "media": return qsTr("Menu only")
+        case "media": return qsTr("Not prepared")
         case "umd": return qsTr("PSP disc")
         case "ready": return qsTr("Ready")
         case "unsupported": return qsTr("Not supported yet")
@@ -102,7 +102,7 @@ QtObject {
         if (!entry || !entry.status) return ""
         switch (entry.status) {
         case "pending": return qsTr("The project's importer is reading the file header.")
-        case "media": return qsTr("The PSP can show this disc but cannot start the game yet.")
+        case "media": return qsTr("Prepare the disc before inserting it")
         case "umd": return qsTr("In the PSP menu, choose Game → UMD.")
         case "ready": return qsTr("Prepares if needed, then starts the PSP")
         case "unsupported": return reasonText(entry.reasonCode, entry.reasonArg)

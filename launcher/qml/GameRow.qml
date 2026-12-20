@@ -93,9 +93,9 @@ Rectangle {
                 anchors.centerIn: parent
                 size: 32
                 iconName: Theme.isDisc(row.status) ? "disc" : "play"
-                tooltip: Theme.isDisc(row.status) ? qsTr("Insert disc")
+                tooltip: Theme.isDisc(row.status) && row.actionState.canPlay ? qsTr("Insert disc")
                     : row.actionState.canPlay ? qsTr("Play") : Theme.tr(row.actionState.reason)
-                available: !Launcher.jobRunning && (Theme.isDisc(row.status) || !!row.actionState.canPlay)
+                available: !Launcher.jobRunning && !!row.actionState.canPlay
                 tint: Theme.accentBright
                 onClicked: row.playRequested()
             }

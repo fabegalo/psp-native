@@ -132,11 +132,12 @@ Rectangle {
                 visible: panel.entry.kind === "game"
                 AppButton {
                     Layout.fillWidth: true
+                    visible: !panel.disc || !!panel.actions.needsFlash || !!panel.actions.canPlay || panel.inserted
                     text: panel.actions.needsFlash ? qsTr("Set up PSP") : panel.disc
                         ? panel.inserted ? qsTr("Back to Home") : qsTr("Insert disc") : qsTr("Play")
                     iconName: panel.disc ? "disc" : "play"
                     variant: "primary"
-                    available: !Launcher.jobRunning && (panel.disc || !!panel.actions.canPlay)
+                    available: !Launcher.jobRunning && (panel.inserted || !!panel.actions.needsFlash || !!panel.actions.canPlay)
                     reason: Theme.tr(panel.actions.reason || "")
                     onClicked: {
                         if (panel.actions.needsFlash) panel.requestSetup()
@@ -149,7 +150,8 @@ Rectangle {
                     spacing: 8
                     AppButton {
                         Layout.fillWidth: true
-                        visible: panel.entry.status !== "media"
+                        visible: !panel.disc || !panel.actions.needsFlash
+                        variant: panel.disc && !panel.actions.canPlay ? "primary" : "secondary"
                         text: qsTr("Prepare")
                         iconName: "bolt"
                         busy: panel.thisJob && Launcher.jobRunning && Launcher.jobMode === "prepare"

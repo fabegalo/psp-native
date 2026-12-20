@@ -131,7 +131,7 @@ int main(int argc,char** argv){
         const auto* umd=vsh?std::getenv("PSP_NATIVE_VSH_UMD"):nullptr;
 #endif
         const auto disc_path=umd?std::filesystem::path(umd):std::filesystem::path{};
-        if(umd)drive.emplace(disc_path);
+
         std::optional<Kernel::LoadExecRequest> pending_exec;
         std::vector<std::uint8_t> vshmain_arguments,carried_game_info;
         // One host deadline spans all LoadExec generations. An interactive session opts out explicitly.
@@ -156,6 +156,10 @@ int main(int argc,char** argv){
             require(fields.size()==6&&fields[5].size()==64,"Invalid PSP_NATIVE_VSH_GAME");
             return fields;
         };
+        if(umd){
+            require(!game_fields().empty(),"Prepare the disc before inserting it");
+            drive.emplace(disc_path);
+        }
         const auto initial_artifacts=artifacts;
         auto game_generation=[&](const Kernel::LoadExecRequest& request)->int{
 #ifdef _WIN32

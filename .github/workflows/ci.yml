@@ -170,12 +170,40 @@ jobs:
           }
           & cl 2>&1 | Select-Object -First 1
 
+      - name: Check out NativeAchievements
+        if: runner.os == 'Windows'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: fabegalo/native-achievements
+          ref: 763629eaa593b8c5160abe68c8002cc2ad17c0ee
+          path: .local/native-achievements
+          persist-credentials: false
+      - name: Check out rcheevos
+        if: runner.os == 'Windows'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: RetroAchievements/rcheevos
+          ref: 1433173220a7eaede6a9ed7a18e94117be1821e0
+          path: .local/rcheevos
+          persist-credentials: false
+      - name: Build and test the host library
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cmake -S .local/native-achievements -B .local/ach-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            "-DRCHEEVOS_SOURCE_DIR=$GITHUB_WORKSPACE/.local/rcheevos" "-DCMAKE_INSTALL_PREFIX=$GITHUB_WORKSPACE/.local/sdk"
+          cmake --build .local/ach-build --parallel 3
+          ctest --test-dir .local/ach-build --output-on-failure --no-tests=error
+          cmake --install .local/ach-build
+
       - name: Configure (Release)
         shell: bash
         run: |
           extra=()
           if [ "$RUNNER_OS" = Windows ]; then
-            extra+=(-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl)
+            extra+=(-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+              "-DNativeAchievements_DIR=$GITHUB_WORKSPACE/.local/sdk"
+              "-DCMAKE_PROJECT_psp_native_INCLUDE=$GITHUB_WORKSPACE/scripts/achievements.cmake")
             [ -n "${QT_HOST:-}" ] && extra+=("-DQT_HOST_PATH=$QT_HOST")
           elif [ "$RUNNER_OS" = Linux ]; then
             extra+=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)

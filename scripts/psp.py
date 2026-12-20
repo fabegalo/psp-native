@@ -309,7 +309,7 @@ def compiler_identity():
 
 def configure(cmake, aot='', reuse=False, optimization='release', source_module_sha=''):
     cache = BUILD / 'CMakeCache.txt'
-    args = [cmake, '-S', ROOT, '-B', BUILD]
+    args = [cmake, '-S', ROOT, '-B', BUILD, *package_achievement_args()]
     if cache.is_file():
         if 'CMAKE_GENERATOR:INTERNAL=Ninja' not in cache.read_text(encoding='utf-8', errors='replace'):
             raise ValueError(f'{BUILD} was configured by another generator; choose an empty build folder')
@@ -427,8 +427,20 @@ def prepare_library(cmake, module, module_sha, optimization, load_base, jobs, so
     return work, True
 
 
+def package_achievement_args():
+    if os.name != 'nt' or not (ROOT / 'package-manifest.json').is_file():
+        return []
+    return ['-DNativeAchievements_DIR=' + achievements_sdk().as_posix(),
+            '-DCMAKE_PROJECT_psp_native_INCLUDE=' + (ROOT / 'scripts/achievements.cmake').as_posix()]
+
+
 def achievements_sdk():
-    """The optional host SDK changes the direct session, never a prepared module."""
+    """The installed SDK wins over a build cache from an older location."""
+    if os.name == 'nt' and (ROOT / 'package-manifest.json').is_file():
+        sdk = ROOT / 'tools/achievements'
+        if not (sdk / 'lib/NativeAchievements.lib').is_file():
+            raise ValueError('Missing RetroAchievements library. Repair the package.')
+        return sdk
     cache = BUILD / 'CMakeCache.txt'
     if not cache.is_file():
         return None
@@ -442,7 +454,7 @@ def achievements_sdk():
 
 
 def achievements_inputs(sdk):
-    sources = ['native_achievements.hpp', 'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt',
+    sources = ['native_achievements.hpp', 'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt',
                'NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
                'cmake/NativeAchievementsTargets-release.cmake']
     return dict(hook=sha_file(ROOT / 'scripts/achievements.cmake'),
@@ -482,7 +494,8 @@ def install_session(cmake, library, jobs, fresh, source_module_sha=''):
     if sdk:
         if achievements_inputs(sdk) != identity['achievements']:
             raise ValueError('RetroAchievements SDK changed during session preparation')
-        shutil.copyfile(sdk / 'LICENSE-rcheevos.txt', pending / 'LICENSE-rcheevos.txt')
+        for notice in ('LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
+            shutil.copyfile(sdk / notice, pending / notice)
     # The C++ runtime of the compiler that built the session, so it starts without a system install.
     redist = os.environ.get('VCToolsRedistDir')
     crts = sorted(Path(redist).glob('x64/Microsoft.VC*.CRT')) if redist else []
@@ -877,6 +890,8 @@ def start_prepared_vsh(args):
     try:
         prepare_prxs(args)
     except MissingPrx:
+        if args.umd:
+            raise MissingPrx('Prepare the disc before inserting it') from None
         print('Stage: Preparing PSP', flush=True)
         prepare = copy(args)
         prepare.command = 'prepare-prx'
@@ -938,7 +953,7 @@ def prepare_prxs(args):
             header = f.read(18)
             if header[:4] != b'\x7fELF' or header[16:] != b'\xa0\xff' or source.stat().st_size > MODULE_LIMIT:
                 raise ValueError('Expected an offline ELF PRX image')
-    config = [cmake, '-S', ROOT, '-B', BUILD, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+    config = [cmake, '-S', ROOT, '-B', BUILD, *package_achievement_args(), '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
               '-DPSP_NATIVE_LAUNCHER=OFF', '-DPSP_NATIVE_SHARED_AOT=ON', '-DPSP_NATIVE_AOT_DIR=',
               '-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=OFF']
     if not checking:
@@ -1065,7 +1080,7 @@ def prepare_prxs(args):
         if getattr(args, 'vsh_flash', None) and (index := vsh_index(args.vsh_flash)):
             env.update(PSP_NATIVE_VSH_INDEX_CONTAINER=str(index[0].resolve()), PSP_NATIVE_VSH_INDEX_TEXT=str(index[1].resolve()))
             print(f'VSH index plaintext ({index[2]}):', index[1], flush=True)
-        disc = args.umd or args.disc_media
+        disc = args.umd
         if disc:
             env.update(PSP_NATIVE_VSH_UMD=str(disc.resolve()))
             print('UMD inserted:', disc.name, flush=True)
@@ -1122,8 +1137,6 @@ def main():
                         help='check-prx: verify original LISTSAVE then LISTLOAD on the same temporary stick')
     parser.add_argument('--console-state', action='store_true',
                         help='check-prx --start-vsh: keep flash1 and ms0 in the persistent console state instead of disposable storage')
-    parser.add_argument('--disc-media', type=Path,
-                        help='check-prx --start-vsh: read a disc without mapping a game executable')
     parser.add_argument('--umd', type=Path,
                         help='check-prx --start-vsh: insert this original game ISO in the UMD drive')
     parser.add_argument('--console-region', choices=sorted(CONSOLE_REGIONS),
@@ -1195,9 +1208,6 @@ def main():
         raise ValueError('--import-idstorage requires --start-vsh --console-state')
     if args.console_region and not args.start_vsh:
         raise ValueError('--console-region requires --start-vsh')
-    if args.disc_media and (args.umd or not args.start_vsh or not args.vsh_set or
-                            not args.disc_media.is_file() or args.disc_media.suffix.lower() != '.iso'):
-        raise ValueError('--disc-media requires a single ISO and --vsh-set --start-vsh')
     if args.umd and not ((args.start_vsh or (args.command == 'prepare-prx' and args.vsh_set))
                          and args.umd.is_file() and args.umd.suffix.lower() == '.iso'):
         raise ValueError('--umd requires --start-vsh (or prepare-prx --vsh-set) and an ISO file')
