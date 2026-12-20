@@ -77,6 +77,7 @@ QJsonObject to_json(const Entry& e) {
         {QStringLiteral("region"), e.region},       {QStringLiteral("status"), e.status},
         {QStringLiteral("reasonCode"), e.reasonCode}, {QStringLiteral("reasonArg"), e.reasonArg},
         {QStringLiteral("error"), e.error},         {QStringLiteral("sha256"), e.sha256},
+        {QStringLiteral("canImportUmd"), e.canImportUmd},
         {QStringLiteral("badges"), QJsonArray::fromStringList(e.badges)},
         {QStringLiteral("details"), QJsonArray::fromVariantList(e.details)},
         {QStringLiteral("favorite"), e.favorite},   {QStringLiteral("added"), e.added},
@@ -105,6 +106,7 @@ Entry entry_from_json(const QJsonObject& o) {
     e.error = o.value(QStringLiteral("error")).toString();
     e.sha256 = o.value(QStringLiteral("sha256")).toString();
     for (const auto& badge : o.value(QStringLiteral("badges")).toArray()) e.badges << badge.toString();
+    e.canImportUmd = o.value(QStringLiteral("canImportUmd")).toBool();
     e.details = o.value(QStringLiteral("details")).toArray().toVariantList();
     e.favorite = o.value(QStringLiteral("favorite")).toBool();
     e.added = o.value(QStringLiteral("added")).toInteger();
@@ -112,6 +114,8 @@ Entry entry_from_json(const QJsonObject& o) {
     e.preparedAt = o.value(QStringLiteral("preparedAt")).toInteger();
     e.size = o.value(QStringLiteral("size")).toInteger();
     e.modified = o.value(QStringLiteral("modified")).toInteger();
+    // Probe legacy discs once to distinguish their direct and menu executables.
+    if (e.isDisc() && !o.contains(QStringLiteral("canImportUmd"))) e.modified = -1;
     e.playCount = o.value(QStringLiteral("playCount")).toInt();
     e.lastResult = o.value(QStringLiteral("lastResult")).toString();
     if (e.title.isEmpty()) e.title = QFileInfo(e.path).completeBaseName();
@@ -119,6 +123,7 @@ Entry entry_from_json(const QJsonObject& o) {
 }
 
 void apply_probe(Entry& e, const QJsonObject& r) {
+    e.canImportUmd = false;
     e.badges.clear();
     e.details.clear();
     e.reasonCode.clear();
@@ -142,6 +147,7 @@ void apply_probe(Entry& e, const QJsonObject& r) {
     e.reasonCode = reason.value(QStringLiteral("code")).toString();
     e.reasonArg = reason.value(QStringLiteral("arg")).toString();
     for (const auto& badge : r.value(QStringLiteral("badges")).toArray()) e.badges << badge.toString();
+    e.canImportUmd = r.value(QStringLiteral("canImportUmd")).toBool();
     e.details = r.value(QStringLiteral("details")).toArray().toVariantList();
 }
 } // namespace nl

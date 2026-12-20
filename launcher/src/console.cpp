@@ -225,7 +225,8 @@ Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonOb
                 const QString& root, const QString& data) {
     const QString flash = settings.value(QStringLiteral("xmbFlash")).toString();
     // A recognized disc can be read by the console even without a verified LoadExec module.
-    const bool media_only = xmb && entry && entry->isDisc() && !catalogued_umd(*entry, data);
+    const bool media_only = xmb && entry && entry->isDisc() &&
+                            !(entry->canImportUmd && entry->viaXmb) && !catalogued_umd(*entry, data);
     if (xmb) {
         if (!flash_available(flash))
             return {{}, QStringLiteral("Choose an extracted PSP-1000 6.61 flash0 folder")};

@@ -402,7 +402,7 @@ void Launcher::on_probe_line(const QString& line) {
     }
     Entry e = *found;
     apply_probe(e, record);
-    e.viaXmb = e.isDisc() && console::catalogued_umd(e, xmb_data());
+    e.viaXmb = e.isDisc() && ((e.canImportUmd && toolchain_.buildReady()) || console::catalogued_umd(e, xmb_data()));
     const QFileInfo info(e.path);
     e.size = info.size();
     e.modified = info.lastModified().toMSecsSinceEpoch();
@@ -502,7 +502,8 @@ void Launcher::refresh_disc_routes() {
     if (!settings_.contains(QStringLiteral("xmbFlash"))) detected_flash_ = console::installed_flash(cli_data_, entries);
     const QString data = xmb_data();
     for (Entry entry : entries) {
-        const bool via = console::catalogued_umd(entry, data);
+        const bool via = (entry.isDisc() && entry.canImportUmd && toolchain_.buildReady()) ||
+                         console::catalogued_umd(entry, data);
         if (via == entry.viaXmb) continue;
         entry.viaXmb = via;
         model_.upsert(entry);
@@ -701,6 +702,7 @@ void Launcher::checkToolchain() {
         Toolchain result = detect_toolchain(python, dev, configured_tools, root_);
         QMetaObject::invokeMethod(this, [this, result] {
             toolchain_ = result;
+            refresh_disc_routes();
             toolchain_checking_ = false;
             emit toolchainChanged();
             emit activityChanged();

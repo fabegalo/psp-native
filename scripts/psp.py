@@ -49,7 +49,9 @@ FP_MODEL = 'strict'
 # Hardware profiles of docs/architecture.md. Only qualified profiles start sessions; the
 # others are listed so their absence is explicit, never substituted by another model.
 MODELS = {'psp-1000': True, 'psp-2000': False, 'psp-3000': False, 'psp-go': False, 'psp-street': False}
-BOOT_ENTRIES = ('PSP_GAME/SYSDIR/EBOOT.BIN', 'PSP_GAME/SYSDIR/BOOT.BIN', 'DATA.PSP', 'module')
+UMD_EXECUTABLE = 'PSP_GAME/SYSDIR/EBOOT.BIN'
+DIRECT_EXECUTABLE = 'PSP_GAME/SYSDIR/BOOT.BIN'
+BOOT_ENTRIES = (UMD_EXECUTABLE, DIRECT_EXECUTABLE, 'DATA.PSP', 'module')
 # Optional, separately installed GPLv3 CLI; never linked, bundled or downloaded by psp-native.
 # John-K/pspdecrypt 1.0, source e1c1dd6adccc84e0b95c0036d5343237fb06d7d5, official Windows asset.
 DECRYPT_TOOL_SHA256 = '6eea3ad4003718e36fb8655f74f30101553d97fe95f01ebe09c1d4f66741e756'
@@ -203,25 +205,31 @@ def identify(path):
         # A system update package: identified, but the original firmware/XMB does not boot yet.
         record.update(kind='firmware', status='unsupported', reason='firmware-not-bootable')
         return record
-    elf = [by_path[name] for name in BOOT_ENTRIES if name in by_path and by_path[name]['format'] == 'elf']
-    if elf:
-        if elf[0]['size'] > MODULE_LIMIT:
+    # VSH chooses a path, not the first ELF in the directory. Keep the
+    # original disc entry visible even when only direct boot is available.
+    if record['container'] == 'iso9660' and UMD_EXECUTABLE in by_path:
+        record['umd_entry'] = dict(by_path[UMD_EXECUTABLE])
+    blocked = False
+    for name in BOOT_ENTRIES:
+        entry = by_path.get(name)
+        if not entry:
+            continue
+        if entry['format'] == 'encrypted_or_compressed_psp':
+            if not decryption_tool():
+                blocked = True
+                continue
+        elif entry['format'] != 'elf':
+            continue
+        if entry['size'] > MODULE_LIMIT:
             raise ValueError('Executable exceeds the current 64 MiB preparation limit')
-        record['module'] = elf[0]
-    elif encrypted := [by_path[name] for name in BOOT_ENTRIES
-                       if name in by_path and by_path[name]['format'] == 'encrypted_or_compressed_psp']:
-        if decryption_tool():
-            if encrypted[0]['size'] > MODULE_LIMIT:
-                raise ValueError('Executable exceeds the current 64 MiB preparation limit')
-            record['module'] = encrypted[0]
-        else:
-            record.update(status='unsupported', reason='encrypted-executable')
+        record['module'] = entry
+        break
     else:
-        record.update(status='unsupported', reason='no-boot-module')
+        record.update(status='unsupported', reason='encrypted-executable' if blocked else 'no-boot-module')
     return record
 
 
-def import_content(path):
+def import_content(path, *, umd_digest=None):
     """Catalog entry plus the boot module extracted (and verified) once per source hash."""
     step('Identifying the game')
     record = identify(path)
@@ -229,10 +237,29 @@ def import_content(path):
         raise ValueError({'encrypted-executable': 'Encrypted boot module: set PSP_NATIVE_DECRYPT_TOOL to pspdecrypt 1.0 (see the README)',
                           'firmware-not-bootable': 'Firmware update packages cannot boot yet: the original XMB is not functional',
                           'no-boot-module': 'No plain ELF boot module was found'}[record['reason']])
+    if umd_digest is not None:
+        if record['sha256'] != umd_digest:
+            raise ValueError('The UMD changed during identification')
+        if record['container'] != 'iso9660' or record['module']['path'] != UMD_EXECUTABLE:
+            raise ValueError('The PSP menu requires a verified EBOOT.BIN. Direct boot cannot replace it')
     catalog = LOCAL / 'catalog'
     directory = catalog / record['sha256']
     directory.mkdir(parents=True, exist_ok=True)
+    # A legacy direct import owns entry.elf. A distinct menu executable
+    # must never overwrite it, even if publication fails halfway through.
+    index = directory.with_suffix('.json')
+    existing = read_json(index) if index.exists() else {}
+    if existing and existing.get('sha256') != record['sha256']:
+        raise ValueError('The UMD catalog belongs to a different image')
+    previous = existing.get('module') or {}
+    current = record['module']['path']
     module = directory / 'entry.elf'
+    if previous.get('path') == UMD_EXECUTABLE and current == DIRECT_EXECUTABLE:
+        raise ValueError('Refusing to replace a prepared UMD executable with a direct boot module')
+    if current == UMD_EXECUTABLE and (previous.get('path') == DIRECT_EXECUTABLE or
+                                      (previous.get('path') == UMD_EXECUTABLE and
+                                       Path(previous.get('local_path', '')).name == 'umd.elf')):
+        module = directory / 'umd.elf'
     pending = directory / (uuid.uuid4().hex + '.tmp')
     unpacked = directory / (uuid.uuid4().hex + '.tmp')
     try:
@@ -255,8 +282,8 @@ def import_content(path):
         pending.unlink(missing_ok=True)
         unpacked.unlink(missing_ok=True)
     record['module'].update(local_path=str(module), sha256=digest)
-    write_json(catalog / (record['sha256'] + '.json'), dict(schema_version=2, **record))
-    print('Catalog:', catalog / (record['sha256'] + '.json'), flush=True)
+    write_json(index, dict(schema_version=2, **record))
+    print('Catalog:', index, flush=True)
     return record
 
 
@@ -792,14 +819,21 @@ def import_idstorage(console, source):
 GAME_LOAD_BASE = 0x08804000
 
 
-def umd_game(iso):
+def umd_game(iso, *, prepare=False):
     """The imported boot module of an original UMD, for the LoadExec the original VSH performs."""
     digest = sha_file(iso)
     path = LOCAL / 'catalog' / (digest + '.json')
-    if not path.is_file():
-        raise ValueError('Import this UMD first (psp.py import) so its boot module is prepared offline')
-    module = read_json(path)['module']
-    if module['path'] != 'PSP_GAME/SYSDIR/EBOOT.BIN' or sha_file(Path(module['local_path'])) != module['sha256']:
+    record = read_json(path) if path.is_file() else None
+    if record is not None and record.get('sha256') != digest:
+        raise ValueError('The UMD catalog belongs to a different image')
+    if record is None or record['module']['path'] == DIRECT_EXECUTABLE:
+        if not prepare:
+            if record is None:
+                raise MissingPrx('Import this UMD first or prepare its menu executable')
+            raise MissingPrx('Only BOOT.BIN is prepared. The PSP menu requires a verified EBOOT.BIN')
+        record = import_content(iso, umd_digest=digest)
+    module = record['module']
+    if module['path'] != UMD_EXECUTABLE or sha_file(Path(module['local_path'])) != module['sha256']:
         raise ValueError('The imported UMD boot module no longer verifies; import the UMD again')
     # The disc holds the original module; an encrypted one was decrypted offline into local_path.
     return Path(module['local_path']), module.get('preparation', {}).get('source_sha256', module['sha256'])
@@ -865,7 +899,7 @@ def prepare_prxs(args):
     if len({base for base, _ in sources}) != len(sources):
         raise ValueError('Duplicate PRX mapping')
     # The game is a separate boot (LoadExec), so its user-partition base never coexists with the VSH images.
-    game = umd_game(args.umd) if args.umd else None
+    game = umd_game(args.umd, prepare=not checking) if args.umd else None
     if game:
         sources.append((GAME_LOAD_BASE, game[0]))
     for base, source in sources:

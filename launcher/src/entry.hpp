@@ -38,6 +38,7 @@ struct Entry {
     [[nodiscard]] QString displayTitle() const { return customTitle.isEmpty() ? title : customTitle; }
     // Derived from the active console catalog, never persisted as a direct-boot capability.
     bool viaXmb{};
+    bool canImportUmd{}; // A source candidate only. Preparation verifies the mounted disc.
     [[nodiscard]] bool isDisc() const;
     [[nodiscard]] QString libraryStatus() const {
         if (!isDisc()) return status;

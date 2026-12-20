@@ -193,8 +193,17 @@ void Automation::check_saves() {
                                          {QStringLiteral("module"), QJsonObject{{QStringLiteral("path"), file}}}}).toJson();
     };
     if (!put(catalog, "{}") || !media_only() ||
-        !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/BOOT.BIN"))) || !media_only() ||
-        !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/EBOOT.BIN")))) return fail(QStringLiteral("XMB: catalog filter"));
+        !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/BOOT.BIN"))) || !media_only())
+        return fail(QStringLiteral("XMB: catalog filter"));
+    disc.canImportUmd = true;
+    if (!media_only()) fail(QStringLiteral("XMB: import requires a ready toolchain"));
+    disc.viaXmb = true;
+    if (!request(&disc, "prepare").arguments.contains(QStringLiteral("--umd")) ||
+        !request(&disc, "play").arguments.contains(QStringLiteral("--umd")))
+        fail(QStringLiteral("XMB: prepare the verified menu candidate over a direct-only catalog"));
+    disc.canImportUmd = false;
+    if (!media_only() || !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/EBOOT.BIN"))))
+        return fail(QStringLiteral("XMB: stale route or missing catalog"));
     disc.viaXmb = console::catalogued_umd(disc, fixture.path());
     if (disc.libraryStatus() != QLatin1String("umd") || disc.ready() ||
         console::session_setting_valid(QStringLiteral("xmbSeconds"), QStringLiteral("oops")))

@@ -387,7 +387,7 @@ class Containers(unittest.TestCase):
                 psp.umd_game(iso)
             module = Path(tmp) / 'entry.elf'
             module.write_bytes(b'decrypted module')
-            record = dict(module=dict(path='PSP_GAME/SYSDIR/EBOOT.BIN', local_path=str(module),
+            record = dict(sha256=psp.sha_file(iso), module=dict(path=psp.UMD_EXECUTABLE, local_path=str(module),
                                       sha256=hashlib.sha256(module.read_bytes()).hexdigest(),
                                       preparation=dict(source_sha256='c' * 64)))
             catalog = Path(tmp) / 'catalog'
@@ -540,6 +540,55 @@ class Containers(unittest.TestCase):
                     psp.decryption_tool()
             self.assertEqual(source.read_bytes(), header)
             self.assertEqual(sorted(p.name for p in work.iterdir()), ['source.psp', 'tool.exe'])
+
+    def test_disc_menu_and_direct_modules_stay_distinct(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)), \
+                patch.object(psp, 'inspector', return_value='inspector'), contextlib.redirect_stdout(io.StringIO()):
+            iso = Path(tmp) / 'game.iso'
+            iso.write_bytes(b'synthetic disc')
+            digest = psp.sha_file(iso)
+            index = Path(tmp) / 'catalog' / (digest + '.json')
+            direct = dict(path=psp.DIRECT_EXECUTABLE, format='elf', size=6)
+            menu = dict(path=psp.UMD_EXECUTABLE, format='encrypted_or_compressed_psp', size=4)
+
+            def inventory(_):
+                return dict(container='iso9660', entries=[direct.copy(), menu.copy()])
+
+            def extract(args, **kwargs):
+                Path(args[-1]).write_bytes({direct['path']: b'direct', menu['path']: b'menu'}[args[-2]])
+                return subprocess.CompletedProcess(args, 0)
+
+            with patch.object(psp, 'inspect', side_effect=inventory), patch.object(psp, 'decryption_tool') as provider, \
+                    patch.object(psp.subprocess, 'run', side_effect=extract) as extraction:
+                self.assertEqual(psp.identify(iso)['module'], menu)
+                provider.return_value = None
+                legacy = psp.import_content(iso)
+                self.assertEqual(legacy['umd_entry'], menu)
+                original = Path(legacy['module']['local_path'])
+                old = index.read_bytes()
+                with self.assertRaisesRegex(psp.MissingPrx, 'BOOT.BIN'):
+                    psp.umd_game(iso)
+                with self.assertRaisesRegex(ValueError, 'Direct boot'):
+                    psp.umd_game(iso, prepare=True)
+                self.assertEqual(index.read_bytes(), old)
+                self.assertEqual(extraction.call_count, 1)
+                menu['format'] = 'elf'
+                with self.assertRaisesRegex(ValueError, 'changed'):
+                    psp.import_content(iso, umd_digest='0' * 64)
+                prepared, source = psp.umd_game(iso, prepare=True)
+                self.assertEqual(prepared.read_bytes(), b'menu')
+                self.assertEqual(source, psp.sha_file(prepared))
+                self.assertEqual(original.read_bytes(), b'direct')
+                self.assertEqual(psp.umd_game(iso), (prepared, source))
+                self.assertEqual(extraction.call_count, 2)
+                self.assertEqual(psp.import_content(iso)['module']['local_path'], str(prepared))
+                menu['format'] = 'unknown'
+                with self.assertRaisesRegex(ValueError, 'Refusing'):
+                    psp.import_content(iso)
+                self.assertEqual(psp.umd_game(iso), (prepared, source))
+                psp.write_json(index, dict(legacy, sha256='0' * 64))
+                with self.assertRaisesRegex(ValueError, 'different image'):
+                    psp.umd_game(iso, prepare=True)
 
     def test_identification_and_import(self):
         with tempfile.TemporaryDirectory(prefix='psp-import-') as root:
