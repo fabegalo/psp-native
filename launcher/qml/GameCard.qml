@@ -52,7 +52,7 @@ Item {
             title: card.title
             region: Theme.regionShort(card.region)
             caption: card.caption
-            dimmed: card.status !== "ready" && card.status !== "pending"
+            dimmed: !Theme.isDisc(card.status) && card.status !== "ready" && card.status !== "pending"
         }
         Row {
             anchors.top: coverArt.top
@@ -72,10 +72,10 @@ Item {
                 Icon { anchors.centerIn: parent; name: "star"; size: 13; stroke: 2.2; color: Theme.warning }
             }
         }
-        // Quick play, on hover, when the entry can start.
+        // Disc insertion or standalone homebrew launch.
         Rectangle {
             id: playButton
-            readonly property bool available: card.actionState.canPlay === true
+            readonly property bool available: !Launcher.jobRunning && (Theme.isDisc(card.status) || !!card.actionState.canPlay)
             visible: card.hovered && available
             width: 48; height: 48; radius: 24
             anchors.centerIn: coverArt
@@ -84,7 +84,7 @@ Item {
                 GradientStop { position: 1; color: Theme.accent }
             }
             border.color: Theme.alpha("#ffffff", 0.5)
-            Icon { anchors.centerIn: parent; anchors.horizontalCenterOffset: 2; name: "play"; size: 22; color: "#ffffff"; stroke: 2 }
+            Icon { anchors.centerIn: parent; anchors.horizontalCenterOffset: 2; name: Theme.isDisc(card.status) ? "disc" : "play"; size: 22; color: "#ffffff"; stroke: 2 }
             MouseArea {
                 id: playMouse
                 anchors.fill: parent

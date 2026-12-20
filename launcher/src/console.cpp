@@ -30,7 +30,7 @@ const QVariantMap kSessionDefaults{{QStringLiteral("model"), QStringLiteral("psp
                                    {QStringLiteral("volume"), 100},
                                    {QStringLiteral("captures"), false},
                                    {QStringLiteral("xmbPersistent"), true},
-                                   {QStringLiteral("xmbSeconds"), 3600},
+                                   {QStringLiteral("xmbSeconds"), 0},
                                    {QStringLiteral("optimization"), QStringLiteral("auto")},
                                    {QStringLiteral("jobs"), QStringLiteral("auto")}};
 } // namespace
@@ -138,7 +138,7 @@ bool session_setting_valid(const QString& key, const QVariant& value) {
     if (key == QLatin1String("scale")) return number >= 1 && number <= 4;
     if (key == QLatin1String("volume")) return value.canConvert<int>() && number >= 0 && number <= 100;
     if (key == QLatin1String("captures") || key == QLatin1String("xmbPersistent")) return value.typeId() == QMetaType::Bool;
-    if (key == QLatin1String("xmbSeconds")) return number >= 1 && number <= 3600;
+    if (key == QLatin1String("xmbSeconds")) return QRegularExpression(QStringLiteral("^[0-9]{1,4}$")).match(text).hasMatch() && number <= 3600;
     if (key == QLatin1String("optimization")) return text == QLatin1String("auto") || text == QLatin1String("release") || text == QLatin1String("diagnostic");
     if (key == QLatin1String("jobs")) return text == QLatin1String("auto") || (number >= 1 && number <= 16);
     return false;
@@ -205,10 +205,7 @@ QString installed_flash(const QString& data, const QVector<Entry>& entries) {
 // This is only a menu filter. psp.py validates the ISO, catalogued module and PRX receipts at launch.
 bool catalogued_umd(const Entry& entry, const QString& data) {
     static const QRegularExpression digest(QStringLiteral("^[a-fA-F0-9]{64}$"));
-    if (entry.kind != QLatin1String("game") || entry.system != QLatin1String("psp") ||
-        (!entry.ready() && !(entry.status == QLatin1String("unsupported") && entry.reasonCode == QLatin1String("encrypted-executable"))) ||
-        QFileInfo(entry.path).suffix().compare(QLatin1String("iso"), Qt::CaseInsensitive) != 0 ||
-        !digest.match(entry.sha256).hasMatch()) return false;
+    if (!entry.isDisc() || !digest.match(entry.sha256).hasMatch()) return false;
     QFile catalog(QDir(data).filePath(QStringLiteral("catalog/%1.json").arg(entry.sha256)));
     if (!catalog.open(QIODevice::ReadOnly) || catalog.size() > 1024 * 1024) return false;
     const auto record = QJsonDocument::fromJson(catalog.readAll()).object();
@@ -219,14 +216,21 @@ bool catalogued_umd(const Entry& entry, const QString& data) {
                QLatin1String("PSP_GAME/SYSDIR/EBOOT.BIN");
 }
 
+bool flash_available(const QString& flash) {
+    return QDir::isAbsolutePath(flash) && QFileInfo(QDir(flash).filePath(QStringLiteral("vsh/module/vshmain.prx"))).isFile() &&
+           QFileInfo(QDir(flash).filePath(QStringLiteral("kd/registry.prx"))).isFile();
+}
+
 Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonObject& settings,
                 const QString& root, const QString& data) {
     const QString flash = settings.value(QStringLiteral("xmbFlash")).toString();
+    // A recognized disc can be read by the console even without a verified LoadExec module.
+    const bool media_only = xmb && entry && entry->isDisc() && !catalogued_umd(*entry, data);
     if (xmb) {
-        if (!QDir::isAbsolutePath(flash) || !QFileInfo(QDir(flash).filePath(QStringLiteral("vsh/module/vshmain.prx"))).isFile() ||
-            !QFileInfo(QDir(flash).filePath(QStringLiteral("kd/registry.prx"))).isFile())
+        if (!flash_available(flash))
             return {{}, QStringLiteral("Choose an extracted PSP-1000 6.61 flash0 folder")};
-        if (entry && (!catalogued_umd(*entry, data) || !QFileInfo(entry->path).isFile()))
+        if (entry && (!entry->isDisc() || !QFileInfo(entry->path).isFile() ||
+                      (media_only && mode != QLatin1String("play"))))
             return {{}, QStringLiteral("The UMD or its offline catalog is missing")};
     } else if (!entry || entry->kind != QLatin1String("game") || !entry->ready()) {
         return {{}, QStringLiteral("This game cannot be prepared")};
@@ -238,7 +242,7 @@ Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonOb
     if (xmb) {
         args << (mode == QLatin1String("play") ? QStringLiteral("check-prx") : QStringLiteral("prepare-prx"))
              << flash << QStringLiteral("--vsh-set");
-        if (entry) args << QStringLiteral("--umd") << entry->path;
+        if (entry) args << (media_only ? QStringLiteral("--disc-media") : QStringLiteral("--umd")) << entry->path;
         if (mode == QLatin1String("play")) {
             args << QStringLiteral("--start-vsh") << QStringLiteral("--seconds") << session.value(QStringLiteral("xmbSeconds")).toString();
             if (session.value(QStringLiteral("xmbPersistent")).toBool()) args << QStringLiteral("--console-state");

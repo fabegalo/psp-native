@@ -55,10 +55,30 @@ class Containers(unittest.TestCase):
                 self.assertEqual(env['PSP_NATIVE_WINDOW_SCALE'], '1')
                 self.assertEqual(env['PSP_NATIVE_CAPTURE_DIR'], str(root/'captures'))
                 self.assertEqual(env['PSP_NATIVE_KEYMAP'], 'Cross=90')
-                with patch.object(sys, 'argv', command + ['--seconds', '0']):
-                    with self.assertRaisesRegex(ValueError, 'seconds'):
-                        psp.main()
-                self.assertEqual(run.call_count, 2)
+                # Interactive launch must override any inherited diagnostic deadline.
+                for seconds in ('0', '3600'):
+                    with patch.object(sys, 'argv', command + ['--seconds', seconds]):
+                        self.assertEqual(psp.main(), 0)
+                    self.assertEqual(run.call_args.kwargs['env']['PSP_NATIVE_VSH_SECONDS'], seconds)
+                for seconds in ('-1', '3601'):
+                    with patch.object(sys, 'argv', command + ['--seconds', seconds]):
+                        with self.assertRaisesRegex(ValueError, 'seconds'):
+                            psp.main()
+                self.assertEqual(run.call_count, 4)
+                iso = root / 'disc.iso'
+                iso.write_bytes(b'fixture')
+                media = ['psp.py', 'check-prx', str(root), '--vsh-set', '--start-vsh', '--disc-media', str(iso)]
+                with patch.object(psp, 'vsh_index', return_value=None), \
+                        patch.object(psp, 'VSH_661_01G', [(0x08804000, source.name)]), \
+                        patch.dict(os.environ, PSP_NATIVE_VSH_GAME='stale', PSP_NATIVE_VSH_UMD='old.iso'), \
+                        patch.object(sys, 'argv', media):
+                    self.assertEqual(psp.main(), 0)
+                    env = run.call_args.kwargs['env']
+                    self.assertEqual(env['PSP_NATIVE_VSH_UMD'], str(iso.resolve()))
+                    self.assertNotIn('PSP_NATIVE_VSH_GAME', env)
+                    with patch.object(sys, 'argv', media + ['--umd', str(iso)]):
+                        with self.assertRaisesRegex(ValueError, 'single ISO'):
+                            psp.main()
 
     def test_check_prx_never_prepares_a_missing_module(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -77,6 +97,24 @@ class Containers(unittest.TestCase):
                 run.assert_not_called()
                 build.assert_not_called()
                 self.assertFalse((root / 'prx').exists())
+
+    def test_interactive_vsh_prepares_once_only_on_cache_miss(self):
+        from argparse import Namespace
+        args = Namespace(command='check-prx', start_vsh=True, console_state=True, umd='disc.iso')
+        with patch.object(psp, 'prepare_prxs', side_effect=[psp.MissingPrx(), None, None]) as check:
+            psp.start_prepared_vsh(args)
+            phases = [c.args[0] for c in check.call_args_list]
+            self.assertEqual([p.command for p in phases], ['check-prx', 'prepare-prx', 'check-prx'])
+            self.assertEqual([p.start_vsh for p in phases], [True, False, True])
+            self.assertFalse(phases[1].console_state)
+            self.assertTrue(all(p.umd == args.umd for p in phases))
+        with patch.object(psp, 'prepare_prxs') as check:
+            psp.start_prepared_vsh(args)
+            check.assert_called_once_with(args)
+        with patch.object(psp, 'prepare_prxs', side_effect=ValueError('Invalid module')) as check:
+            with self.assertRaisesRegex(ValueError, 'Invalid module'):
+                psp.start_prepared_vsh(args)
+            check.assert_called_once_with(args)
 
     def test_prx_optimization_modes(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -103,7 +103,19 @@ which `psp_media_services` checks there instead of the decoded picture.
 
 Both `play` and `check-prx --vsh-set --start-vsh` accept `--input-file`, `--keymap`,
 `--volume`, `--scale` and `--captures`. For the VSH, `--seconds 115` sets one deadline
-across the shell, game and reboot (1–3600 seconds, default 20). Omitted VSH options
+across the shell, game and reboot (1–3600 seconds, default 20). The interactive launcher
+passes `--seconds 0` for an open-ended session. Closing its window is a normal exit.
+Automated sessions retain a deadline. With build tools, the launcher adds
+`--prepare-missing` to the original-menu command. Only a missing preparation
+triggers an offline build followed by verification. Plain `check-prx` stays read-only
+with respect to the build cache. The launcher inserts one disc at a time.
+An ISO without a verified LoadExec entry can be read with `--disc-media`
+but cannot supply a game executable. A 6.61 test with a BOOT-only catalog
+reached the original disc preview and requested `disc0:/PSP_GAME/SYSDIR/EBOOT.BIN`.
+The supervisor stopped before starting the game. With a matching EBOOT import,
+a separate 77-second run reused 18 modules, started the game once, returned
+through HOME to the original menu and closed normally.
+Omitted VSH options
 preserve existing environment settings. On 2026-12-20 a hidden Windows run with
 6.61 (01g), disposable storage, diagnostic PRXs and `--umd` Chains of Olympus
 used RIGHT ×6 and CROSS for setup, then HOME, LEFT and CROSS in the game.

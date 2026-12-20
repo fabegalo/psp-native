@@ -44,12 +44,15 @@ session options (`--seconds` limits a measured run; `--ge sync`, `--lanes`, `--c
 `scripts/package.py` stages a release package outside the source tree and
 `scripts/verify_package.py` checks one; see [release process](docs/testing.md#release-packages).
 
-For the original PSP-1000 XMB, open **Firmware**. Check the detected 6.61 installation
-or use **Choose flash0** to select your extracted folder containing `kd` and `vsh`.
-Choose **No UMD** or a library ISO with an `EBOOT.BIN` imported into the displayed
-CLI data folder using `python scripts/psp.py import your-game.iso`.
-Select **Prepare** after a disc or version change, then **Start XMB**. Sessions last
-up to one hour. XMB settings and saves use `state/console` unless you disable persistence.
+On **Home**, choose **Insert disc** for one ISO, then **Start PSP**.
+Choose **Game → UMD** in the original menu. To boot without a game,
+choose **Eject** first. If needed, select your extracted 6.61 `flash0`
+folder under **Console**.
+
+The launcher prepares missing modules before starting the PSP. **Menu only**
+means the disc is readable but the executable requested by the firmware is
+not available in the verified catalog. Direct launch remains available in
+the CLI. Persistent console data lives in `state/console`.
 
 For automated original-menu navigation, set `PSP_NATIVE_INPUT_FILE` before starting
 the session. The opt-in controller adapter accepts timed PSP button/analog holds

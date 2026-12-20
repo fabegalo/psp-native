@@ -26,6 +26,7 @@
 #pragma comment(lib,"bcrypt.lib")
 #endif
 #include <array>
+#include <charconv>
 #include <utility>
 #include <chrono>
 #include <fstream>
@@ -33,9 +34,15 @@
 #include <span>
 #include <iterator>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
+constexpr bool session_finished(std::string_view reason){
+    return reason=="Host requested close"||reason=="VSH probe duration reached";
+}
+static_assert(session_finished("Host requested close")&&session_finished("VSH probe duration reached"));
+static_assert(!session_finished("PRX probe timeout")&&!session_finished("AOT_MISS"));
 #ifdef _WIN32
 // GE execution, raster lanes and memory as psp.py passes them; without them, threaded with one checked lane.
 struct GeOptions{bool direct=false,threaded=true;unsigned lanes=1;};
@@ -120,10 +127,16 @@ int main(int argc,char** argv){
         if(const char* umd=vsh?std::getenv("PSP_NATIVE_VSH_UMD"):nullptr)drive.emplace(std::filesystem::path(umd));
         std::optional<Kernel::LoadExecRequest> pending_exec;
         std::vector<std::uint8_t> vshmain_arguments,carried_game_info;
+        // One host deadline spans all LoadExec generations. An interactive session opts out explicitly.
         unsigned session_seconds=20;
-        if(const auto* text=std::getenv("PSP_NATIVE_VSH_SECONDS"))session_seconds=std::stoul(text);
-        require(session_seconds>=1&&session_seconds<=3600,"PSP_NATIVE_VSH_SECONDS must be 1-3600");
-        const auto session_end=std::chrono::steady_clock::now()+std::chrono::seconds(session_seconds);
+        if(const char* text=vsh?std::getenv("PSP_NATIVE_VSH_SECONDS"):nullptr){
+            const auto end=text+std::string_view(text).size();
+            const auto parsed=std::from_chars(text,end,session_seconds);
+            require(parsed.ec==std::errc{}&&parsed.ptr==end&&session_seconds<=3600,
+                    "PSP_NATIVE_VSH_SECONDS must be 0-3600");
+        }
+        using Clock=std::chrono::steady_clock;
+        const auto session_end=session_seconds?Clock::now()+std::chrono::seconds(session_seconds):Clock::time_point::max();
         // The game boot after sceKernelLoadExecVSHDisc: a fresh RAM, kernel and services, the UMD still in
         // the drive, the console's flash1/ms0/IdStorage, and the game's offline-prepared module (scripts/psp.py
         // passes its artifact and the hash of the original module on the disc). Returns -1 after ExitGame.
@@ -268,21 +281,25 @@ int main(int argc,char** argv){
                 bool started=false;
                 kernel.pump=[&]{
                     window.pump();audio.pump();storage.pump();controller.pump();ge.pump();display.pump();devices.pump();
+                    if(window.closing()){runtime.stop("Host requested close");return;}
                     if(modules.transition_done(id)){started=true;runtime.stop("module_start returned");}
                     if(std::chrono::steady_clock::now()>=session_end)runtime.stop("VSH probe duration reached");
                 };
                 modules.begin(id,true,32,256*1024,0x80000000);
                 kernel.tick();
                 do{runtime.run(runtime.cpu().pc,UINT64_MAX);}while(!started&&modules.service_request());
+                if(runtime.stop_reason()=="Host requested close")return 0;
                 const auto status=modules.finish(id);
                 if(!status||*status!=0)throw std::runtime_error("Game-mode module_start failed: "+runtime.stop_reason());
             }
             for(const auto& [entry,gp]:devices.finish_init()){
                 const auto uid=kernel.start_call("init_callback",entry,gp,0,0,0,32,0x4000,1);
                 kernel.pump=[&,uid]{window.pump();audio.pump();storage.pump();controller.pump();ge.pump();display.pump();devices.pump();
+                    if(window.closing()){runtime.stop("Host requested close");return;}
                     if(kernel.call_done(uid))runtime.stop("init callback returned");};
                 kernel.tick();
                 do{runtime.run(runtime.cpu().pc,UINT64_MAX);}while(modules.service_request());
+                if(runtime.stop_reason()=="Host requested close")return 0;
                 require(kernel.collect_call(uid).has_value(),"Game-mode init callback failed");
             }
             kernel.pump=game_pump;
@@ -298,7 +315,7 @@ int main(int argc,char** argv){
                 std::cout<<"ExitGame: rebooting into the VSH"<<std::endl;return -1;
             }
             std::cout<<kernel.thread_summary();
-            return runtime.stop_reason()=="VSH probe duration reached"?0:1;
+            return session_finished(runtime.stop_reason())?0:1;
 #else
             (void)request;throw std::runtime_error("LoadExec needs the Windows host");
 #endif
@@ -572,7 +589,7 @@ int main(int argc,char** argv){
                          <<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<'\n'<<ge.queue_summary()<<'\n';
                 std::cout<<"Last storage request: "<<storage->last_open<<'\n'<<kernel.thread_summary();
                 std::cout<<runtime.stop_reason()<<" pc="<<psprecomp::hex32(runtime.cpu().pc)<<std::endl;
-                return runtime.stop_reason()=="VSH probe duration reached"?0:1;
+                return session_finished(runtime.stop_reason())?0:1;
             };
             for(unsigned step=0;step<(cycle?2*count:count);++step){
                 const bool starting=step<count;
@@ -584,7 +601,7 @@ int main(int argc,char** argv){
                     window.pump();audio.pump();controller.pump();display.pump();
                     // Capture before the back button starts the firmware's fade-out.
                     if(savedata&&capture_dir&&(window.controls().buttons&0x2000))capture();
-                    if(window.closing())runtime.stop("Host requested close");
+                    if(window.closing()){runtime.stop("Host requested close");if(vsh)return;}
 #endif
                     ge.pump();devices.pump();
                     if(storage)storage->pump();
@@ -605,6 +622,7 @@ int main(int argc,char** argv){
                 kernel.tick();
                 reject([&]{modules.unload(ids[i]);});
                 do{runtime.run(runtime.cpu().pc,vsh?UINT64_MAX:1000000);}while(vsh&&modules.service_request());
+                if(vsh&&runtime.stop_reason()=="Host requested close")return 0;
                 auto result=modules.finish(ids[i]);
                 if(!result)throw std::runtime_error(runtime.stop_reason()+" pc="+psprecomp::hex32(runtime.cpu().pc));
                 std::cout<<(starting?"module_start":"module_stop")<<" returned "<<*result<<" ("<<runtime.stop_reason()<<")\n";
@@ -619,12 +637,14 @@ int main(int argc,char** argv){
                     kernel.pump=[&,uid]{
 #ifdef _WIN32
                         window.pump();audio.pump();controller.pump();display.pump();
+                        if(window.closing()){runtime.stop("Host requested close");return;}
 #endif
                         ge.pump();devices.pump();storage->pump();
                         if(kernel.call_done(uid))runtime.stop("init callback returned");
                     };
                     kernel.tick();
                     do{runtime.run(runtime.cpu().pc,UINT64_MAX);}while(modules.service_request());
+                    if(runtime.stop_reason()=="Host requested close")return 0;
                     const auto status=kernel.collect_call(uid);
                     if(!status)throw std::runtime_error(runtime.stop_reason()+" pc="+psprecomp::hex32(runtime.cpu().pc));
                     std::cout<<"Init callback "<<psprecomp::hex32(entry)<<" returned "<<*status<<'\n';

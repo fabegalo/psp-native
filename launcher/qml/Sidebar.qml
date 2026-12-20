@@ -12,7 +12,7 @@ Rectangle {
     readonly property var pages: [
         { label: qsTr("Home"), icon: "home" },
         { label: qsTr("Library"), icon: "library" },
-        { label: Theme.tr(Launcher.brand.firmwarePage), icon: "chip" },
+        { label: qsTr("Console"), icon: "chip" },
         { label: qsTr("Saves"), icon: "memory" },
         { label: qsTr("PSP models"), icon: "handheld" },
         { label: qsTr("Controls"), icon: "gamepad" },
@@ -23,9 +23,9 @@ Rectangle {
     ]
     readonly property var tools: Launcher.toolchain
     readonly property bool toolsReady: tools.buildReady === true
-    readonly property bool systemReady: toolsReady && Launcher.firmwareReady && Launcher.hostSupported
+    readonly property bool showSettings: currentIndex >= 4
 
-    implicitWidth: collapsed ? 76 : 248
+    implicitWidth: collapsed ? 72 : 218
     color: Theme.sidebar
     Behavior on implicitWidth { NumberAnimation { duration: Theme.normal; easing.type: Easing.OutCubic } }
 
@@ -48,7 +48,7 @@ Rectangle {
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.bottomMargin: 22
+            Layout.bottomMargin: 18
             Layout.leftMargin: sidebar.collapsed ? 0 : 4
             spacing: 12
             BrandMark {
@@ -67,26 +67,44 @@ Rectangle {
                     font.weight: Font.Bold
                 }
                 Text {
-                    text: qsTr("Desktop launcher")
+                    text: "v" + Launcher.version
                     color: Theme.textFaint
                     font.pixelSize: Theme.captionSize
                 }
             }
         }
 
+        component Link: NavItem {
+            required property int page
+            Layout.fillWidth: true
+            Layout.preferredHeight: 40
+            label: sidebar.pages[page].label
+            iconName: sidebar.pages[page].icon
+            collapsed: sidebar.collapsed
+            active: sidebar.currentIndex === page
+            badge: page === 1 && Launcher.gameCount ? String(Launcher.gameCount)
+                 : page === 7 && Launcher.hostSupported && sidebar.tools.checked && !sidebar.toolsReady ? "!" : ""
+            onClicked: sidebar.navigate(page)
+        }
+        Link { page: 0 }
+        Link { page: 1 }
+        Link { page: 2 }
+        Link { page: 3 }
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.topMargin: 8
+            Layout.bottomMargin: 8
+            implicitHeight: 1
+            color: Theme.border
+        }
+        Link { page: 8 }
         Repeater {
-            model: sidebar.pages
-            delegate: NavItem {
-                required property var modelData
-                required property int index
-                Layout.fillWidth: true
-                label: modelData.label
-                iconName: modelData.icon
-                collapsed: sidebar.collapsed
-                active: sidebar.currentIndex === index
-                badge: index === 1 && Launcher.gameCount > 0 ? String(Launcher.gameCount)
-                     : index === 7 && Launcher.hostSupported && sidebar.tools.checked === true && !sidebar.toolsReady ? "!" : ""
-                onClicked: sidebar.navigate(index)
+            model: sidebar.showSettings ? [5, 6, 4, 7, 9] : []
+            delegate: Link {
+                required property int modelData
+                page: modelData
+                Layout.leftMargin: sidebar.collapsed ? 0 : 10
+                Layout.preferredHeight: 36
             }
         }
 
@@ -120,69 +138,5 @@ Rectangle {
             }
         }
 
-        // System readiness: host, tools and firmware.
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: sidebar.collapsed ? 52 : 64
-            radius: Theme.radius
-            color: readyMouse.containsMouse ? Theme.surfaceHover : Theme.surface
-            border.color: Theme.border
-            Rectangle {
-                id: statusDot
-                width: 8
-                height: 8
-                radius: 4
-                color: sidebar.systemReady ? Theme.success : Theme.warning
-                anchors.left: parent.left
-                anchors.leftMargin: sidebar.collapsed ? (parent.width - 8) / 2 : 14
-                anchors.verticalCenter: parent.verticalCenter
-            }
-            Column {
-                visible: !sidebar.collapsed
-                anchors.left: statusDot.right
-                anchors.leftMargin: 10
-                anchors.right: parent.right
-                anchors.rightMargin: 10
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 2
-                Text {
-                    width: parent.width
-                    text: sidebar.systemReady ? qsTr("Ready to prepare")
-                        : !Launcher.hostSupported ? qsTr("Library only on this host")
-                        : !sidebar.tools.checked ? qsTr("Checking tools…")
-                        : qsTr("Build tools missing")
-                    color: Theme.text
-                    font.pixelSize: Theme.captionSize + 1
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                }
-                Text {
-                    width: parent.width
-                    text: Launcher.brand.cpu + " · " + qsTr("offline AOT")
-                    color: Theme.textFaint
-                    font.pixelSize: Theme.captionSize
-                    elide: Text.ElideRight
-                }
-            }
-            MouseArea {
-                id: readyMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: sidebar.navigate(7)
-            }
-            HintToolTip {
-                visible: readyMouse.containsMouse && sidebar.collapsed
-                text: sidebar.systemReady ? qsTr("Ready to prepare") : Theme.tr(sidebar.tools.problem)
-            }
-        }
-        Text {
-            visible: !sidebar.collapsed
-            Layout.topMargin: 6
-            Layout.leftMargin: 4
-            text: qsTr("v%1 · technical preview").arg(Launcher.version)
-            color: Theme.textFaint
-            font.pixelSize: 11
-        }
     }
 }

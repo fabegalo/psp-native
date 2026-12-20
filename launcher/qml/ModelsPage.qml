@@ -86,7 +86,7 @@ Flickable {
 
         Text {
             Layout.fillWidth: true
-            text: qsTr("Use the library for direct UMD boot or Firmware for the original PSP-1000 XMB.")
+            text: qsTr("Start the PSP or a game from Home.")
             color: Theme.textFaint
             font.pixelSize: Theme.captionSize + 1
             wrapMode: Text.WordWrap

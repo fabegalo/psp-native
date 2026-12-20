@@ -14,6 +14,7 @@ ApplicationWindow {
     visible: true
     title: Launcher.brand.name
     color: Theme.bg
+    font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.application.font.family
     font.pixelSize: Theme.bodySize
 
     property int currentPage: 0
@@ -22,9 +23,18 @@ ApplicationWindow {
     property bool closeConfirmed: false
 
     function navigate(index) { currentPage = index }
-    function showGame(id) { currentPage = 1; libraryPage.select(id) }
+    function showGame(id) {
+        if (id === "xmb:") { navigate(2); return }
+        navigate(1)
+        libraryPage.select(id.startsWith("xmb:") ? id.slice(4) : id)
+    }
 
     // Automation hook (tests and screenshots).
+    function automationStartConsole() {
+        navigate(0)
+        return homePage.startConsole()
+    }
+
     function automationShow(name) {
         toasts.clear()
         switch (name) {
@@ -119,12 +129,15 @@ ApplicationWindow {
                 currentIndex: window.currentPage
 
                 HomePage {
+                    id: homePage
                     onNavigate: index => window.navigate(index)
                     onShowGame: id => window.showGame(id)
                     onRequestImport: fileDialog.open()
                 }
                 LibraryPage {
                     id: libraryPage
+                    onRequestSetup: window.navigate(2)
+                    onRequestHome: { homePage.contentY = 0; window.navigate(0) }
                     onRequestImport: fileDialog.open()
                     onRequestFolder: folderDialog.open()
                 }

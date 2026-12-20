@@ -16,7 +16,7 @@ QVariant EntryListModel::data(const QModelIndex& index, int role) const {
     case TitleRole: return e.displayTitle();
     case HeaderTitleRole: return e.headerTitle;
     case RegionRole: return e.region;
-    case StatusRole: return e.status;
+    case StatusRole: return e.libraryStatus();
     case ReasonCodeRole: return e.reasonCode;
     case ReasonArgRole: return e.reasonArg;
     case ErrorRole: return e.error;
@@ -123,9 +123,10 @@ bool EntryFilterModel::filterAcceptsRow(int row, const QModelIndex& parent) cons
     if (value(EntryListModel::KindRole).toString() != kind_) return false;
     if (played_only_ && value(EntryListModel::LastPlayedRole).toLongLong() == 0) return false;
     const QString status = value(EntryListModel::StatusRole).toString();
-    if (filter_ == QLatin1String("ready") && status != QLatin1String("ready")) return false;
+    const bool available = status == QLatin1String("ready") || status == QLatin1String("umd");
+    if (filter_ == QLatin1String("ready") && !available) return false;
     if (filter_ == QLatin1String("favorites") && !value(EntryListModel::FavoriteRole).toBool()) return false;
-    if (filter_ == QLatin1String("attention") && (status == QLatin1String("ready") || status == QLatin1String("pending")))
+    if (filter_ == QLatin1String("attention") && (available || status == QLatin1String("pending")))
         return false;
     if (!search_.isEmpty()) {
         const QString haystack = value(EntryListModel::TitleRole).toString() + QLatin1Char(' ') +

@@ -36,6 +36,13 @@ struct Entry {
     QString lastResult;  // ok | aot-miss | failed | stopped
 
     [[nodiscard]] QString displayTitle() const { return customTitle.isEmpty() ? title : customTitle; }
+    // Derived from the active console catalog, never persisted as a direct-boot capability.
+    bool viaXmb{};
+    [[nodiscard]] bool isDisc() const;
+    [[nodiscard]] QString libraryStatus() const {
+        if (!isDisc()) return status;
+        return viaXmb ? QStringLiteral("umd") : QStringLiteral("media");
+    }
     [[nodiscard]] bool ready() const { return status == QLatin1String("ready"); }
     [[nodiscard]] QVariantMap toMap() const;
 };

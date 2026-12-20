@@ -58,6 +58,7 @@ class Launcher : public QObject {
     Q_PROPERTY(int favoriteCount READ favoriteCount NOTIFY revisionChanged)
     Q_PROPERTY(QVariantList firmwareSlots READ firmwareSlots NOTIFY revisionChanged)
     Q_PROPERTY(QVariantMap xmb READ xmb NOTIFY revisionChanged)
+    Q_PROPERTY(QString insertedDisc READ insertedDisc NOTIFY revisionChanged)
     Q_PROPERTY(bool firmwareReady READ firmwareReady NOTIFY revisionChanged)
     Q_PROPERTY(QVariantMap lastPlayed READ lastPlayed NOTIFY revisionChanged)
     Q_PROPERTY(QVariantMap toolchain READ toolchain NOTIFY toolchainChanged)
@@ -95,8 +96,8 @@ public:
     Launcher(QString root, QString data_dir, QString python_override, QObject* parent = nullptr);
     ~Launcher() override;
 
-    // First start adds the project's content folders unless disabled (tests).
-    void setSeedFolders(bool enabled) { seed_folders_ = enabled; }
+    // Automated runs use explicit content and bounded sessions.
+    void setAutomated(bool enabled) { automated_ = enabled; }
     void initialize();
     void flush();
 
@@ -130,6 +131,8 @@ public:
     int favoriteCount() const;
     QVariantList firmwareSlots() const;
     QVariantMap xmb() const;
+    QString insertedDisc() const;
+    Q_INVOKABLE bool insertDisc(const QString& id);
     Q_INVOKABLE void setXmbFlash(const QUrl& folder);
     bool firmwareReady() const;
     QVariantMap lastPlayed() const;
@@ -241,6 +244,8 @@ private:
     void finish_probe_batch(const QStringList& batch, const QString& failure);
     void refresh_files();
     bool start_job(const QString& id, const QString& mode);
+    void refresh_disc_routes();
+    QString launch_target(const QString& id) const;
     QString xmb_data() const;
     QJsonObject xmb_settings() const;
     void on_job_output();
@@ -269,7 +274,7 @@ private:
     QTimer save_timer_;
     bool loaded_{};
     bool readonly_{};
-    bool seed_folders_{true};
+    bool automated_{};
     int revision_{};
     int scans_{};
     // Identification queue: one probe.py process at a time, in batches of paths.
@@ -289,6 +294,7 @@ private:
     bool job_stopping_{};
     bool job_aot_miss_{};
     bool job_session_started_{};
+    bool job_disc_started_{};
     QString job_entry_, job_title_, job_mode_, job_state_, job_stage_, job_message_, job_last_error_;
     double job_progress_{-1};
     double job_fps_{-1};

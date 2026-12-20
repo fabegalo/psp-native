@@ -8,14 +8,12 @@ import NativeLauncher.Backend
 Flickable {
     id: page
     signal requestImport()
-    property string bootId: "xmb:"
-    readonly property var bootActions: Launcher.revision >= 0 ? Launcher.actions(bootId) : ({})
+    readonly property var bootActions: Launcher.revision >= 0 ? Launcher.actions("xmb:") : ({})
     FolderDialog {
         id: flashDialog
         title: qsTr("Choose an extracted PSP-1000 6.61 flash0 folder")
         onAccepted: {
             Launcher.setXmbFlash(selectedFolder)
-            page.bootId = "xmb:"
         }
     }
 
@@ -43,8 +41,8 @@ Flickable {
 
         PageHeader {
             Layout.fillWidth: true
-            title: Theme.tr(Launcher.brand.firmwarePage)
-            subtitle: qsTr("Original firmware from your own hardware, read in place. Nothing is bundled, replaced or modified.")
+            title: qsTr("Console")
+            subtitle: qsTr("Choose the system folder and manage your PSP.")
             AppButton { text: qsTr("Rescan"); iconName: "refresh"; variant: "ghost"; onClicked: Launcher.rescan() }
             AppButton { text: qsTr("Add firmware"); iconName: "plus"; variant: "primary"; onClicked: page.requestImport() }
         }
@@ -57,7 +55,7 @@ Flickable {
                 RowLayout {
                     Layout.fillWidth: true
                     Text {
-                        text: qsTr("Original XMB · PSP-1000 · 6.61")
+                        text: "PSP-1000  ·  6.61"
                         color: Theme.text
                         font.pixelSize: Theme.titleSize
                         font.weight: Font.Bold
@@ -72,7 +70,8 @@ Flickable {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("Check the extracted flash0 (F0). Prepare once per UMD or version. Only discs imported with an EBOOT.BIN are listed. Sessions last up to one hour.")
+                    text: page.bootActions.needsFlash ? qsTr("Select the flash0 folder from your PSP to use the original menu.")
+                        : qsTr("Insert a disc in Home or Library, then start the PSP from Home.")
                     color: Theme.textMuted
                     font.pixelSize: Theme.bodySize - 1
                     wrapMode: Text.WordWrap
@@ -81,40 +80,19 @@ Flickable {
                 Text {
                     Layout.fillWidth: true
                     visible: Launcher.xmb.flash.length > 0
-                    text: Launcher.xmb.flash + "\n" + qsTr("CLI data: %1").arg(Launcher.xmb.data)
+                    text: Launcher.xmb.flash
                     textFormat: Text.PlainText
                     font.family: Launcher.monoFamily
                     font.pixelSize: Theme.captionSize
                     color: Theme.textMuted
                     wrapMode: Text.WrapAnywhere
                 }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-                    AppComboBox {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 120
-                        enabled: !Launcher.jobRunning
-                        model: [{id: "xmb:", title: qsTr("No UMD")}, ...Launcher.xmb.discs]
-                        textRole: "title"
-                        valueRole: "id"
-                        currentIndex: model.findIndex(d => d.id === page.bootId)
-                        onActivated: index => page.bootId = model[index].id
-                    }
-                    AppButton {
-                        text: qsTr("Prepare")
-                        available: !!page.bootActions.canPrepare
-                        reason: Theme.tr(page.bootActions.reason || "")
-                        onClicked: Launcher.prepare(page.bootId)
-                    }
-                    AppButton {
-                        text: qsTr("Start XMB")
-                        iconName: "play"
-                        variant: "primary"
-                        available: !!page.bootActions.canPlay
-                        reason: Theme.tr(page.bootActions.reason || "")
-                        onClicked: Launcher.play(page.bootId)
-                    }
+                AppButton {
+                    text: qsTr("Prepare console")
+                    iconName: "bolt"
+                    available: !!page.bootActions.canPrepare
+                    reason: Theme.tr(page.bootActions.reason || "")
+                    onClicked: Launcher.prepare("xmb:")
                 }
                 RowLayout {
                     AppSwitch {

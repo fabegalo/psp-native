@@ -33,6 +33,12 @@ QString find_cover(const QString& path) {
     return {};
 }
 
+bool Entry::isDisc() const {
+    return kind == QLatin1String("game") && system == QLatin1String("psp") &&
+           path.endsWith(QLatin1String(".iso"), Qt::CaseInsensitive) && sha256.size() == 64 &&
+           (ready() || (status == QLatin1String("unsupported") && reasonCode == QLatin1String("encrypted-executable")));
+}
+
 QVariantMap Entry::toMap() const {
     return {
         {QStringLiteral("id"), id},

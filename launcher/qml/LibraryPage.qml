@@ -9,6 +9,15 @@ Item {
     property string selectedId: ""
     signal requestImport()
     signal requestFolder()
+    signal requestSetup()
+    signal requestHome()
+
+    function activateGame(id, status) {
+        if (Theme.isDisc(status)) {
+            if (Launcher.insertDisc(id)) page.requestHome()
+        } else if (Launcher.actions(id).canPlay) Launcher.play(id)
+        else page.selectedId = id
+    }
 
     function select(id) { selectedId = id }
     readonly property var model: Launcher.games
@@ -24,14 +33,14 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Theme.pagePadding
+        anchors.topMargin: Theme.pagePadding
         anchors.bottomMargin: 0
         spacing: 18
 
         PageHeader {
             Layout.fillWidth: true
+            Layout.minimumHeight: 40
             title: qsTr("Library")
-            subtitle: Launcher.gameCount === 0 ? qsTr("Your own dumps, referenced in place")
-                    : qsTr("%1 game(s) · %2 ready · %3 prepared").arg(Launcher.gameCount).arg(Launcher.readyCount).arg(Launcher.preparedCount)
             AppButton { text: qsTr("Rescan"); iconName: "refresh"; variant: "ghost"; compact: page.narrow; onClicked: Launcher.rescan() }
             AppButton { text: qsTr("Add folder"); iconName: "folder"; compact: page.narrow; onClicked: page.requestFolder() }
             AppButton { text: qsTr("Add files"); iconName: "plus"; variant: "primary"; compact: page.narrow; onClicked: page.requestImport() }
@@ -51,7 +60,7 @@ Item {
                 current: Launcher.games.filter
                 model: [
                     { key: "all", label: qsTr("All"), count: Launcher.gameCount },
-                    { key: "ready", label: qsTr("Ready"), count: Launcher.readyCount },
+                    { key: "ready", label: qsTr("Available"), count: Launcher.readyCount },
                     { key: "favorites", label: qsTr("Favorites"), count: Launcher.favoriteCount },
                     { key: "attention", label: qsTr("Attention"), count: Launcher.attentionCount }
                 ]
@@ -152,10 +161,10 @@ Item {
                             caption: cell.badges.length > 0 ? cell.badges[0] : ""
                             prepared: cell.preparedAt > 0
                             selected: page.selectedId === cell.entryId
-                            running: Launcher.jobRunning && Launcher.jobEntryId === cell.entryId
+                            running: Launcher.jobRunning && Launcher.jobEntryId === actionState.target
                             onActivated: page.selectedId = page.selectedId === cell.entryId ? "" : cell.entryId
-                            onOpened: Launcher.play(cell.entryId)
-                            onPlayRequested: Launcher.play(cell.entryId)
+                            onOpened: page.activateGame(cell.entryId, cell.status)
+                            onPlayRequested: page.activateGame(cell.entryId, cell.status)
                         }
                     }
                 }
@@ -183,10 +192,10 @@ Item {
                         width: ListView.view.width - 12
                         prepared: preparedAt > 0
                         selected: page.selectedId === entryId
-                        running: Launcher.jobRunning && Launcher.jobEntryId === entryId
+                        running: Launcher.jobRunning && Launcher.jobEntryId === actionState.target
                         onActivated: page.selectedId = page.selectedId === entryId ? "" : entryId
-                        onOpened: Launcher.play(entryId)
-                        onPlayRequested: Launcher.play(entryId)
+                        onOpened: page.activateGame(entryId, status)
+                        onPlayRequested: page.activateGame(entryId, status)
                     }
                 }
             }
@@ -197,6 +206,8 @@ Item {
                 Layout.bottomMargin: 20
                 visible: page.selectedId.length > 0
                 entryId: page.selectedId
+                onRequestSetup: page.requestSetup()
+                onRequestHome: page.requestHome()
                 onCloseRequested: page.selectedId = ""
             }
         }

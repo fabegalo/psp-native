@@ -10,286 +10,131 @@ Flickable {
     signal showGame(string id)
     signal requestImport()
 
+    readonly property bool shortWindow: height < 700
     contentHeight: column.implicitHeight + Theme.pagePadding * 2
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: AppScrollBar {}
 
-    readonly property var featured: {
-        Launcher.revision
-        const last = Launcher.lastPlayed
-        if (last.id) return last
-        const id = Launcher.recentGames.idAt(0)
-        return id.length > 0 ? Launcher.entry(id) : ({})
-    }
-    readonly property var featuredActions: Launcher.revision >= 0 && featured.id ? Launcher.actions(featured.id) : ({})
-    readonly property var tools: Launcher.toolchain
+    function startConsole() { return Launcher.play(page.bootId) }
+
+    readonly property string bootId: "xmb:" + Launcher.insertedDisc
+    readonly property var disc: Launcher.revision >= 0 ? Launcher.entry(Launcher.insertedDisc) : ({})
+    readonly property var consoleAction: Launcher.revision >= 0 ? Launcher.actions(bootId) : ({})
+    readonly property bool configured: Launcher.xmb.flash.length > 0 && !consoleAction.needsFlash
+    readonly property bool checking: !Launcher.toolchain.checked || Launcher.toolchainChecking
+    readonly property bool blocked: configured && !checking && !Launcher.jobRunning && !consoleAction.canPlay
 
     ColumnLayout {
         id: column
         x: Theme.pagePadding
         y: Theme.pagePadding
         width: page.width - Theme.pagePadding * 2
-        spacing: 24
+        spacing: page.shortWindow ? 14 : 20
 
-        // Hero: the project banner.
-        Rectangle {
+        PageHeader {
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.max(150, Math.min(280, width / Launcher.brand.bannerAspect))
-            radius: Theme.radiusLarge
-            color: Theme.surfaceSunken
-            border.color: Theme.border
-            clip: true
-            Image {
-                anchors.fill: parent
-                anchors.margins: 1
-                source: "qrc:/assets/banner.webp"
-                fillMode: Image.PreserveAspectCrop
-                verticalAlignment: Image.AlignTop
-                asynchronous: true
-                smooth: true
-                mipmap: true
-                sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
-            }
-            Rectangle {
-                anchors.fill: parent
-                radius: parent.radius
-                color: "transparent"
-                border.color: Theme.alpha(Theme.accentBright, 0.25)
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 20
-            Column {
-                Layout.fillWidth: true
-                spacing: 6
-                Text {
-                    text: Launcher.brand.system.toUpperCase()
-                    color: Theme.highlight
-                    font.pixelSize: 11
-                    font.weight: Font.Bold
-                    font.letterSpacing: 1.6
-                }
-                Text {
-                    width: parent.width
-                    text: Launcher.lastPlayed.id ? qsTr("Welcome back") : qsTr("Welcome to %1").arg(Launcher.brand.name)
-                    color: Theme.text
-                    font.pixelSize: Theme.headlineSize
-                    font.weight: Font.Bold
-                    elide: Text.ElideRight
-                }
-                Text {
-                    width: parent.width
-                    text: Theme.tr(Launcher.brand.tagline)
-                    color: Theme.textMuted
-                    font.pixelSize: Theme.bodySize
-                    wrapMode: Text.WordWrap
-                }
-            }
+            title: qsTr("My PSP")
             AppButton {
                 text: qsTr("Add games")
                 iconName: "plus"
                 onClicked: page.requestImport()
             }
-            AppButton {
-                text: qsTr("Open library")
-                iconName: "library"
-                variant: "primary"
-                onClicked: page.navigate(1)
-            }
         }
 
-        GridLayout {
+        Rectangle {
+            id: hero
             Layout.fillWidth: true
-            columns: page.width > 1080 ? 2 : 1
-            columnSpacing: 20
-            rowSpacing: 20
+            implicitHeight: Math.max(page.shortWindow ? 166 : 202, boot.implicitHeight + 48)
+            color: "#0a1c34"
+            radius: Theme.radiusLarge
+            border.color: "#204779"
 
-            // Continue / featured
-            Card {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 3
-                Layout.fillHeight: true
-                glow: page.featured.id !== undefined
-                Item {
+            // Reuse only the console illustration from the project banner.
+            Item {
+                anchors.right: parent.right
+                anchors.rightMargin: 22
+                anchors.verticalCenter: parent.verticalCenter
+                width: height * 2.04
+                height: Math.min(hero.height - 16, hero.width * 0.245)
+                clip: true
+                Image {
+                    id: device
+                    height: parent.height
+                    width: height * Launcher.brand.bannerAspect
+                    x: -width * 0.573
+                    source: "qrc:/assets/banner.webp"
+                    fillMode: Image.Stretch
+                    smooth: true
+                }
+                Rectangle {
                     anchors.fill: parent
-                    implicitHeight: page.featured.id ? featuredRow.implicitHeight : empty.implicitHeight
-                    EmptyState {
-                        id: empty
-                        anchors.fill: parent
-                        visible: !page.featured.id
-                        compact: true
-                        iconName: "disc"
-                        title: qsTr("Your library is empty")
-                        message: qsTr("Add your own game dumps or a folder. Files are referenced where they are; nothing is copied.")
-                        AppButton { text: qsTr("Add games"); iconName: "plus"; variant: "primary"; onClicked: page.requestImport() }
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: hero.color }
+                        GradientStop { position: 0.075; color: "transparent" }
+                        GradientStop { position: 0.92; color: "transparent" }
+                        GradientStop { position: 1; color: hero.color }
                     }
-                    RowLayout {
-                        id: featuredRow
-                        anchors.fill: parent
-                        visible: page.featured.id !== undefined
-                        spacing: 22
-                        CoverArt {
-                            Layout.preferredWidth: 150
-                            Layout.preferredHeight: Math.round(150 * aspect)
-                            Layout.alignment: Qt.AlignTop
-                            cover: page.featured.cover || ""
-                            title: page.featured.title || ""
-                            region: Theme.regionShort(page.featured.region || "")
-                            caption: (page.featured.badges || []).slice(0, 1).join("")
-                        }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.alignment: Qt.AlignTop
-                            spacing: 8
-                            Text {
-                                text: (Launcher.lastPlayed.id ? qsTr("Continue playing") : qsTr("Recently added")).toUpperCase()
-                                color: Theme.highlight
-                                font.pixelSize: 11
-                                font.weight: Font.Bold
-                                font.letterSpacing: 1.4
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: page.featured.title || ""
-                                color: Theme.text
-                                font.pixelSize: Theme.titleSize + 2
-                                font.weight: Font.Bold
-                                wrapMode: Text.WordWrap
-                                maximumLineCount: 2
-                                elide: Text.ElideRight
-                            }
-                            Flow {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                StatusBadge { status: page.featured.status || "pending"; small: true }
-                                Badge { visible: (page.featured.region || "").length > 0; small: true; text: Theme.regionName(page.featured.region || ""); iconName: "globe" }
-                                Repeater {
-                                    model: page.featured.badges || []
-                                    Badge { required property string modelData; small: true; text: modelData; tone: Theme.textMuted }
-                                }
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: page.featured.lastPlayed > 0
-                                      ? qsTr("Last played %1 · %2 session(s)").arg(Launcher.formatDate(page.featured.lastPlayed)).arg(page.featured.playCount)
-                                      : qsTr("Not played yet")
-                                color: Theme.textFaint
-                                font.pixelSize: Theme.captionSize + 1
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.topMargin: 4
-                                spacing: 4
-                                InfoRow { Layout.fillWidth: true; labelWidth: 96; label: qsTr("File"); value: page.featured.fileName || "" }
-                                InfoRow { Layout.fillWidth: true; labelWidth: 96; label: qsTr("Size"); value: page.featured.size > 0 ? Launcher.formatSize(page.featured.size) : "" }
-                                InfoRow {
-                                    Layout.fillWidth: true
-                                    labelWidth: 96
-                                    label: qsTr("Prepared")
-                                    value: page.featured.preparedAt > 0 ? Launcher.formatDate(page.featured.preparedAt) : qsTr("Not yet")
-                                }
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                visible: !page.featuredActions.canPlay && text.length > 0
-                                text: Theme.tr(page.featuredActions.reason || "")
-                                color: Theme.warning
-                                font.pixelSize: Theme.captionSize + 1
-                                wrapMode: Text.WordWrap
-                            }
-                            Item { Layout.fillHeight: true }
-                            RowLayout {
-                                spacing: 10
-                                AppButton {
-                                    text: qsTr("Play")
-                                    iconName: "play"
-                                    variant: "primary"
-                                    available: page.featuredActions.canPlay === true
-                                    reason: Theme.tr(page.featuredActions.reason || "")
-                                    onClicked: Launcher.play(page.featured.id)
-                                }
-                                AppButton {
-                                    text: qsTr("Details")
-                                    iconName: "chevron-right"
-                                    variant: "ghost"
-                                    onClicked: page.showGame(page.featured.id)
-                                }
-                            }
-                        }
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: hero.color }
+                        GradientStop { position: 0.08; color: "transparent" }
+                        GradientStop { position: 0.88; color: "transparent" }
+                        GradientStop { position: 1; color: hero.color }
                     }
                 }
             }
 
-            // Setup checklist: what Prepare and Play need on this computer.
-            Card {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 2
-                Layout.fillHeight: true
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 14
-                    SectionTitle { text: qsTr("Setup"); iconName: "shield"; Layout.fillWidth: true }
-                    Repeater {
-                        model: {
-                            const items = [
-                                { ok: Launcher.hostSupported, icon: "monitor", title: qsTr("Host"),
-                                  detail: Launcher.hostSupported ? Launcher.platformName : qsTr("Native sessions need Windows x64 for now"), page: 4 },
-                                { ok: page.tools.pythonReady === true, icon: "code", title: qsTr("Python"),
-                                  detail: page.tools.checked ? (page.tools.pythonReady ? page.tools.tools[0].version : Theme.tr(page.tools.problem)) : qsTr("Checking…"), page: 3 },
-                                { ok: page.tools.buildReady === true, icon: "wrench", title: qsTr("C++ build tools"),
-                                  detail: page.tools.checked ? (page.tools.buildReady ? qsTr("Preparation tools found") : Theme.tr(page.tools.problem)) : qsTr("Checking…"), page: 3 }
-                            ]
-                            for (const slot of Launcher.firmwareSlots)
-                                items.push({ ok: slot.ready || slot.optional === true, icon: slot.icon, title: Theme.tr(slot.title),
-                                             detail: slot.ready ? qsTr("Installed") : slot.optional ? qsTr("Not needed by your library yet")
-                                                                                                    : Theme.tr(slot.expected), page: 2 })
-                            items.push({ ok: Launcher.gameCount > 0, icon: "library", title: qsTr("Library"),
-                                         detail: qsTr("%1 game(s), %2 ready").arg(Launcher.gameCount).arg(Launcher.readyCount), page: 1 })
-                            return items
-                        }
-                        delegate: Rectangle {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            implicitHeight: 52
-                            radius: Theme.radius
-                            color: checkMouse.containsMouse ? Theme.surfaceHover : Theme.surfaceSunken
-                            border.color: Theme.border
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 12
-                                anchors.rightMargin: 12
-                                spacing: 12
-                                Icon { name: modelData.icon; size: 18; color: Theme.textMuted }
-                                Column {
-                                    Layout.fillWidth: true
-                                    spacing: 2
-                                    Text { text: modelData.title; color: Theme.text; font.pixelSize: Theme.bodySize - 1; font.weight: Font.DemiBold }
-                                    Text {
-                                        width: parent.width
-                                        text: modelData.detail
-                                        color: Theme.textFaint
-                                        font.pixelSize: Theme.captionSize
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                                Icon {
-                                    name: modelData.ok ? "check-circle" : "alert"
-                                    size: 18
-                                    stroke: 2
-                                    color: modelData.ok ? Theme.success : Theme.warning
-                                }
-                            }
-                            MouseArea {
-                                id: checkMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: page.navigate(modelData.page)
-                            }
-                        }
+            ColumnLayout {
+                id: boot
+                anchors.left: parent.left
+                anchors.leftMargin: 28
+                anchors.verticalCenter: parent.verticalCenter
+                width: hero.width * 0.5 - 52
+                spacing: 10
+                Text {
+                    text: "PSP-1000"
+                    color: Theme.text
+                    font.pixelSize: 27
+                    font.weight: Font.Bold
+                }
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.bodySize
+                    color: Theme.highlight
+                    text: !page.configured ? qsTr("Select the flash0 folder from your PSP to use the original menu.")
+                        : page.blocked ? Theme.tr(page.consoleAction.reason)
+                        : page.disc.id ? page.disc.title : qsTr("System 6.61 · No disc")
+                    textFormat: Text.PlainText
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
+                Text {
+                    visible: !!page.disc.id && page.configured && !page.blocked
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: page.disc.status === "media" ? Theme.warning : Theme.accentBright
+                    text: page.disc.status === "media" ? qsTr("The PSP can show this disc but cannot start the game yet.")
+                        : qsTr("In the PSP menu, choose Game → UMD.")
+                    font.pixelSize: Theme.bodySize - 1
+                }
+                AppButton {
+                    objectName: "bootConsole"
+                    Layout.topMargin: 10
+                    iconName: !page.configured ? "folder" : page.blocked ? "wrench" : "play"
+                    variant: "primary"
+                    text: !page.configured ? qsTr("Set up PSP") : page.blocked ? qsTr("Check setup")
+                        : page.checking ? qsTr("Checking…") : qsTr("Start PSP")
+                    available: !Launcher.jobRunning && (!page.configured || page.blocked || !!page.consoleAction.canPlay)
+                    reason: Theme.tr(page.consoleAction.reason)
+                    onClicked: {
+                        if (!page.configured) page.navigate(2)
+                        else if (page.blocked) page.navigate(7)
+                        else page.startConsole()
                     }
                 }
             }
@@ -297,51 +142,117 @@ Flickable {
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 14
-            StatTile { Layout.fillWidth: true; value: String(Launcher.gameCount); label: qsTr("Games in the library"); tone: Theme.text }
-            StatTile { Layout.fillWidth: true; value: String(Launcher.readyCount); label: qsTr("Identified and ready"); tone: Theme.success }
-            StatTile { Layout.fillWidth: true; value: String(Launcher.preparedCount); label: qsTr("Prepared natively"); tone: Theme.highlight }
-            StatTile { Layout.fillWidth: true; value: String(Launcher.attentionCount); label: qsTr("Need attention"); tone: Launcher.attentionCount > 0 ? Theme.warning : Theme.textMuted }
+            Layout.topMargin: 6
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("My games")
+                font.pixelSize: Theme.titleSize
+                font.weight: Font.DemiBold
+                color: Theme.text
+            }
+            AppButton {
+                variant: "ghost"
+                compact: true
+                text: qsTr("View library")
+                iconName: "library"
+                onClicked: page.navigate(1)
+            }
         }
-
-        SectionTitle {
-            Layout.fillWidth: true
-            visible: Launcher.recentGames.count > 0
-            text: qsTr("Recent")
-            iconName: "clock"
-            hint: qsTr("Last played first, then newly added")
-            AppButton { text: qsTr("See all"); compact: true; variant: "ghost"; onClicked: page.navigate(1) }
+        Text {
+            visible: Launcher.gameCount === 0
+            text: qsTr("Add an ISO or a homebrew file to get started.")
+            color: Theme.textMuted
+            font.pixelSize: Theme.bodySize
         }
-        ListView {
-            id: recent
+        ColumnLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? 150 * Theme.coverAspect + 92 : 0
-            visible: Launcher.recentGames.count > 0
-            orientation: ListView.Horizontal
-            spacing: 18
-            clip: true
-            leftMargin: 10
-            rightMargin: 10
-            topMargin: 10
-            model: Launcher.recentGames
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.horizontal: AppScrollBar {}
-            delegate: GameCard {
-                required entryId
-                required title
-                required region
-                required cover
-                required status
-                required favorite
-                required property var badges
-                required property real preparedAt
-                width: 150
-                caption: badges.length > 0 ? badges[0] : ""
-                prepared: preparedAt > 0
-                running: Launcher.jobRunning && Launcher.jobEntryId === entryId
-                onActivated: page.showGame(entryId)
-                onOpened: page.showGame(entryId)
-                onPlayRequested: Launcher.play(entryId)
+            spacing: 10
+            Repeater {
+                model: Launcher.recentGames
+                delegate: Rectangle {
+                    id: game
+                    required property int index
+                    required property string entryId
+                    required property string title
+                    required property string cover
+                    required property string status
+                    readonly property var state: Launcher.revision >= 0 ? Launcher.actions(entryId) : ({})
+                    readonly property bool umd: Theme.isDisc(status)
+                    readonly property bool inserted: Launcher.insertedDisc === entryId
+                    visible: index < 5
+                    Layout.fillWidth: true
+                    implicitHeight: page.shortWindow ? 76 : 88
+                    color: inserted ? "#10243c" : details.hovered ? Theme.surfaceHover : Theme.surface
+                    border.color: details.activeFocus || inserted ? Theme.accentBright : Theme.border
+                    radius: Theme.radius
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 18
+                        spacing: 18
+                        ItemDelegate {
+                            id: details
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Accessible.name: game.title + ", " + qsTr("Details")
+                            hoverEnabled: true
+                            padding: 0
+                            background: Item {}
+                            onClicked: page.showGame(game.entryId)
+                            contentItem: RowLayout {
+                                spacing: 18
+                                Rectangle {
+                                    Layout.preferredWidth: 104
+                                    Layout.preferredHeight: 58
+                                    radius: 6
+                                    color: "#162944"
+                                    Icon { anchors.centerIn: parent; name: "gamepad"; color: Theme.accentBright; size: 28; visible: icon.status !== Image.Ready }
+                                    Image {
+                                        id: icon
+                                        anchors.fill: parent
+                                        source: game.cover
+                                        fillMode: Image.PreserveAspectFit
+                                        asynchronous: true
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: game.title
+                                        textFormat: Text.PlainText
+                                        color: Theme.text
+                                        elide: Text.ElideRight
+                                        font.pixelSize: Theme.subtitleSize
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        color: Theme.textMuted
+                                        font.pixelSize: Theme.bodySize - 1
+                                        text: game.inserted ? qsTr("Disc inserted") : game.status === "media"
+                                            ? qsTr("Menu only") : game.umd ? qsTr("PSP disc") : Theme.statusLabel(game.status)
+                                    }
+                                }
+                            }
+                        }
+                        AppButton {
+                            objectName: "gameAction-" + game.entryId
+                            text: game.umd ? game.inserted ? qsTr("Eject") : qsTr("Insert disc")
+                                : game.state.canPlay ? qsTr("Play") : qsTr("Details")
+                            iconName: game.umd ? "disc" : game.state.canPlay ? "play" : "info"
+                            available: !Launcher.jobRunning
+                            onClicked: {
+                                if (game.umd) {
+                                    if (Launcher.insertDisc(game.inserted ? "" : game.entryId)) page.contentY = 0
+                                } else if (game.state.canPlay) Launcher.play(game.entryId)
+                                else page.showGame(game.entryId)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

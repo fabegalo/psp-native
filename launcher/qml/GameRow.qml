@@ -35,13 +35,13 @@ Rectangle {
         anchors.rightMargin: 12
         spacing: 14
         CoverArt {
-            Layout.preferredWidth: 46
-            Layout.preferredHeight: Math.round(46 * aspect)
+            Layout.preferredWidth: 32
+            Layout.preferredHeight: Math.round(32 * aspect)
             radius: 5
             cover: row.cover
             title: row.title
             compact: true
-            dimmed: row.status !== "ready" && row.status !== "pending"
+            dimmed: !Theme.isDisc(row.status) && row.status !== "ready" && row.status !== "pending"
         }
         Column {
             Layout.fillWidth: true
@@ -92,9 +92,10 @@ Rectangle {
                 visible: !row.running
                 anchors.centerIn: parent
                 size: 32
-                iconName: "play"
-                tooltip: row.actionState.canPlay ? qsTr("Play") : Theme.tr(row.actionState.reason)
-                available: row.actionState.canPlay === true
+                iconName: Theme.isDisc(row.status) ? "disc" : "play"
+                tooltip: Theme.isDisc(row.status) ? qsTr("Insert disc")
+                    : row.actionState.canPlay ? qsTr("Play") : Theme.tr(row.actionState.reason)
+                available: !Launcher.jobRunning && (Theme.isDisc(row.status) || !!row.actionState.canPlay)
                 tint: Theme.accentBright
                 onClicked: row.playRequested()
             }

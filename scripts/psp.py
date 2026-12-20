@@ -805,6 +805,25 @@ def umd_game(iso):
     return Path(module['local_path']), module.get('preparation', {}).get('source_sha256', module['sha256'])
 
 
+class MissingPrx(ValueError):
+    """Only a cache miss, never a running session failure, may trigger a build."""
+
+
+def start_prepared_vsh(args):
+    from copy import copy
+    try:
+        prepare_prxs(args)
+    except MissingPrx:
+        print('Stage: Preparing PSP', flush=True)
+        prepare = copy(args)
+        prepare.command = 'prepare-prx'
+        prepare.start_vsh = False
+        prepare.console_state = False
+        prepare_prxs(prepare)
+        print('Stage: Verifying XMB modules', flush=True)
+        prepare_prxs(args)
+
+
 def prepare_prxs(args):
     """Prepare relocatable images by source and base, independently of any game."""
     cmake = shutil.which('cmake')
@@ -835,6 +854,9 @@ def prepare_prxs(args):
         run(config + ['-DPSP_NATIVE_PRX_DIRS='])
         build(cmake, args.jobs, 'psp_recomp', 'psp-aot-check')
     generator = BUILD / 'external/psprecomp' / ('psp_recomp' + EXE)
+    if checking and getattr(args, 'prepare_missing', False) and not (generator.is_file() and (BUILD / 'prx-abi.txt').is_file() and
+                         (BUILD / ('psp-aot-check' + EXE)).is_file()):
+        raise MissingPrx('Missing PRX tools, run prepare-prx offline')
     core_id, prefix, extension = (BUILD / 'prx-abi.txt').read_text().split('|')
     common = dict(abi=1, version=VERSION, core=core_id, extension=extension,
                   generator=sha_file(generator), entry=sha_file(ROOT / 'src/aot_entry.cpp'),
@@ -855,7 +877,7 @@ def prepare_prxs(args):
         identity = dict(common, source=source_sha, base=base, optimization=modes[-1])
         requests.append((source.resolve(), identity))
         if checking:
-            raise ValueError(f'Missing or stale PRX cache for {source}, run prepare-prx offline')
+            raise MissingPrx(f'Missing or stale PRX cache for {source}, run prepare-prx offline')
         root = prx_cache(identity)
         root.mkdir(parents=True, exist_ok=True)
         target = 'prx_' + identity['source'] + '_' + base
@@ -957,16 +979,20 @@ def prepare_prxs(args):
             else:
                 run(command)
     elif args.start_vsh:
+        print('Stage: Starting PSP', flush=True)
         # A game started from the XMB renders like a direct session: same GE execution, raster lanes and memory.
         env = session_environment(args)
+        # A previous session must never supply the new drive or its executable.
+        env.pop('PSP_NATIVE_VSH_GAME', None)
+        env.pop('PSP_NATIVE_VSH_UMD', None)
         env.update(game_env)
         if getattr(args, 'vsh_flash', None) and (index := vsh_index(args.vsh_flash)):
             env.update(PSP_NATIVE_VSH_INDEX_CONTAINER=str(index[0].resolve()), PSP_NATIVE_VSH_INDEX_TEXT=str(index[1].resolve()))
             print(f'VSH index plaintext ({index[2]}):', index[1], flush=True)
-        if args.umd:
-            # The disc sits in the drive at power on; the runtime reads the ISO without modifying it.
-            env.update(PSP_NATIVE_VSH_UMD=str(args.umd.resolve()))
-            print('UMD inserted:', args.umd.name, flush=True)
+        disc = args.umd or args.disc_media
+        if disc:
+            env.update(PSP_NATIVE_VSH_UMD=str(disc.resolve()))
+            print('UMD inserted:', disc.name, flush=True)
         if args.console_state:
             # One console keeps its flash1 (registry, themes), memory stick and IdStorage across boots.
             console = LOCAL / 'state' / 'console'
@@ -1007,6 +1033,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--version', action='version', version='psp-native ' + VERSION)
     parser.add_argument('command', choices=['identify', 'import', 'prepare', 'prepare-prx', 'check-prx', 'play'])
+    parser.add_argument('--prepare-missing', action='store_true',
+                        help='check-prx --vsh-set --start-vsh: prepare missing modules before boot')
     lifecycle = parser.add_mutually_exclusive_group()
     parser.add_argument('--guest', type=Path, help='check-prx: map the ELF of a prepared game without starting it')
     lifecycle.add_argument('--start-prxs', action='store_true', help='check-prx: start in the supplied order')
@@ -1018,6 +1046,8 @@ def main():
                         help='check-prx: verify original LISTSAVE then LISTLOAD on the same temporary stick')
     parser.add_argument('--console-state', action='store_true',
                         help='check-prx --start-vsh: keep flash1 and ms0 in the persistent console state instead of disposable storage')
+    parser.add_argument('--disc-media', type=Path,
+                        help='check-prx --start-vsh: read a disc without mapping a game executable')
     parser.add_argument('--umd', type=Path,
                         help='check-prx --start-vsh: insert this original game ISO in the UMD drive')
     parser.add_argument('--console-region', choices=sorted(CONSOLE_REGIONS),
@@ -1042,7 +1072,7 @@ def main():
     parser.add_argument('--volume', type=int, help='playback volume 0-100')
     parser.add_argument('--scale', type=int, help='window scale 1-4')
     parser.add_argument('--keymap', default='', help='Name=VK[,Name=VK...] (see src/host_keyboard.hpp)')
-    parser.add_argument('--seconds', type=int, help='session limit 1-3600. Default 20 for --start-vsh, 0 (unlimited) for play')
+    parser.add_argument('--seconds', type=int, help='session limit 0-3600 seconds, 0 is unlimited. Default 20 for --start-vsh, 0 for play')
     parser.add_argument('--captures', action='store_true', help='keep periodic frame captures (diagnostics)')
     parser.add_argument('--input-file', type=Path, help='timed controller automation file (docs/testing.md)')
     args = parser.parse_args()
@@ -1069,7 +1099,7 @@ def main():
         raise ValueError('Invalid user-module load base')
     if (not 1 <= args.jobs <= 64 or args.volume is not None and not 0 <= args.volume <= 100
             or args.scale is not None and not 1 <= args.scale <= 4
-            or args.seconds is not None and not (1 if args.start_vsh else 0) <= args.seconds <= 3600):
+            or args.seconds is not None and not 0 <= args.seconds <= 3600):
         raise ValueError('Invalid --jobs, --volume, --scale or --seconds value')
     if args.lanes != 'auto' and (not args.lanes.isdigit() or not 1 <= int(args.lanes) <= 8):
         raise ValueError('--lanes must be from 1 to 8, or auto')
@@ -1089,11 +1119,19 @@ def main():
         raise ValueError('--import-idstorage requires --start-vsh --console-state')
     if args.console_region and not args.start_vsh:
         raise ValueError('--console-region requires --start-vsh')
+    if args.disc_media and (args.umd or not args.start_vsh or not args.vsh_set or
+                            not args.disc_media.is_file() or args.disc_media.suffix.lower() != '.iso'):
+        raise ValueError('--disc-media requires a single ISO and --vsh-set --start-vsh')
     if args.umd and not ((args.start_vsh or (args.command == 'prepare-prx' and args.vsh_set))
                          and args.umd.is_file() and args.umd.suffix.lower() == '.iso'):
         raise ValueError('--umd requires --start-vsh (or prepare-prx --vsh-set) and an ISO file')
     if (args.start_prxs or args.cycle_prxs or args.start_vsh or args.guest) and args.command != 'check-prx':
         raise ValueError('PRX lifecycle checks require check-prx')
+    if args.prepare_missing:
+        if not (args.command == 'check-prx' and args.vsh_set and args.start_vsh):
+            raise ValueError('--prepare-missing requires check-prx --vsh-set --start-vsh')
+        start_prepared_vsh(args)
+        return 0
     if args.command in ('prepare-prx', 'check-prx'):
         prepare_prxs(args)
         return 0

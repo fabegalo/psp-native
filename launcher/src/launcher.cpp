@@ -98,11 +98,11 @@ void Launcher::initialize() {
         entries.push_back(e);
     }
     model_.reset(entries);
-    if (!settings_.contains(QStringLiteral("xmbFlash"))) detected_flash_ = console::installed_flash(cli_data_, entries);
+    refresh_disc_routes();
     // First start: the project's own content folders, where the README puts files.
     if (!settings_.contains(QStringLiteral("folders"))) {
         QJsonArray folders;
-        for (const auto& relative : seed_folders_ ? console::default_folders() : QStringList{}) {
+        for (const auto& relative : !automated_ ? console::default_folders() : QStringList{}) {
             const QString folder = QDir(content_root()).filePath(relative);
             if (packaged_) QDir().mkpath(folder); // a package's empty content folders, outside the package
             if (QFileInfo(folder).isDir()) folders.push_back(QDir::cleanPath(folder));
@@ -180,6 +180,7 @@ void Launcher::removeFolder(const QString& folder) {
 }
 
 void Launcher::rescan() {
+    refresh_disc_routes();
     refresh_files();
     scan(folders(), true);
 }
@@ -268,6 +269,7 @@ void Launcher::refresh_files() {
         if (!info.isFile()) {
             if (e.status != QLatin1String("missing")) {
                 e.status = QStringLiteral("missing");
+                e.viaXmb = false;
                 model_.upsert(e);
             }
             continue;
@@ -299,6 +301,7 @@ void Launcher::queue_probe(const QStringList& ids) {
         if (e->status != QLatin1String("pending")) {
             Entry copy = *e;
             copy.status = QStringLiteral("pending");
+            copy.viaXmb = false;
             model_.upsert(copy);
         }
     }
@@ -369,10 +372,12 @@ void Launcher::finish_probe_batch(const QStringList& batch, const QString& failu
         if (const Entry* e = model_.find(id)) {
             Entry copy = *e;
             copy.status = QStringLiteral("invalid");
+            copy.viaXmb = false;
             copy.error = failure;
             model_.upsert(copy);
         }
     }
+    if (probe_pending_.isEmpty()) refresh_disc_routes();
     emit activityChanged();
     changed();
     schedule_save();
@@ -397,6 +402,7 @@ void Launcher::on_probe_line(const QString& line) {
     }
     Entry e = *found;
     apply_probe(e, record);
+    e.viaXmb = e.isDisc() && console::catalogued_umd(e, xmb_data());
     const QFileInfo info(e.path);
     e.size = info.size();
     e.modified = info.lastModified().toMSecsSinceEpoch();
@@ -433,8 +439,13 @@ void Launcher::cache_icon(Entry& e, const QJsonObject& icon) {
 // ---------------------------------------------------------------- library edits
 
 void Launcher::removeEntry(const QString& id) {
-    if (process_ && job_entry_ == id) return;
+    if (process_ && (job_entry_ == id || job_entry_ == kXmbPrefix + id)) return;
     if (model_.remove(id)) {
+        if (settings_.value(QStringLiteral("drive")).toObject().value(QStringLiteral("id")).toString() == id) {
+            settings_.remove(QStringLiteral("drive"));
+            save_settings();
+        }
+        refresh_disc_routes();
         emit entryRemoved(id);
         changed();
         schedule_save();
@@ -463,7 +474,10 @@ void Launcher::renameEntry(const QString& id, const QString& title) {
 
 QVariantMap Launcher::entry(const QString& id) const {
     const Entry* e = model_.find(id);
-    return e ? e->toMap() : QVariantMap{};
+    if (!e) return {};
+    auto item = e->toMap();
+    item.insert(QStringLiteral("status"), e->libraryStatus());
+    return item;
 }
 
 void Launcher::setActiveFirmware(const QString& role, const QString& id) {
@@ -479,12 +493,35 @@ void Launcher::setXmbFlash(const QUrl& folder) {
     if (!QDir::isAbsolutePath(flash) || process_) return;
     settings_.insert(QStringLiteral("xmbFlash"), QDir::cleanPath(flash));
     save_settings();
+    refresh_disc_routes();
     changed();
+}
+
+void Launcher::refresh_disc_routes() {
+    const auto entries = model_.entries();
+    if (!settings_.contains(QStringLiteral("xmbFlash"))) detected_flash_ = console::installed_flash(cli_data_, entries);
+    const QString data = xmb_data();
+    for (Entry entry : entries) {
+        const bool via = console::catalogued_umd(entry, data);
+        if (via == entry.viaXmb) continue;
+        entry.viaXmb = via;
+        model_.upsert(entry);
+    }
+}
+
+QString Launcher::launch_target(const QString& id) const {
+    const Entry* e = model_.find(id);
+    return e && e->isDisc() ? kXmbPrefix + id : id;
 }
 
 QJsonObject Launcher::xmb_settings() const {
     auto options = settings_;
     if (!options.contains(QStringLiteral("xmbFlash"))) options.insert(QStringLiteral("xmbFlash"), detected_flash_);
+    if (automated_ && !console::session_settings(options).value(QStringLiteral("xmbSeconds")).toInt()) {
+        auto session = options.value(QStringLiteral("session")).toObject();
+        session.insert(QStringLiteral("xmbSeconds"), 20);
+        options.insert(QStringLiteral("session"), session);
+    }
     return options;
 }
 
@@ -505,11 +542,33 @@ QString Launcher::xmb_data() const {
     return cli_data_;
 }
 
+QString Launcher::insertedDisc() const {
+    const auto drive = settings_.value(QStringLiteral("drive")).toObject();
+    const Entry* disc = model_.find(drive.value(QStringLiteral("id")).toString());
+    return disc && disc->isDisc() && disc->sha256 == drive.value(QStringLiteral("sha256")).toString()
+        ? disc->id : QString();
+}
+
+bool Launcher::insertDisc(const QString& id) {
+    if (process_) return false;
+    if (id.isEmpty()) {
+        settings_.remove(QStringLiteral("drive"));
+    } else {
+        const Entry* disc = model_.find(id);
+        if (!disc || !disc->isDisc() || !QFileInfo(disc->path).isFile()) return false;
+        settings_.insert(QStringLiteral("drive"), QJsonObject{{QStringLiteral("id"), id},
+                                                            {QStringLiteral("sha256"), disc->sha256}});
+    }
+    save_settings();
+    changed();
+    return true;
+}
+
 QVariantMap Launcher::xmb() const {
     const QString data = xmb_data();
     QVariantList discs;
     for (const Entry& e : model_.entries())
-        if (console::catalogued_umd(e, data))
+        if (e.isDisc())
             discs << QVariantMap{{QStringLiteral("id"), kXmbPrefix + e.id}, {QStringLiteral("title"), e.displayTitle()}};
     return {{QStringLiteral("flash"), QDir::toNativeSeparators(settings_.value(QStringLiteral("xmbFlash")).toString(detected_flash_))},
             {QStringLiteral("data"), QDir::toNativeSeparators(data)}, {QStringLiteral("discs"), discs}};
@@ -543,7 +602,7 @@ int Launcher::gameCount() const {
 }
 int Launcher::readyCount() const {
     int n = 0;
-    for (const auto& e : model_.entries()) n += e.kind == QLatin1String("game") && e.ready();
+    for (const auto& e : model_.entries()) n += e.kind == QLatin1String("game") && (e.isDisc() ? e.viaXmb : e.ready());
     return n;
 }
 int Launcher::preparedCount() const {
@@ -554,7 +613,7 @@ int Launcher::preparedCount() const {
 int Launcher::attentionCount() const {
     int n = 0;
     for (const auto& e : model_.entries())
-        n += e.kind == QLatin1String("game") && !e.ready() && e.status != QLatin1String("pending");
+        n += e.kind == QLatin1String("game") && !(e.isDisc() ? e.viaXmb : e.ready()) && e.status != QLatin1String("pending");
     return n;
 }
 int Launcher::favoriteCount() const {
@@ -583,9 +642,10 @@ QVariantMap Launcher::lastPlayed() const {
 
 QVariantMap Launcher::toolchain() const { return toolchain_.toMap(); }
 
-QVariantMap Launcher::actions(const QString& id) const {
-    const auto result = [](bool ok, const QString& reason) {
-        return QVariantMap{{QStringLiteral("canPrepare"), ok}, {QStringLiteral("canPlay"), ok}, {QStringLiteral("reason"), reason}};
+QVariantMap Launcher::actions(const QString& requested) const {
+    const QString id = launch_target(requested);
+    const auto result = [&id](bool ok, const QString& reason) {
+        return QVariantMap{{QStringLiteral("target"), id}, {QStringLiteral("canPrepare"), ok}, {QStringLiteral("canPlay"), ok}, {QStringLiteral("reason"), reason}};
     };
     const bool xmb = id.startsWith(kXmbPrefix);
     const Entry* e = model_.find(xmb ? id.mid(kXmbPrefix.size()) : id);
@@ -597,8 +657,13 @@ QVariantMap Launcher::actions(const QString& id) const {
     if (e && e->status == QLatin1String("invalid")) return result(false, QStringLiteral("The file was not recognized by the importer"));
     if (!xmb && e->status == QLatin1String("unsupported")) {
         if (e->reasonCode == QLatin1String("encrypted-executable"))
-            return result(false, QStringLiteral("Direct boot unavailable. For an offline import, select the UMD in Firmware."));
+            return result(false, QStringLiteral("Direct boot unavailable. Import the UMD into the active console profile first."));
         return result(false, QStringLiteral("This game cannot be prepared"));
+    }
+    if (xmb && !console::flash_available(xmb_settings().value(QStringLiteral("xmbFlash")).toString())) {
+        auto state = result(false, QStringLiteral("Choose an extracted PSP-1000 6.61 flash0 folder"));
+        state.insert(QStringLiteral("needsFlash"), true);
+        return state;
     }
     if (!console::host_supported())
         return result(false, QStringLiteral("Native sessions currently require Windows x64; this host's adapter is not implemented"));
@@ -606,13 +671,13 @@ QVariantMap Launcher::actions(const QString& id) const {
     if (!command.error.isEmpty()) return result(false, command.error);
     if (!toolchain_.checked || toolchain_checking_) return result(false, QStringLiteral("Checking tools…"));
     if (process_) return result(false, QStringLiteral("Another job is running"));
-    // check-prx verifies an existing preparation without invoking the compiler.
+    // Without build tools only verified, previously prepared modules can start.
     if (xmb && toolchain_.pythonReady()) {
         const bool prepared = QFileInfo(QDir(xmb_data()).filePath(QStringLiteral("build/psp-aot-check.exe"))).isFile();
-        auto state = result(toolchain_.buildReady(), toolchain_.problem);
-        state.insert(QStringLiteral("canPlay"), prepared);
-        if (!prepared && toolchain_.buildReady())
-            state.insert(QStringLiteral("reason"), QStringLiteral("Prepare the XMB modules first"));
+        auto state = result(toolchain_.buildReady() && (!e || e->viaXmb), toolchain_.problem);
+        state.insert(QStringLiteral("canPlay"), prepared || toolchain_.buildReady());
+        if (prepared)
+            state.insert(QStringLiteral("reason"), QString());
         return state;
     }
     if (!toolchain_.buildReady()) return result(false, toolchain_.problem);
@@ -804,7 +869,8 @@ bool Launcher::importSave(const QUrl& folder) {
 bool Launcher::prepare(const QString& id) { return start_job(id, QStringLiteral("prepare")); }
 bool Launcher::play(const QString& id) { return start_job(id, QStringLiteral("play")); }
 
-bool Launcher::start_job(const QString& id, const QString& mode) {
+bool Launcher::start_job(const QString& requested, const QString& mode) {
+    const QString id = launch_target(requested);
     const auto state = actions(id);
     const Entry* e = model_.find(id);
     if (!state.value(mode == QLatin1String("play") ? QStringLiteral("canPlay") : QStringLiteral("canPrepare")).toBool()) {
@@ -814,7 +880,9 @@ bool Launcher::start_job(const QString& id, const QString& mode) {
     const bool xmb = id.startsWith(kXmbPrefix);
     const Entry* disc = xmb ? model_.find(id.mid(kXmbPrefix.size())) : e;
     const QString data = xmb ? xmb_data() : cli_data_;
-    const auto command = console::command(disc, mode, xmb, xmb ? xmb_settings() : settings_, root_, data);
+    auto command = console::command(disc, mode, xmb, xmb ? xmb_settings() : settings_, root_, data);
+    if (xmb && mode == QLatin1String("play") && toolchain_.buildReady())
+        command.arguments << QStringLiteral("--prepare-missing");
     if (!command.error.isEmpty()) {
         emit notify(QStringLiteral("warning"), QStringLiteral("Cannot start"), command.error, {});
         return false;
@@ -850,7 +918,7 @@ bool Launcher::start_job(const QString& id, const QString& mode) {
     job_fps_ = -1;
     job_started_ = now_ms();
     job_finished_ = 0;
-    job_stopping_ = job_aot_miss_ = job_session_started_ = false;
+    job_stopping_ = job_aot_miss_ = job_session_started_ = job_disc_started_ = false;
     job_buffer_.clear();
     job_visible_ = true;
     log_.clear();
@@ -891,6 +959,18 @@ void Launcher::on_job_output() {
         if (lower.contains(QLatin1String("error")) || lower.startsWith(QLatin1String("blocked:")) ||
             line.startsWith(brand().value(QStringLiteral("name")).toString() + QLatin1Char(':')))
             if (!line.contains(QLatin1String("session started"))) job_last_error_ = line;
+        // Inserting a disc is not a play. Count the first actual LoadExec in this session.
+        if (!job_disc_started_ && job_entry_.startsWith(kXmbPrefix) && line.startsWith(QLatin1String("Booting game entry "))) {
+            if (const Entry* game = model_.find(job_entry_.mid(kXmbPrefix.size()))) {
+                Entry copy = *game;
+                copy.lastPlayed = now_ms();
+                ++copy.playCount;
+                job_disc_started_ = true;
+                model_.upsert(copy);
+                schedule_save();
+                changed();
+            }
+        }
         const QString stage = console::stage(line, job_mode_);
         if (!stage.isEmpty() && stage != job_stage_) {
             job_stage_ = stage;
@@ -944,7 +1024,7 @@ void Launcher::on_job_finished(int code, QProcess::ExitStatus status) {
         result = QStringLiteral("failed");
     }
     log_.append(QStringLiteral("# exit code %1").arg(code));
-    if (const Entry* e = model_.find(job_entry_)) {
+    if (const Entry* e = model_.find(job_disc_started_ ? job_entry_.mid(kXmbPrefix.size()) : job_entry_)) {
         Entry copy = *e;
         copy.lastResult = result;
         // A session starts only after preparation has completed.

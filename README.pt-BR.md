@@ -44,12 +44,15 @@ limita uma execução medida; `--ge sync`, `--lanes`, `--captures`). `scripts/pa
 monta um pacote de release fora da árvore de código e `scripts/verify_package.py` o
 verifica; veja o [processo de release](docs/testing.md#release-packages).
 
-Para iniciar a XMB original do PSP-1000, abra **Firmware**. Confira a instalação
-6.61 detectada ou use **Escolher flash0** para selecionar a pasta extraída com
-`kd` e `vsh`. Escolha **Sem UMD** ou uma ISO com `EBOOT.BIN` importada no perfil
-exibido com `python scripts/psp.py import seu-jogo.iso`. Use **Preparar** ao
-trocar de disco ou versão e depois **Iniciar XMB**. Cada sessão dura até uma hora.
-A XMB guarda configurações e jogos em `state/console` se a persistência estiver ativa.
+Em **Início**, use **Inserir disco** para escolher uma ISO e **Iniciar PSP**
+para ligar o console. No menu original, selecione **Jogo → UMD**. Para abrir
+o console sem jogo, use **Retirar** antes de iniciar. Em **Console**, selecione
+a pasta `flash0` extraída da versão 6.61 se ela não for detectada.
+
+O launcher prepara os módulos necessários antes de ligar o PSP. **Só aparece
+no menu** indica que o disco pode ser lido, mas falta o executável verificado
+que o firmware solicita. O início direto continua disponível pela linha de
+comando. Com a persistência ativa, os dados do console ficam em `state/console`.
 
 Para automatizar a navegação nos menus originais, defina `PSP_NATIVE_INPUT_FILE`
 antes de iniciar a sessão. O adaptador opcional mantém botões/analógico do PSP pelo

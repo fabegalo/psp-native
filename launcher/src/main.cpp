@@ -68,7 +68,7 @@ int main(int argc, char* argv[]) {
     QString data = parser.value(data_dir);
     if (data.isEmpty()) data = QDir(nl::cli_data_dir(root)).filePath(QStringLiteral("launcher"));
     nl::Launcher launcher(root, QDir(data).absolutePath(), parser.value(python));
-    launcher.setSeedFolders(!parser.isSet(automate));
+    launcher.setAutomated(parser.isSet(automate));
     qmlRegisterSingletonInstance("NativeLauncher.Backend", 1, 0, "Launcher", &launcher);
     qmlRegisterUncreatableType<nl::EntryFilterModel>("NativeLauncher.Backend", 1, 0, "EntryFilterModel", QStringLiteral("backend"));
     qmlRegisterUncreatableType<nl::LogModel>("NativeLauncher.Backend", 1, 0, "LogModel", QStringLiteral("backend"));

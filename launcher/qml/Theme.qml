@@ -54,9 +54,12 @@ QtObject {
     // Texts produced by the backend and the importer are English; the catalog translates them.
     function tr(text) { return text ? qsTranslate("Backend", text) : "" }
 
+    function isDisc(status) { return status === "umd" || status === "media" }
     function statusLabel(status) {
         switch (status) {
         case "pending": return qsTr("Identifying…")
+        case "media": return qsTr("Menu only")
+        case "umd": return qsTr("PSP disc")
         case "ready": return qsTr("Ready")
         case "unsupported": return qsTr("Not supported yet")
         case "invalid": return qsTr("Not recognized")
@@ -66,6 +69,8 @@ QtObject {
     }
     function statusColor(status) {
         switch (status) {
+        case "media": return warning
+        case "umd": return info
         case "ready": return success
         case "unsupported": return warning
         case "invalid":
@@ -76,6 +81,8 @@ QtObject {
     function statusIcon(status) {
         switch (status) {
         case "pending": return "clock"
+        case "media":
+        case "umd": return "disc"
         case "ready": return "check-circle"
         case "unsupported": return "layers"
         case "invalid": return "alert"
@@ -85,7 +92,7 @@ QtObject {
     }
     function reasonText(code, arg) {
         switch (code) {
-        case "firmware-not-bootable": return qsTr("PSP update %1. Select the extracted flash0 folder in Firmware to boot the XMB.").arg(arg)
+        case "firmware-not-bootable": return qsTr("PSP update %1. Select your flash0 folder in Console.").arg(arg)
         case "encrypted-executable": return qsTr("The game's boot module is encrypted. Offline preparation requires the separately installed pspdecrypt 1.0 tool; see the README.")
         case "no-boot-module": return qsTr("No boot module (EBOOT.BIN or BOOT.BIN) was found in this image.")
         }
@@ -95,7 +102,9 @@ QtObject {
         if (!entry || !entry.status) return ""
         switch (entry.status) {
         case "pending": return qsTr("The project's importer is reading the file header.")
-        case "ready": return qsTr("Identified by the importer. Prepare compiles a native machine offline; Play starts it. Compatibility of each game is not certified.")
+        case "media": return qsTr("The PSP can show this disc but cannot start the game yet.")
+        case "umd": return qsTr("In the PSP menu, choose Game → UMD.")
+        case "ready": return qsTr("Prepares if needed, then starts the PSP")
         case "unsupported": return reasonText(entry.reasonCode, entry.reasonArg)
         case "invalid": return tr(entry.error) || qsTr("The importer did not accept this file.")
         case "missing": return qsTr("The registered file is not accessible. Reconnect its drive or remove the entry.")

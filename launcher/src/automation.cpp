@@ -179,26 +179,37 @@ void Automation::check_saves() {
     if (!put(flash + QStringLiteral("/kd/registry.prx"), "prx") || !put(flash + QStringLiteral("/vsh/module/vshmain.prx"), "prx") ||
         !put(disc.path, "iso")) return fail(QStringLiteral("XMB: fixture"));
     const auto empty = request(nullptr, "play");
-    if (!empty.error.isEmpty() || empty.arguments.contains(QStringLiteral("--umd")) || request(&disc, "play").error.isEmpty())
+    const auto media_only = [&] {
+        const auto play = request(&disc, "play");
+        return play.error.isEmpty() && play.arguments.contains(QStringLiteral("--disc-media")) &&
+               !play.arguments.contains(QStringLiteral("--umd")) && !request(&disc, "prepare").error.isEmpty();
+    };
+    if (!empty.error.isEmpty() || empty.arguments.contains(QStringLiteral("--umd")) ||
+        empty.arguments.contains(QStringLiteral("--disc-media")) || !media_only())
         fail(QStringLiteral("XMB: empty drive or missing offline import"));
     const QString catalog = data.filePath(QStringLiteral("catalog/%1.json").arg(disc.sha256));
     const auto record = [&](const QString& file) {
         return QJsonDocument(QJsonObject{{QStringLiteral("sha256"), disc.sha256},
                                          {QStringLiteral("module"), QJsonObject{{QStringLiteral("path"), file}}}}).toJson();
     };
-    if (!put(catalog, "{}") || request(&disc, "play").error.isEmpty() ||
-        !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/BOOT.BIN"))) || request(&disc, "play").error.isEmpty() ||
+    if (!put(catalog, "{}") || !media_only() ||
+        !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/BOOT.BIN"))) || !media_only() ||
         !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/EBOOT.BIN")))) return fail(QStringLiteral("XMB: catalog filter"));
+    disc.viaXmb = console::catalogued_umd(disc, fixture.path());
+    if (disc.libraryStatus() != QLatin1String("umd") || disc.ready() ||
+        console::session_setting_valid(QStringLiteral("xmbSeconds"), QStringLiteral("oops")))
+        fail(QStringLiteral("XMB: library route or invalid timeout"));
     const auto prep = request(&disc, "prepare").arguments;
     const auto play = request(&disc, "play").arguments;
     if (prep.value(1) != QStringLiteral("prepare-prx") || prep.value(2) != flash || !prep.contains(QStringLiteral("--vsh-set")) ||
         !prep.contains(disc.path) || prep.contains(QStringLiteral("--start-vsh")) || prep.contains(QStringLiteral("--console-state")) ||
         play.value(1) != QStringLiteral("check-prx") || !play.contains(QStringLiteral("--start-vsh")) ||
         !play.contains(QStringLiteral("--console-state")) || !play.contains(QStringLiteral("--vsh-set")) ||
-        !play.join(' ').contains(QStringLiteral("--umd ") + disc.path) || !play.join(' ').contains(QStringLiteral("--seconds 3600")) ||
+        !play.join(' ').contains(QStringLiteral("--umd ") + disc.path) || !play.join(' ').contains(QStringLiteral("--seconds 0")) ||
         !play.join(' ').contains(QStringLiteral("--volume 0")) || !play.join(' ').contains(QStringLiteral("--lanes 4")) ||
         !play.join(' ').contains(QStringLiteral("Home=72")) || request(&disc, "play", false).error.isEmpty())
         fail(QStringLiteral("XMB: offline preparation, controls or direct-boot gate"));
+    disc.viaXmb = false;
     disc.status = QStringLiteral("ready");
     const auto direct = request(&disc, "play", false).arguments;
     if (direct.value(1) != QStringLiteral("play") || direct.value(2) != disc.path || direct.contains(QStringLiteral("--vsh-set")))
@@ -238,6 +249,7 @@ void Automation::step() {
     }
     if (pages_.isEmpty()) return run_job();
     const QString page = pages_.takeFirst();
+    if (page == QLatin1String("library-detail") && !launcher_.gameCount()) return step();
     QVariant ok;
     if (!QMetaObject::invokeMethod(window, "automationShow", Q_RETURN_ARG(QVariant, ok), Q_ARG(QVariant, page)) || !ok.toBool())
         fail(QStringLiteral("page '%1' could not be shown").arg(page));
@@ -255,11 +267,20 @@ void Automation::run_job() {
     if (options_.job_id.isEmpty()) return finish();
     const QString id = options_.job_id;
     options_.job_id.clear();
-    if (id.startsWith(QLatin1String("xmb:"))) {
+    if (launcher_.actions(id).value(QStringLiteral("target")).toString().startsWith(QLatin1String("xmb:"))) {
         out() << "automation: XMB discs " << launcher_.xmb().value(QStringLiteral("discs")).toList().size()
               << ", build tools " << launcher_.toolchain().value(QStringLiteral("buildReady")).toBool() << Qt::endl;
     }
-    const bool started = options_.job_mode == QLatin1String("play") ? launcher_.play(id) : launcher_.prepare(id);
+    bool started = false;
+    const auto status = launcher_.entry(id).value(QStringLiteral("status")).toString();
+    if (options_.job_mode == QLatin1String("play") && (status == QLatin1String("umd") || status == QLatin1String("media"))) {
+        auto* home = window_of(engine_);
+        QVariant result;
+        started = home && launcher_.insertDisc(id) && launcher_.insertedDisc() == id &&
+                  QMetaObject::invokeMethod(home, "automationStartConsole", Q_RETURN_ARG(QVariant, result)) && result.toBool();
+    } else {
+        started = options_.job_mode == QLatin1String("play") ? launcher_.play(id) : launcher_.prepare(id);
+    }
     if (!started) {
         fail(QStringLiteral("job refused: ") + launcher_.actions(id).value(QStringLiteral("reason")).toString());
         return finish();
@@ -274,7 +295,8 @@ void Automation::run_job() {
             const QString log = launcher_.jobLog()->text();
             out() << "automation: XMB reused " << log.count(QLatin1String("Reusing identical PRX build inputs:")) << " PRX inputs" << Qt::endl;
             for (const QString& line : log.split(QLatin1Char('\n')))
-                if (line.startsWith(QLatin1String("Running original VSH")) || line.startsWith(QLatin1String("Display nonzero frames=")) ||
+                if (line.startsWith(QLatin1String("Booting game entry ")) || line.startsWith(QLatin1String("Stage: ")) ||
+                    line.startsWith(QLatin1String("Running original VSH")) || line.startsWith(QLatin1String("Display nonzero frames=")) ||
                     line.startsWith(QLatin1String("UMD inserted:")) || line.startsWith(QLatin1String("Blocked:")))
                     out() << line << Qt::endl;
         }
@@ -317,7 +339,10 @@ void Automation::finish() {
     // The library read back from disk is what the next start restores.
     QFile file(QDir(launcher_.dataDir()).filePath(QStringLiteral("library.json")));
     if (!file.open(QIODevice::ReadOnly)) {
-        fail(QStringLiteral("library.json was not written"));
+        // Opening an empty, never-edited library need not create a file.
+        if (options_.expect_entries != 0 || options_.expect_ready > 0 || file.exists() ||
+            launcher_.gameCount() || launcher_.firmware()->count())
+            fail(QStringLiteral("library.json was not written"));
     } else {
         const auto entries = QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("entries")).toArray();
         int ready = 0;

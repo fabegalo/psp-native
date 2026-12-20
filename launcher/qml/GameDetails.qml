@@ -9,13 +9,17 @@ Rectangle {
     id: panel
     property string entryId: ""
     signal closeRequested()
+    signal requestSetup()
+    signal requestHome()
+    readonly property bool disc: Theme.isDisc(entry.status)
+    readonly property bool inserted: Launcher.insertedDisc === entryId
 
     readonly property var entry: Launcher.revision >= 0 && entryId.length > 0 ? Launcher.entry(entryId) : ({})
     readonly property var actions: Launcher.revision >= 0 && entryId.length > 0 ? Launcher.actions(entryId) : ({})
     // Memory Stick save folders are named after the product code (ULUS10380…).
     readonly property var saves: Launcher.revision >= 0 && (entry.headerTitle || "").length > 0
                                  ? Launcher.saves().filter(s => s.name.startsWith(entry.headerTitle)) : []
-    readonly property bool thisJob: Launcher.jobVisible && Launcher.jobEntryId === entryId
+    readonly property bool thisJob: Launcher.jobVisible && Launcher.jobEntryId === actions.target
     property bool editing: false
 
     radius: Theme.radiusLarge
@@ -60,15 +64,13 @@ Rectangle {
                 IconButton { iconName: "x"; size: 30; tooltip: qsTr("Close"); onClicked: panel.closeRequested() }
             }
 
-            CoverArt {
+            Image {
                 Layout.alignment: Qt.AlignHCenter
-                Layout.preferredWidth: Math.min(body.width, 220)
-                Layout.preferredHeight: Math.round(Math.min(body.width, 220) * aspect)
-                cover: panel.entry.cover || ""
-                title: panel.entry.title || ""
-                region: Theme.regionShort(panel.entry.region || "")
-                caption: (panel.entry.badges || []).slice(0, 1).join("")
-                dimmed: panel.entry.status !== "ready" && panel.entry.status !== "pending"
+                Layout.preferredWidth: 180
+                Layout.preferredHeight: panel.height < 540 ? 62 : 98
+                source: panel.entry.cover || ""
+                visible: status === Image.Ready
+                fillMode: Image.PreserveAspectFit
             }
 
             // Title, editable
@@ -112,15 +114,11 @@ Rectangle {
                 spacing: 6
                 StatusBadge { status: panel.entry.status || "pending" }
                 Badge { visible: (panel.entry.region || "").length > 0; text: Theme.regionName(panel.entry.region || ""); iconName: "globe" }
-                Repeater {
-                    model: panel.entry.badges || []
-                    Badge { required property string modelData; text: modelData; tone: Theme.textMuted }
-                }
             }
             Text {
                 Layout.fillWidth: true
                 visible: text.length > 0
-                text: Theme.statusDescription(panel.entry)
+                text: panel.actions.needsFlash ? Theme.tr(panel.actions.reason) : Theme.statusDescription(panel.entry)
                 color: panel.entry.status === "ready" ? Theme.textMuted : Theme.statusColor(panel.entry.status)
                 font.pixelSize: Theme.captionSize + 1
                 wrapMode: Text.WordWrap
@@ -134,20 +132,24 @@ Rectangle {
                 visible: panel.entry.kind === "game"
                 AppButton {
                     Layout.fillWidth: true
-                    text: panel.thisJob && Launcher.jobRunning && Launcher.jobMode === "play" ? qsTr("Running") : qsTr("Play")
-                    iconName: "play"
+                    text: panel.actions.needsFlash ? qsTr("Set up PSP") : panel.disc
+                        ? panel.inserted ? qsTr("Back to Home") : qsTr("Insert disc") : qsTr("Play")
+                    iconName: panel.disc ? "disc" : "play"
                     variant: "primary"
-                    busy: panel.thisJob && Launcher.jobRunning && Launcher.jobMode === "play"
-                    available: panel.actions.canPlay === true
+                    available: !Launcher.jobRunning && (panel.disc || !!panel.actions.canPlay)
                     reason: Theme.tr(panel.actions.reason || "")
-                    tooltip: qsTr("Prepares if needed, then starts the native machine in its own window")
-                    onClicked: Launcher.play(panel.entryId)
+                    onClicked: {
+                        if (panel.actions.needsFlash) panel.requestSetup()
+                        else if (!panel.disc) Launcher.play(panel.entryId)
+                        else if (panel.inserted || Launcher.insertDisc(panel.entryId)) panel.requestHome()
+                    }
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
                     AppButton {
                         Layout.fillWidth: true
+                        visible: panel.entry.status !== "media"
                         text: qsTr("Prepare")
                         iconName: "bolt"
                         busy: panel.thisJob && Launcher.jobRunning && Launcher.jobMode === "prepare"
