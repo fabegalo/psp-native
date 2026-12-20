@@ -540,6 +540,46 @@ def verified_prx(identity):
     return None
 
 
+def prior_prx_builds():
+    """Index possible Ninja input trees. A receipt here is only a lookup hint."""
+    versions = {}
+    for path in (LOCAL / 'prx').glob('*/receipt.json'):
+        try:
+            receipt = read_json(path)
+            version = receipt['identity']['version']
+            if isinstance(version, str) and version != VERSION and (path.parent / 'generated').is_dir():
+                versions.setdefault(receipt['artifact_sha256'], []).append((path.stat().st_mtime_ns, version))
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    return versions
+
+
+def matching_prx_sources(identity, binary, stage, builds):
+    """Keep Ninja paths stable only for byte-identical regenerated inputs and a verified build output."""
+    if not builds or not binary.is_file():
+        return None
+    digest = sha_file(binary)
+    # A reproducible build may have emitted the same DLL in several generations.
+    for _, version in sorted(builds.get(digest, ()), reverse=True):
+        prior = dict(identity, version=version)
+        verified = verified_prx(prior)
+        if not verified or verified[1] != digest:
+            continue
+        generated = prx_cache(prior) / 'generated'
+        try:
+            if generated.is_symlink() or generated.parent.is_symlink():
+                continue
+            old = {p.name: p for p in generated.iterdir()}
+            new = {p.name: p for p in stage.iterdir()}
+            if old.keys() == new.keys() and all(
+                    p.is_file() and not p.is_symlink() and p.stat().st_size == new[name].stat().st_size
+                    and p.read_bytes() == new[name].read_bytes() for name, p in old.items()):
+                return generated
+        except OSError:
+            continue
+    return None
+
+
 # Original 6.61 PSP-1000 flash modules for direct VSH startup, in pspbtcnf VSH order
 # (vshmain last among the boot images), at the guest bases the runtime places them.
 # Drivers absent here are served by shared HLE. opening_plugin, mpeg_vsh and the
@@ -802,6 +842,7 @@ def prepare_prxs(args):
     # As for a main module, auto prefers verified Release code and prepares Diagnostic code when cold.
     modes = ('release', 'diagnostic') if args.optimization == 'auto' else (args.optimization,)
     requests, pending = [], []
+    builds = None
     for address, source in sources:
         base = f'0x{address:08X}'
         source_sha = sha_file(source)
@@ -817,6 +858,8 @@ def prepare_prxs(args):
             raise ValueError(f'Missing or stale PRX cache for {source}, run prepare-prx offline')
         root = prx_cache(identity)
         root.mkdir(parents=True, exist_ok=True)
+        target = 'prx_' + identity['source'] + '_' + base
+        binary = BUILD / (prefix + target + extension)
         with tempfile.TemporaryDirectory(dir=root) as stage:
             # MSVC skips /O2 for functions as large as 16 KiB units (C4883); 4 KiB units stay optimized.
             unit = '0x1000' if identity['optimization'] == 'release' else '0x4000'
@@ -824,15 +867,22 @@ def prepare_prxs(args):
             report = read_json(Path(stage) / 'auto_codegen_report.json')
             if report['source_sha256'] != identity['source'] or report['load_base'] != base:
                 raise ValueError('PRX code generation identity mismatch')
-            sync_generated(Path(stage), root / 'generated')
-        pending.append((identity, 'prx_' + identity['source'] + '_' + base))
+            if builds is None and binary.is_file():
+                builds = prior_prx_builds()
+            generated = matching_prx_sources(identity, binary, Path(stage), builds)
+            if generated is None:
+                generated = root / 'generated'
+                sync_generated(Path(stage), generated)
+            else:
+                print('Reusing identical PRX build inputs:', source)
+        pending.append((identity, target, generated))
     candidates = {}
-    for mode in sorted({i['optimization'] for i, _ in pending}):
-        group = [(i, target) for i, target in pending if i['optimization'] == mode]
-        dirs = ';'.join((prx_cache(i) / 'generated').as_posix() for i, _ in group)
+    for mode in sorted({i['optimization'] for i, _, _ in pending}):
+        group = [item for item in pending if item[0]['optimization'] == mode]
+        dirs = ';'.join(path.as_posix() for _, _, path in group)
         run(config + ['-DPSP_NATIVE_PRX_DIRS=' + dirs, '-DPSP_NATIVE_PRX_OPTIMIZATION=' + mode])
-        build(cmake, args.jobs, *(target for _, target in group))
-        for identity, target in group:
+        build(cmake, args.jobs, *(target for _, target, _ in group))
+        for identity, target, _ in group:
             root = prx_cache(identity)
             binary = BUILD / (prefix + target + extension)
             digest = sha_file(binary)
@@ -948,7 +998,7 @@ def prepare_prxs(args):
     else:
         run(command, env=dict(os.environ, **game_env))
     # Publish only after the host accepts the ABI, mappings and registration.
-    for identity, _ in pending:
+    for identity, _, _ in pending:
         root = prx_cache(identity)
         write_json(root / 'receipt.json', dict(identity=identity, artifact_sha256=candidates[root][1]))
 

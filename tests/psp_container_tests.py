@@ -90,9 +90,13 @@ class Containers(unittest.TestCase):
             source_sha = psp.sha_file(source)
             calls = []
 
+            reject_registration = False
+
             def fake_run(command, **kw):
                 command = [str(c) for c in command]
                 calls.append(command)
+                if reject_registration and Path(command[0]).stem == 'psp-aot-check':
+                    raise ValueError('registration failed')
                 if '--auto' in command:
                     stage = Path(command[3])
                     (stage / 'generated_0.cpp').write_text('// unit')
@@ -122,6 +126,67 @@ class Containers(unittest.TestCase):
                     psp.main()
                 release = psp.read_json(prepared('release')[0])
                 self.assertIn(release['artifact_sha256'], calls[-1])
+
+                # Changing only the version still requires generation, a Ninja build and host registration.
+                generated = prepared('release')[0].parent / 'generated'
+                with patch.object(psp, 'VERSION', 'next-dev'):
+                    calls.clear()
+                    with patch.object(sys, 'argv', ['psp.py', 'check-prx', str(source)]):
+                        with self.assertRaisesRegex(ValueError, 'Missing or stale PRX'):
+                            psp.main()
+                    self.assertFalse(calls)
+                    with patch.object(sys, 'argv', ['psp.py', 'prepare-prx', str(source), '--optimization', 'release']):
+                        psp.main()
+                    self.assertTrue(any('--auto' in c for c in calls))
+                    self.assertTrue(any('-DPSP_NATIVE_PRX_DIRS=' + generated.as_posix() in c for c in calls))
+                    self.assertEqual(len(prepared('release')), 2)
+                    self.assertEqual(psp.read_json(generated.parent / 'receipt.json'), release)
+                    self.assertIn(psp.verified_prx(dict(release['identity'], version=psp.VERSION))[1], calls[-1])
+                calls.clear()
+                reject_registration = True
+                with patch.object(psp, 'VERSION', 'rejected-dev'), \
+                        patch.object(sys, 'argv', ['psp.py', 'prepare-prx', str(source), '--optimization', 'release']):
+                    with self.assertRaisesRegex(ValueError, 'registration failed'):
+                        psp.main()
+                    self.assertTrue(any('-DPSP_NATIVE_PRX_DIRS=' + generated.as_posix() in c for c in calls))
+                self.assertEqual(len(prepared('release')), 2)
+
+    def test_prx_incremental_inputs_require_exact_match(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)):
+            identity = dict(version=psp.VERSION, generator='a', base='0x08000000', extension='.dll')
+            old = dict(identity, version='previous-dev')
+            generated = psp.prx_cache(old) / 'generated'
+            generated.mkdir(parents=True)
+            stage = Path(tmp) / 'stage'
+            stage.mkdir()
+            for directory in (stage, generated):
+                (directory / 'generated_0.cpp').write_bytes(b'one')
+            binary = Path(tmp) / 'target.dll'
+            binary.write_bytes(b'module')
+            digest = psp.sha_file(binary)
+            library = generated.parent / (digest + '.dll')
+            library.write_bytes(binary.read_bytes())
+            psp.write_json(generated.parent / 'receipt.json', dict(identity=old, artifact_sha256=digest))
+            builds = psp.prior_prx_builds()
+
+            def match(**changes):
+                return psp.matching_prx_sources(dict(identity, **changes), binary, stage, builds)
+
+            self.assertEqual(match(), generated)
+            self.assertIsNone(match(generator='b'))
+            self.assertIsNone(match(base='0x08000100'))
+            (stage / 'generated_0.cpp').write_bytes(b'two')
+            self.assertIsNone(match())
+            (stage / 'generated_0.cpp').write_bytes(b'one')
+            (generated / 'extra.cpp').touch()
+            self.assertIsNone(match())
+            (generated / 'extra.cpp').unlink()
+            for path in (binary, library):
+                path.write_bytes(b'broken')
+                self.assertIsNone(match())
+                path.write_bytes(b'module')
+            (generated.parent / 'receipt.json').write_bytes(b'invalid')
+            self.assertIsNone(match())
 
     def test_decrypted_index_import(self):
         text = (b'release:6.61:\nbuild:1,0:builder\nsystem:1@release_661,0x06060110:\n'
