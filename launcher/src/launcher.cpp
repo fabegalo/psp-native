@@ -31,6 +31,7 @@ namespace {
 constexpr int kLibrarySchema = 1;
 constexpr int kProbeBatch = 24;
 constexpr int kScanLimit = 20000;
+const QString kXmbPrefix = QStringLiteral("xmb:");
 
 qint64 now_ms() { return QDateTime::currentMSecsSinceEpoch(); }
 
@@ -472,6 +473,41 @@ void Launcher::setActiveFirmware(const QString& role, const QString& id) {
     changed();
 }
 
+void Launcher::setXmbFlash(const QUrl& folder) {
+    const QString flash = local_path(folder);
+    if (!QDir::isAbsolutePath(flash) || process_) return;
+    settings_.insert(QStringLiteral("xmbFlash"), QDir::cleanPath(flash));
+    save_settings();
+    changed();
+}
+
+QString Launcher::xmb_data() const {
+    // A CLI profile may live one level under the active data directory. Never use
+    // a build tree next to arbitrary external firmware as an executable source.
+    const QDir base(cli_data_);
+    const QString flash = settings_.value(QStringLiteral("xmbFlash")).toString();
+    if (!flash.isEmpty() && base.exists() && QFileInfo(flash).isDir()) {
+        const QString relative = QDir(base.canonicalPath()).relativeFilePath(QFileInfo(flash).canonicalFilePath());
+        const QStringList parts = relative.split(QLatin1Char('/'));
+        if (parts.size() == 4 && parts.at(1) == QLatin1String("firmware") && parts.last() == QLatin1String("F0") &&
+            !parts.first().isEmpty() && parts.first() != QLatin1String("..") && QDir::isRelativePath(relative)) {
+            const QDir profile(base.filePath(parts.first()));
+            if (profile.exists(QStringLiteral("build/prx-abi.txt"))) return profile.absolutePath();
+        }
+    }
+    return cli_data_;
+}
+
+QVariantMap Launcher::xmb() const {
+    const QString data = xmb_data();
+    QVariantList discs;
+    for (const Entry& e : model_.entries())
+        if (console::catalogued_umd(e, data))
+            discs << QVariantMap{{QStringLiteral("id"), kXmbPrefix + e.id}, {QStringLiteral("title"), e.displayTitle()}};
+    return {{QStringLiteral("flash"), QDir::toNativeSeparators(settings_.value(QStringLiteral("xmbFlash")).toString())},
+            {QStringLiteral("data"), QDir::toNativeSeparators(data)}, {QStringLiteral("discs"), discs}};
+}
+
 // ---------------------------------------------------------------- state for the UI
 
 QVariantMap Launcher::brand() const { return console::brand(); }
@@ -544,22 +580,35 @@ QVariantMap Launcher::actions(const QString& id) const {
     const auto result = [](bool ok, const QString& reason) {
         return QVariantMap{{QStringLiteral("canPrepare"), ok}, {QStringLiteral("canPlay"), ok}, {QStringLiteral("reason"), reason}};
     };
-    const Entry* e = model_.find(id);
-    if (!e) return result(false, QStringLiteral("Not in the library"));
+    const bool xmb = id.startsWith(kXmbPrefix);
+    const Entry* e = model_.find(xmb ? id.mid(kXmbPrefix.size()) : id);
+    if (!e && id != kXmbPrefix) return result(false, QStringLiteral("Not in the library"));
     if (process_ && job_entry_ == id) return result(false, job_mode_ == QLatin1String("play") ? QStringLiteral("The session is running")
                                                                                              : QStringLiteral("Preparing now"));
-    if (e->status == QLatin1String("pending")) return result(false, QStringLiteral("Still being identified"));
-    if (e->status == QLatin1String("missing")) return result(false, QStringLiteral("The file is missing: reconnect its drive or remove the entry"));
-    if (e->status == QLatin1String("invalid")) return result(false, QStringLiteral("The file was not recognized by the importer"));
-    if (e->status == QLatin1String("unsupported")) return result(false, QStringLiteral("This hardware profile is not implemented by the native machine yet"));
+    if (e && e->status == QLatin1String("pending")) return result(false, QStringLiteral("Still being identified"));
+    if (e && e->status == QLatin1String("missing")) return result(false, QStringLiteral("The file is missing: reconnect its drive or remove the entry"));
+    if (e && e->status == QLatin1String("invalid")) return result(false, QStringLiteral("The file was not recognized by the importer"));
+    if (!xmb && e->status == QLatin1String("unsupported")) {
+        if (e->reasonCode == QLatin1String("encrypted-executable"))
+            return result(false, QStringLiteral("Direct boot unavailable. For an offline import, select the UMD in Firmware."));
+        return result(false, QStringLiteral("This game cannot be prepared"));
+    }
     if (!console::host_supported())
         return result(false, QStringLiteral("Native sessions currently require Windows x64; this host's adapter is not implemented"));
-    const auto command = console::command(*e, QStringLiteral("play"), model_.entries(),
-                                          settings_.value(QStringLiteral("activeFirmware")).toObject().toVariantMap(), settings_, root_);
+    const auto command = console::command(e, QStringLiteral("play"), xmb, settings_, root_, xmb ? xmb_data() : cli_data_);
     if (!command.error.isEmpty()) return result(false, command.error);
     if (!toolchain_.checked || toolchain_checking_) return result(false, QStringLiteral("Checking tools…"));
-    if (!toolchain_.buildReady()) return result(false, toolchain_.problem);
     if (process_) return result(false, QStringLiteral("Another job is running"));
+    // check-prx verifies an existing preparation without invoking the compiler.
+    if (xmb && toolchain_.pythonReady()) {
+        const bool prepared = QFileInfo(QDir(xmb_data()).filePath(QStringLiteral("build/psp-aot-check.exe"))).isFile();
+        auto state = result(toolchain_.buildReady(), toolchain_.problem);
+        state.insert(QStringLiteral("canPlay"), prepared);
+        if (!prepared && toolchain_.buildReady())
+            state.insert(QStringLiteral("reason"), QStringLiteral("Prepare the XMB modules first"));
+        return state;
+    }
+    if (!toolchain_.buildReady()) return result(false, toolchain_.problem);
     return result(true, {});
 }
 
@@ -751,12 +800,18 @@ bool Launcher::play(const QString& id) { return start_job(id, QStringLiteral("pl
 bool Launcher::start_job(const QString& id, const QString& mode) {
     const auto state = actions(id);
     const Entry* e = model_.find(id);
-    if (!e || !state.value(mode == QLatin1String("play") ? QStringLiteral("canPlay") : QStringLiteral("canPrepare")).toBool()) {
+    if (!state.value(mode == QLatin1String("play") ? QStringLiteral("canPlay") : QStringLiteral("canPrepare")).toBool()) {
         emit notify(QStringLiteral("warning"), QStringLiteral("Cannot start"), state.value(QStringLiteral("reason")).toString(), {});
         return false;
     }
-    const auto command = console::command(*e, mode, model_.entries(),
-                                          settings_.value(QStringLiteral("activeFirmware")).toObject().toVariantMap(), settings_, root_);
+    const bool xmb = id.startsWith(kXmbPrefix);
+    const Entry* disc = xmb ? model_.find(id.mid(kXmbPrefix.size())) : e;
+    const QString data = xmb ? xmb_data() : cli_data_;
+    const auto command = console::command(disc, mode, xmb, settings_, root_, data);
+    if (!command.error.isEmpty()) {
+        emit notify(QStringLiteral("warning"), QStringLiteral("Cannot start"), command.error, {});
+        return false;
+    }
     auto* process = new QProcess(this);
     process_ = process;
     configure_child(*process);
@@ -764,7 +819,7 @@ bool Launcher::start_job(const QString& id, const QString& mode) {
     env.insert(QStringLiteral("PYTHONUNBUFFERED"), QStringLiteral("1"));
     env.insert(QStringLiteral("PYTHONIOENCODING"), QStringLiteral("utf-8"));
     env.insert(QStringLiteral("PYTHONDONTWRITEBYTECODE"), QStringLiteral("1"));
-    if (packaged_) env.insert(QStringLiteral("PSP_NATIVE_DATA_DIR"), cli_data_);
+    if (packaged_ || xmb) env.insert(QStringLiteral("PSP_NATIVE_DATA_DIR"), data);
     process->setProcessEnvironment(env);
     process->setWorkingDirectory(root_);
     process->setProcessChannelMode(QProcess::MergedChannels);
@@ -778,10 +833,10 @@ bool Launcher::start_job(const QString& id, const QString& mode) {
     });
 
     job_entry_ = id;
-    job_title_ = e->displayTitle();
+    job_title_ = xmb ? QStringLiteral("XMB 6.61") + (disc ? QStringLiteral(" · ") + disc->displayTitle() : QString()) : e->displayTitle();
     job_mode_ = mode;
     job_state_ = QStringLiteral("running");
-    job_stage_ = console::initial_stage(mode);
+    job_stage_ = xmb ? QStringLiteral("Verifying XMB modules") : console::initial_stage(mode);
     job_message_.clear();
     job_last_error_.clear();
     job_progress_ = -1;
@@ -798,7 +853,7 @@ bool Launcher::start_job(const QString& id, const QString& mode) {
     if (toolchain_.environmentSource != QLatin1String("inherited"))
         log_.append(QStringLiteral("# developer environment: ") + toolchain_.environmentSource);
 
-    if (mode == QLatin1String("play")) {
+    if (!xmb && mode == QLatin1String("play")) {
         Entry copy = *e;
         copy.lastPlayed = now_ms();
         ++copy.playCount;

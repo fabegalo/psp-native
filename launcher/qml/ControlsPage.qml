@@ -17,7 +17,7 @@ Flickable {
         Cross: qsTr("Cross ✕"), Circle: qsTr("Circle ○"), Square: qsTr("Square □"), Triangle: qsTr("Triangle △"),
         L: qsTr("L trigger"), R: qsTr("R trigger"), Start: "START", Select: "SELECT",
         AnalogUp: qsTr("Analog up"), AnalogDown: qsTr("Analog down"), AnalogLeft: qsTr("Analog left"), AnalogRight: qsTr("Analog right"),
-        Home: qsTr("HOME (close session)")
+        Home: qsTr("HOME (game menu in XMB sessions)")
     })
 
     ColumnLayout {

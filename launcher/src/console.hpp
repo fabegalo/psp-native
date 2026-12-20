@@ -37,8 +37,10 @@ struct Command {
     QString error;         // why the entry cannot be prepared or started (English)
 };
 // mode: "prepare" or "play".
-Command command(const Entry& entry, const QString& mode, const QVector<Entry>& entries, const QVariantMap& active,
-                const QJsonObject& settings, const QString& root);
+// An XMB request has its own identity, independent of the UMD (which may be absent).
+bool catalogued_umd(const Entry& entry, const QString& data);
+Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonObject& settings,
+                const QString& root, const QString& data);
 // Progress label for one line of CLI output, or empty to keep the current one.
 QString stage(const QString& line, const QString& mode);
 QString initial_stage(const QString& mode);

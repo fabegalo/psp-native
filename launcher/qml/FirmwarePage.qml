@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import NativeLauncher
 import NativeLauncher.Backend
@@ -7,6 +8,16 @@ import NativeLauncher.Backend
 Flickable {
     id: page
     signal requestImport()
+    property string bootId: "xmb:"
+    readonly property var bootActions: Launcher.revision >= 0 ? Launcher.actions(bootId) : ({})
+    FolderDialog {
+        id: flashDialog
+        title: qsTr("Choose an extracted PSP-1000 6.61 flash0 folder")
+        onAccepted: {
+            Launcher.setXmbFlash(selectedFolder)
+            page.bootId = "xmb:"
+        }
+    }
 
     contentHeight: column.implicitHeight + Theme.pagePadding * 2
     clip: true
@@ -40,17 +51,82 @@ Flickable {
 
         Card {
             Layout.fillWidth: true
-            RowLayout {
+            ColumnLayout {
                 anchors.fill: parent
                 spacing: 14
-                Icon { name: "alert"; size: 22; stroke: 2; color: Theme.warning; Layout.alignment: Qt.AlignTop }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: qsTr("Original XMB · PSP-1000 · 6.61")
+                        color: Theme.text
+                        font.pixelSize: Theme.titleSize
+                        font.weight: Font.Bold
+                        Layout.fillWidth: true
+                    }
+                    AppButton {
+                        text: qsTr("Choose flash0")
+                        iconName: "folder"
+                        available: !Launcher.jobRunning
+                        onClicked: flashDialog.open()
+                    }
+                }
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("The original XMB is not functional yet. Booting the authentic firmware and its XMB remains a project goal; this launcher only manages files and never imitates the XMB. Games start by direct boot from their UMD image.")
-                    color: Theme.text
+                    text: qsTr("Choose an extracted flash0 (F0). Prepare once per UMD or version. Only discs already imported with psp.py import are listed. Sessions last up to one hour.")
+                    color: Theme.textMuted
                     font.pixelSize: Theme.bodySize - 1
                     wrapMode: Text.WordWrap
                     lineHeight: 1.2
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: Launcher.xmb.flash.length > 0
+                    text: Launcher.xmb.flash + "\n" + qsTr("CLI data: %1").arg(Launcher.xmb.data)
+                    textFormat: Text.PlainText
+                    font.family: Launcher.monoFamily
+                    font.pixelSize: Theme.captionSize
+                    color: Theme.textMuted
+                    wrapMode: Text.WrapAnywhere
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 120
+                        enabled: !Launcher.jobRunning
+                        model: [{id: "xmb:", title: qsTr("No UMD")}, ...Launcher.xmb.discs]
+                        textRole: "title"
+                        valueRole: "id"
+                        currentIndex: model.findIndex(d => d.id === page.bootId)
+                        onActivated: index => page.bootId = model[index].id
+                    }
+                    AppButton {
+                        text: qsTr("Prepare")
+                        available: !!page.bootActions.canPrepare
+                        reason: Theme.tr(page.bootActions.reason || "")
+                        onClicked: Launcher.prepare(page.bootId)
+                    }
+                    AppButton {
+                        text: qsTr("Start XMB")
+                        iconName: "play"
+                        variant: "primary"
+                        available: !!page.bootActions.canPlay
+                        reason: Theme.tr(page.bootActions.reason || "")
+                        onClicked: Launcher.play(page.bootId)
+                    }
+                }
+                RowLayout {
+                    AppSwitch {
+                        checked: Launcher.sessionSettings.xmbPersistent
+                        enabled: !Launcher.jobRunning
+                        onToggled: Launcher.setSessionSetting("xmbPersistent", checked)
+                    }
+                    Text {
+                        color: Theme.text
+                        text: qsTr("Keep XMB settings and saves in this console profile")
+                        font.pixelSize: Theme.bodySize - 1
+                    }
                 }
             }
         }
@@ -94,7 +170,7 @@ Flickable {
                                 }
                                 Badge {
                                     readonly property bool optional: !slotCard.modelData.ready && slotCard.modelData.optional === true
-                                    text: slotCard.modelData.ready ? qsTr("Installed") : optional ? qsTr("Optional") : qsTr("Missing")
+                                    text: slotCard.modelData.ready ? qsTr("Identified") : optional ? qsTr("Optional") : qsTr("Missing")
                                     tone: slotCard.modelData.ready ? Theme.success : optional ? Theme.textMuted : Theme.warning
                                     iconName: slotCard.modelData.ready ? "check-circle" : optional ? "info" : "alert"
                                 }
@@ -117,7 +193,7 @@ Flickable {
                         }
                     }
 
-                    // Files found for this role; the selected one is used for Prepare and Play.
+                    // Read-only update packages are separate from the extracted flash.
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 8

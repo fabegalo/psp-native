@@ -57,6 +57,7 @@ class Launcher : public QObject {
     Q_PROPERTY(int attentionCount READ attentionCount NOTIFY revisionChanged)
     Q_PROPERTY(int favoriteCount READ favoriteCount NOTIFY revisionChanged)
     Q_PROPERTY(QVariantList firmwareSlots READ firmwareSlots NOTIFY revisionChanged)
+    Q_PROPERTY(QVariantMap xmb READ xmb NOTIFY revisionChanged)
     Q_PROPERTY(bool firmwareReady READ firmwareReady NOTIFY revisionChanged)
     Q_PROPERTY(QVariantMap lastPlayed READ lastPlayed NOTIFY revisionChanged)
     Q_PROPERTY(QVariantMap toolchain READ toolchain NOTIFY toolchainChanged)
@@ -128,6 +129,8 @@ public:
     int attentionCount() const;
     int favoriteCount() const;
     QVariantList firmwareSlots() const;
+    QVariantMap xmb() const;
+    Q_INVOKABLE void setXmbFlash(const QUrl& folder);
     bool firmwareReady() const;
     QVariantMap lastPlayed() const;
     QVariantMap toolchain() const;
@@ -238,6 +241,7 @@ private:
     void finish_probe_batch(const QStringList& batch, const QString& failure);
     void refresh_files();
     bool start_job(const QString& id, const QString& mode);
+    QString xmb_data() const;
     void on_job_output();
     void on_job_finished(int code, QProcess::ExitStatus status);
     void kill_tree(bool force);

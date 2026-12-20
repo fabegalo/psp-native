@@ -85,7 +85,7 @@ QtObject {
     }
     function reasonText(code, arg) {
         switch (code) {
-        case "firmware-not-bootable": return qsTr("PSP system software %1. It is kept read-only; booting the original firmware and XMB is not functional yet.").arg(arg)
+        case "firmware-not-bootable": return qsTr("PSP update %1. Select the extracted flash0 folder in Firmware to boot the XMB.").arg(arg)
         case "encrypted-executable": return qsTr("The game's boot module is encrypted. Offline preparation requires the separately installed pspdecrypt 1.0 tool; see the README.")
         case "no-boot-module": return qsTr("No boot module (EBOOT.BIN or BOOT.BIN) was found in this image.")
         }

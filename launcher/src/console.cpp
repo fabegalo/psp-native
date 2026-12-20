@@ -1,5 +1,4 @@
-// PlayStation Portable, driven through scripts/psp.py prepare|play. Games boot directly
-// from the user's UMD image; the original firmware/XMB is identified but does not boot yet.
+// Direct UMD boot and original XMB sessions both use scripts/psp.py.
 #include "console.hpp"
 
 #include <QDir>
@@ -28,6 +27,8 @@ const QVariantMap kSessionDefaults{{QStringLiteral("model"), QStringLiteral("psp
                                    {QStringLiteral("scale"), 2},
                                    {QStringLiteral("volume"), 100},
                                    {QStringLiteral("captures"), false},
+                                   {QStringLiteral("xmbPersistent"), true},
+                                   {QStringLiteral("xmbSeconds"), 3600},
                                    {QStringLiteral("optimization"), QStringLiteral("auto")},
                                    {QStringLiteral("jobs"), QStringLiteral("auto")}};
 } // namespace
@@ -104,7 +105,7 @@ QVariantList models() {
                            {QStringLiteral("functional"), functional}, {QStringLiteral("note"), QString::fromUtf8(note)}};
     };
     return {model("psp-1000", "PSP-1000", "32 MiB", "UMD · Memory Stick PRO Duo", true,
-                  "Direct game boot measured with LEGO Batman on Windows x64; the original XMB does not boot yet."),
+                  "Direct UMD boot and original 6.61 XMB on Windows x64."),
             model("psp-2000", "PSP-2000", "64 MiB", "UMD · Memory Stick PRO Duo", false, "Revised memory and cache use; not implemented."),
             model("psp-3000", "PSP-3000", "64 MiB", "UMD · Memory Stick PRO Duo · microphone", false, "Generation-specific firmware modules; not implemented."),
             model("psp-go", "PSP Go (N1000)", "64 MiB", "16 GB internal storage · Memory Stick Micro M2", false, "No UMD; ef0:/ storage; not implemented."),
@@ -134,7 +135,8 @@ bool session_setting_valid(const QString& key, const QVariant& value) {
     if (key == QLatin1String("rasterMemory")) return text == QLatin1String("direct") || text == QLatin1String("checked");
     if (key == QLatin1String("scale")) return number >= 1 && number <= 4;
     if (key == QLatin1String("volume")) return value.canConvert<int>() && number >= 0 && number <= 100;
-    if (key == QLatin1String("captures")) return value.typeId() == QMetaType::Bool;
+    if (key == QLatin1String("captures") || key == QLatin1String("xmbPersistent")) return value.typeId() == QMetaType::Bool;
+    if (key == QLatin1String("xmbSeconds")) return number >= 1 && number <= 3600;
     if (key == QLatin1String("optimization")) return text == QLatin1String("auto") || text == QLatin1String("release") || text == QLatin1String("diagnostic");
     if (key == QLatin1String("jobs")) return text == QLatin1String("auto") || (number >= 1 && number <= 16);
     return false;
@@ -160,11 +162,9 @@ QVariantList firmware_slots(const QVector<Entry>& entries, const QVariantMap& ac
         {QStringLiteral("title"), QStringLiteral("PSP system software update")},
         {QStringLiteral("icon"), QStringLiteral("chip")},
         {QStringLiteral("description"),
-         QStringLiteral("An official system update package (EBOOT.PBP with DATA.PSAR) for your own PSP model. psp-native "
-                        "identifies it and keeps it read-only. Extracting and booting the original firmware and XMB is not "
-                        "functional yet, so games start by direct boot and do not need it.")},
+         QStringLiteral("Update packages are identified read-only. Use an extracted flash0 folder to start the XMB.")},
         {QStringLiteral("expected"), QStringLiteral("EBOOT.PBP · DATA.PSAR")},
-        {QStringLiteral("requiredFor"), QStringLiteral("The original XMB (not functional yet)")},
+        {QStringLiteral("requiredFor"), QStringLiteral("Package identification")},
         {QStringLiteral("folder"), QDir::toNativeSeparators(QDir(root).filePath(QStringLiteral("content/firmware")))},
         {QStringLiteral("ready"), update != nullptr},
         {QStringLiteral("optional"), true},
@@ -174,14 +174,43 @@ QVariantList firmware_slots(const QVector<Entry>& entries, const QVariantMap& ac
     }};
 }
 
-Command command(const Entry& entry, const QString& mode, const QVector<Entry>&, const QVariantMap&, const QJsonObject& settings,
-                const QString& root) {
-    if (entry.kind != QLatin1String("game") || !entry.ready()) return {{}, QStringLiteral("This game cannot be prepared")};
+// This is only a menu filter. psp.py validates the ISO, catalogued module and PRX receipts at launch.
+bool catalogued_umd(const Entry& entry, const QString& data) {
+    static const QRegularExpression digest(QStringLiteral("^[a-fA-F0-9]{64}$"));
+    return entry.kind == QLatin1String("game") && entry.system == QLatin1String("psp") &&
+           (entry.ready() || (entry.status == QLatin1String("unsupported") && entry.reasonCode == QLatin1String("encrypted-executable"))) &&
+           QFileInfo(entry.path).suffix().compare(QLatin1String("iso"), Qt::CaseInsensitive) == 0 &&
+           digest.match(entry.sha256).hasMatch() && QFileInfo(QDir(data).filePath(QStringLiteral("catalog/%1.json").arg(entry.sha256))).isFile();
+}
+
+Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonObject& settings,
+                const QString& root, const QString& data) {
+    const QString flash = settings.value(QStringLiteral("xmbFlash")).toString();
+    if (xmb) {
+        if (!QDir::isAbsolutePath(flash) || !QFileInfo(QDir(flash).filePath(QStringLiteral("vsh/module/vshmain.prx"))).isFile() ||
+            !QFileInfo(QDir(flash).filePath(QStringLiteral("kd/registry.prx"))).isFile())
+            return {{}, QStringLiteral("Choose an extracted PSP-1000 6.61 flash0 folder")};
+        if (entry && (!catalogued_umd(*entry, data) || !QFileInfo(entry->path).isFile()))
+            return {{}, QStringLiteral("The UMD or its offline catalog is missing")};
+    } else if (!entry || entry->kind != QLatin1String("game") || !entry->ready()) {
+        return {{}, QStringLiteral("This game cannot be prepared")};
+    }
     const auto session = session_settings(settings);
     if (!model_functional(session.value(QStringLiteral("model")).toString()))
         return {{}, QStringLiteral("The selected PSP model is not implemented yet")};
-    QStringList args{QDir(root).filePath(QStringLiteral("scripts/psp.py")), mode, entry.path,
-                     QStringLiteral("--optimization"), session.value(QStringLiteral("optimization")).toString()};
+    QStringList args{QDir(root).filePath(QStringLiteral("scripts/psp.py"))};
+    if (xmb) {
+        args << (mode == QLatin1String("play") ? QStringLiteral("check-prx") : QStringLiteral("prepare-prx"))
+             << flash << QStringLiteral("--vsh-set");
+        if (entry) args << QStringLiteral("--umd") << entry->path;
+        if (mode == QLatin1String("play")) {
+            args << QStringLiteral("--start-vsh") << QStringLiteral("--seconds") << session.value(QStringLiteral("xmbSeconds")).toString();
+            if (session.value(QStringLiteral("xmbPersistent")).toBool()) args << QStringLiteral("--console-state");
+        }
+    } else {
+        args << mode << entry->path;
+    }
+    args << QStringLiteral("--optimization") << session.value(QStringLiteral("optimization")).toString();
     const QString jobs = session.value(QStringLiteral("jobs")).toString();
     if (jobs != QLatin1String("auto")) args << QStringLiteral("--jobs") << jobs;
     if (mode == QLatin1String("play")) {
@@ -211,6 +240,7 @@ QString initial_stage(const QString& mode) {
 
 // The CLI announces each step as "Stage: <name>"; Ninja prints [n/m] while compiling.
 QString stage(const QString& line, const QString& mode) {
+    if (line.startsWith(QLatin1String("Running original VSH threads"))) return QStringLiteral("Running");
     if (line.startsWith(QLatin1String("Stage: "))) return line.mid(7).trimmed();
     if (line.startsWith(QLatin1String("Reusing verified AOT library"))) return QStringLiteral("Reusing the prepared code");
     if (line.startsWith(QLatin1String("Prepared:")))

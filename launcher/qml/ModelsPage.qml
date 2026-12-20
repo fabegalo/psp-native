@@ -86,7 +86,7 @@ Flickable {
 
         Text {
             Layout.fillWidth: true
-            text: qsTr("Games boot directly from their UMD image on the selected model. The original firmware and XMB are a project goal but do not boot yet.")
+            text: qsTr("Use the library for direct UMD boot or Firmware for the original PSP-1000 XMB.")
             color: Theme.textFaint
             font.pixelSize: Theme.captionSize + 1
             wrapMode: Text.WordWrap

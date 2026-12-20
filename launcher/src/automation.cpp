@@ -1,5 +1,6 @@
 #include "automation.hpp"
 
+#include "console.hpp"
 #include "entry_model.hpp"
 #include "launcher.hpp"
 
@@ -15,6 +16,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTextStream>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
 
@@ -141,6 +143,45 @@ void Automation::check_saves() {
         fail(QStringLiteral("session settings: validation"));
     launcher_.resetSessionSettings();
     if (launcher_.sessionSettings().value(QStringLiteral("ge")) != QStringLiteral("thread")) fail(QStringLiteral("session settings: reset"));
+    // No commercial content or compiler is needed to check the CLI boundary.
+    QTemporaryDir fixture(QDir(launcher_.dataDir()).filePath(QStringLiteral("xmb-test-XXXXXX")));
+    if (!fixture.isValid()) return fail(QStringLiteral("XMB: temporary directory"));
+    const QDir data(fixture.path());
+    const QString flash = data.filePath(QStringLiteral("test flash0"));
+    Entry disc;
+    disc.system = QStringLiteral("psp");
+    disc.path = data.filePath(QStringLiteral("test game.iso"));
+    disc.sha256 = QString(64, QLatin1Char('a'));
+    disc.status = QStringLiteral("unsupported");
+    disc.reasonCode = QStringLiteral("encrypted-executable");
+    QJsonObject settings{{QStringLiteral("xmbFlash"), flash},
+                         {QStringLiteral("controls"), QJsonObject{{QStringLiteral("keys"), QJsonObject{{QStringLiteral("Home"), 72}}}}},
+                         {QStringLiteral("session"), QJsonObject{{QStringLiteral("volume"), 0}, {QStringLiteral("lanes"), 4}}}};
+    const auto request = [&](const Entry* e, const char* mode, bool xmb = true) {
+        return console::command(e, QString::fromLatin1(mode), xmb, settings, fixture.path(), fixture.path());
+    };
+    if (request(nullptr, "play").error.isEmpty()) fail(QStringLiteral("XMB: accepted missing flash"));
+    if (!put(flash + QStringLiteral("/kd/registry.prx"), "prx") || !put(flash + QStringLiteral("/vsh/module/vshmain.prx"), "prx") ||
+        !put(disc.path, "iso")) return fail(QStringLiteral("XMB: fixture"));
+    const auto empty = request(nullptr, "play");
+    if (!empty.error.isEmpty() || empty.arguments.contains(QStringLiteral("--umd")) || request(&disc, "play").error.isEmpty())
+        fail(QStringLiteral("XMB: empty drive or missing offline import"));
+    if (!put(data.filePath(QStringLiteral("catalog/%1.json").arg(disc.sha256)), "{}")) return fail(QStringLiteral("XMB: catalog"));
+    const auto prep = request(&disc, "prepare").arguments;
+    const auto play = request(&disc, "play").arguments;
+    if (prep.value(1) != QStringLiteral("prepare-prx") || prep.value(2) != flash || !prep.contains(QStringLiteral("--vsh-set")) ||
+        !prep.contains(disc.path) || prep.contains(QStringLiteral("--start-vsh")) || prep.contains(QStringLiteral("--console-state")) ||
+        play.value(1) != QStringLiteral("check-prx") || !play.contains(QStringLiteral("--start-vsh")) ||
+        !play.contains(QStringLiteral("--console-state")) || !play.contains(QStringLiteral("--vsh-set")) ||
+        !play.join(' ').contains(QStringLiteral("--umd ") + disc.path) || !play.join(' ').contains(QStringLiteral("--seconds 3600")) ||
+        !play.join(' ').contains(QStringLiteral("--volume 0")) || !play.join(' ').contains(QStringLiteral("--lanes 4")) ||
+        !play.join(' ').contains(QStringLiteral("Home=72")) || request(&disc, "play", false).error.isEmpty())
+        fail(QStringLiteral("XMB: offline preparation, controls or direct-boot gate"));
+    disc.status = QStringLiteral("ready");
+    const auto direct = request(&disc, "play", false).arguments;
+    if (direct.value(1) != QStringLiteral("play") || direct.value(2) != disc.path || direct.contains(QStringLiteral("--vsh-set")))
+        fail(QStringLiteral("XMB: direct boot changed"));
+    out() << "automation: original XMB and direct boot commands ok" << Qt::endl;
     out() << "automation: saves, controls and session settings ok" << Qt::endl;
 }
 
@@ -192,6 +233,10 @@ void Automation::run_job() {
     if (options_.job_id.isEmpty()) return finish();
     const QString id = options_.job_id;
     options_.job_id.clear();
+    if (id.startsWith(QLatin1String("xmb:"))) {
+        out() << "automation: XMB discs " << launcher_.xmb().value(QStringLiteral("discs")).toList().size()
+              << ", build tools " << launcher_.toolchain().value(QStringLiteral("buildReady")).toBool() << Qt::endl;
+    }
     const bool started = options_.job_mode == QLatin1String("play") ? launcher_.play(id) : launcher_.prepare(id);
     if (!started) {
         fail(QStringLiteral("job refused: ") + launcher_.actions(id).value(QStringLiteral("reason")).toString());
@@ -203,6 +248,14 @@ void Automation::run_job() {
     if (window) QMetaObject::invokeMethod(window, "automationShow", Q_RETURN_ARG(QVariant, ok), Q_ARG(QVariant, QStringLiteral("job")));
     QTimer::singleShot(4000, this, [this] { capture(QStringLiteral("job-running")); });
     wait_idle([this] {
+        if (launcher_.jobEntryId().startsWith(QLatin1String("xmb:"))) {
+            const QString log = launcher_.jobLog()->text();
+            out() << "automation: XMB reused " << log.count(QLatin1String("Reusing identical PRX build inputs:")) << " PRX inputs" << Qt::endl;
+            for (const QString& line : log.split(QLatin1Char('\n')))
+                if (line.startsWith(QLatin1String("Running original VSH")) || line.startsWith(QLatin1String("Display nonzero frames=")) ||
+                    line.startsWith(QLatin1String("UMD inserted:")) || line.startsWith(QLatin1String("Blocked:")))
+                    out() << line << Qt::endl;
+        }
         out() << "automation: job " << launcher_.jobState() << ": " << launcher_.jobMessage() << Qt::endl;
         capture(QStringLiteral("job-finished"));
         if (launcher_.jobState() == QLatin1String("failed")) fail(QStringLiteral("job failed"));

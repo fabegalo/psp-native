@@ -44,6 +44,12 @@ session options (`--seconds` limits a measured run; `--ge sync`, `--lanes`, `--c
 `scripts/package.py` stages a release package outside the source tree and
 `scripts/verify_package.py` checks one; see [release process](docs/testing.md#release-packages).
 
+For the original PSP-1000 XMB, use **Firmware → Choose flash0** and select your
+extracted 6.61 folder containing `kd` and `vsh`. Check the displayed CLI data folder.
+Choose **No UMD** or a library ISO already imported there with `python scripts/psp.py import your-game.iso`.
+Select **Prepare** after a disc or version change, then **Start XMB**. Sessions last
+up to one hour. XMB settings and saves use `state/console` unless you disable persistence.
+
 For automated original-menu navigation, set `PSP_NATIVE_INPUT_FILE` before starting
 the session. The opt-in controller adapter accepts timed PSP button/analog holds
 without desktop focus; normal keyboard/gamepad input resumes when the hold expires.

@@ -1,6 +1,8 @@
 #include "toolchain.hpp"
 
+#include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
@@ -150,6 +152,23 @@ Toolchain detect_toolchain(const QString& python_override, const QString& dev_en
 #endif
     // A release package carries pinned CMake and Ninja (and Python on Windows); they come first.
     QStringList path = result.environment.value(QStringLiteral("PATH")).split(QDir::listSeparator(), Qt::SkipEmptyParts);
+#ifdef Q_OS_WIN
+    // Development launchers built with Ninja can reuse the tools recorded beside
+    // this executable. Never search user content or change the system PATH.
+    QFile cache(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("CMakeCache.txt")));
+    if (dev_environment != QLatin1String("inherit") && !QFileInfo::exists(QDir(root).filePath(QStringLiteral("package-manifest.json"))) &&
+        cache.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        while (!cache.atEnd()) {
+            const QByteArray line = cache.readLine().trimmed();
+            const QString name = line.startsWith("CMAKE_COMMAND:INTERNAL=") ? QStringLiteral("cmake")
+                               : line.startsWith("CMAKE_MAKE_PROGRAM:FILEPATH=") ? QStringLiteral("ninja") : QString();
+            if (name.isEmpty() || !find(name, result.environment).isEmpty()) continue;
+            const QFileInfo tool(QString::fromUtf8(line.mid(line.indexOf('=') + 1)));
+            if (tool.isAbsolute() && tool.isFile() && tool.fileName().toLower() == name + QStringLiteral(".exe"))
+                path.append(QDir::toNativeSeparators(tool.absolutePath()));
+        }
+    }
+#endif
     for (const auto& relative : {QStringLiteral("tools"), QStringLiteral("tools/cmake/bin")}) {
         const QString dir = QDir(root).filePath(relative);
         if (QFileInfo(dir).isDir()) path.prepend(QDir::toNativeSeparators(dir));
