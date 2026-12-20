@@ -1,0 +1,21 @@
+# Opt-in host integration. Use CMAKE_PROJECT_psp_native_INCLUDE so configuring
+# the Windows host does not change the CMake input of offline PRX generation.
+function(psp_attach_achievements)
+    if(NOT WIN32 OR NOT NativeAchievements_DIR)
+        return()
+    endif()
+    find_package(NativeAchievements CONFIG REQUIRED NO_DEFAULT_PATH)
+    configure_file("${NativeAchievements_DIR}/LICENSE-rcheevos.txt" LICENSE-rcheevos.txt COPYONLY)
+    if(TARGET psp-aot-check)
+        native_achievements_attach(psp-aot-check tests/aot_module_tests.cpp)
+    endif()
+    if(TARGET psp-session)
+        native_achievements_attach(psp-session src/session_main.cpp)
+    endif()
+    add_executable(psp_achievements_tests tests/achievements_tests.cpp)
+    target_link_libraries(psp_achievements_tests PRIVATE psp_runtime)
+    native_achievements_attach(psp_achievements_tests tests/achievements_tests.cpp)
+    add_test(NAME psp_achievements COMMAND psp_achievements_tests)
+endfunction()
+
+cmake_language(DEFER CALL psp_attach_achievements)

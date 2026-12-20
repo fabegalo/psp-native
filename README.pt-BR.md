@@ -34,6 +34,11 @@ ctest --test-dir build -C Release --output-on-failure
 python scripts/psp.py play content/games/seu-jogo.iso
 ```
 
+[SDK opcional do RetroAchievements](https://github.com/fabegalo/ps2-native/tree/6b54665d69bfaf8d7f33fbc2d7c097aa05721391/integrations/retroachievements) (Windows x64 Release). Configure o launcher e a compilação Ninja da sessão com
+`-DNativeAchievements_DIR=<SDK>`, acrescentando `"-DCMAKE_PROJECT_psp_native_INCLUDE=$PWD/scripts/achievements.cmake"` à compilação da sessão.
+Entre em **Configurações → RetroAchievements → Conta** para jogar no modo casual com ISOs originais compatíveis.
+A XMB, os testes com tempo limitado e os comandos automatizados ficam offline. Saia da conta para desativar.
+
 `scripts/psp.py` (`identify`, `import`, `prepare`, `play`) é a mesma automação usada pelo
 launcher; as preparações usam uma build Ninja própria em `.local/build`. Coloque jogos em
 `content/games`, homebrews em `content/homebrew` e firmware em `content/firmware`; essas

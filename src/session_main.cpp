@@ -10,6 +10,7 @@
 #include "psp_controls.hpp"
 #include "psp_ge.hpp"
 #include "psp_display.hpp"
+#include "psp_achievements.hpp"
 #include "psprecomp/common.hpp"
 #include "psprecomp/elf32.hpp"
 #include "psprecomp/runtime.hpp"
@@ -132,6 +133,9 @@ int wmain(int argc, wchar_t** argv) {
         const auto session_start=std::chrono::steady_clock::now();auto last_perf=perf_sample(session_start);
         // PSP_NATIVE_HLE_COUNTS prints the most frequent HLE imports of each Perf second.
         const bool hle_counts=std::getenv("PSP_NATIVE_HLE_COUNTS")!=nullptr;std::vector<std::uint64_t> last_hle_calls,last_idle_waits;std::array<std::uint64_t,8> last_channel_pcm{};
+#if __has_include(<native_achievements.hpp>)
+        pspnative::GameAchievements<> achievements;
+#endif
         kernel.pump=[&]{
             pspnative::CostScope host_cost(pspnative::Cost::Host);
             window.pump();
@@ -139,6 +143,9 @@ int wmain(int argc, wchar_t** argv) {
                 ge.toggle_parallel();std::cout<<"GE parallel="<<ge.parallel_enabled()<<" lists="<<ge.completed_lists<<" ge_ns="<<ge.pump_nanoseconds<<'\n';
             }
             audio.pump();storage->pump();controller.pump();ge.pump();display.pump();devices.pump();const auto now=std::chrono::steady_clock::now();
+#if __has_include(<native_achievements.hpp>)
+            achievements.pump(display.presentations,machine.memory());
+#endif
             if(now-last_perf.at>=std::chrono::seconds(1)){
                 const auto sample=perf_sample(now);const double wall=std::chrono::duration<double,std::milli>(sample.at-last_perf.at).count();
                 PROCESS_MEMORY_COUNTERS memory{};K32GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory));
@@ -185,6 +192,9 @@ int wmain(int argc, wchar_t** argv) {
         };
         deadline=seconds?std::chrono::steady_clock::now()+std::chrono::seconds(seconds):std::chrono::steady_clock::time_point::max();
         kernel.boot(image.runtime_entry(pspnative::module_load_base),argument);
+#if __has_include(<native_achievements.hpp>)
+        if(disc && disc->container()=="iso9660")achievements.start(argv[2],seconds,display.presentations);
+#endif
         std::cout << "Executing original module " << info->name << " entry=" << psprecomp::hex32(image.runtime_entry(pspnative::module_load_base)) << '\n';
         auto capture=[&]{if(captures&&display.nonzero_frames)try{window.capture(capture_root);}catch(const std::exception& error){std::cerr<<"Frame capture: "<<error.what()<<'\n';}};
         auto report=[&]{

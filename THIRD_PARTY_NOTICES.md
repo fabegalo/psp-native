@@ -5,6 +5,9 @@ root core is fetched locally by bootstrap and linked by the offline tools and
 prepared modules. Its notice is retained in [licenses/PSPRecomp-MIT.txt](licenses/PSPRecomp-MIT.txt).
 No game profile, firmware, game, key, save or proprietary generated corpus is distributed.
 
+The optional Windows RetroAchievements integration links [rcheevos](https://github.com/RetroAchievements/rcheevos/tree/v12.5.0)
+(MIT). Keep the SDK's LICENSE-rcheevos.txt with any linked binaries.
+
 A4 was approved on 2026-12-07. The separate, replaceable `psp_atrac` DLL contains
 the explicitly LGPL-2.1-or-later ATRAC3/ATRAC3+ decoder files listed and hashed in
 deps.lock.json. Their original copyright/license headers remain intact. Full license:

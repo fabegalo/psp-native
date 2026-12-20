@@ -19,6 +19,7 @@
 #include "host_window.hpp"
 #include "psp_controls.hpp"
 #include "psp_display.hpp"
+#include "psp_achievements.hpp"
 #include "verified_exchange.hpp"
 #define NOMINMAX
 #include <windows.h>
@@ -124,7 +125,13 @@ int main(int argc,char** argv){
         std::optional<HostWindow> host_window;
 #endif
         std::optional<Content> drive;
-        if(const char* umd=vsh?std::getenv("PSP_NATIVE_VSH_UMD"):nullptr)drive.emplace(std::filesystem::path(umd));
+#ifdef _WIN32
+        const auto* umd=vsh?_wgetenv(L"PSP_NATIVE_VSH_UMD"):nullptr;
+#else
+        const auto* umd=vsh?std::getenv("PSP_NATIVE_VSH_UMD"):nullptr;
+#endif
+        const auto disc_path=umd?std::filesystem::path(umd):std::filesystem::path{};
+        if(umd)drive.emplace(disc_path);
         std::optional<Kernel::LoadExecRequest> pending_exec;
         std::vector<std::uint8_t> vshmain_arguments,carried_game_info;
         // One host deadline spans all LoadExec generations. An interactive session opts out explicitly.
@@ -243,9 +250,15 @@ int main(int argc,char** argv){
             std::chrono::steady_clock::time_point last_flip{};std::vector<ControllerServices::Press> open_presses;
             // Per-second host cost of the machine thread and the GE thread, as in psp-session's Perf line.
             auto last_costs=CostClock::instance().snapshot();auto last_ge_costs=ge.thread_costs();
+#if __has_include(<native_achievements.hpp>)
+            GameAchievements<> achievements;
+#endif
             // HOME reaches the original impose driver through ctrl's special-button callbacks.
             const std::function<void()> game_pump=[&]{
                 window.pump();audio.pump();storage.pump();controller.pump();ge.pump();display.pump();devices.pump();
+#if __has_include(<native_achievements.hpp>)
+                achievements.pump(display.presentations,runtime.memory());
+#endif
                 kernel.host_busy=ge.busy();
                 (void)window.take_home();
                 if(window.closing())runtime.stop("Host requested close");
@@ -304,6 +317,9 @@ int main(int argc,char** argv){
             }
             kernel.pump=game_pump;
             kernel.boot(modules.entry(main),arguments);
+#if __has_include(<native_achievements.hpp>)
+            if(drive->container()=="iso9660")achievements.start(disc_path,session_seconds,display.presentations);
+#endif
             std::cout<<"Booting game entry "<<psprecomp::hex32(modules.entry(main))<<std::endl;
             do{runtime.run(runtime.cpu().pc,UINT64_MAX);}while(modules.service_request());
             ge.drain();

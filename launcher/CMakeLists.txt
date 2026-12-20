@@ -51,6 +51,11 @@ target_compile_definitions(psp-native PRIVATE
   LAUNCHER_VERSION="${PSP_NATIVE_VERSION}"
   LAUNCHER_PROJECT_ROOT="${LAUNCHER_PROJECT_ROOT}")
 target_include_directories(psp-native PRIVATE src)
+if(WIN32 AND NativeAchievements_DIR)
+  find_package(NativeAchievements CONFIG REQUIRED NO_DEFAULT_PATH)
+  native_achievements_attach(psp-native src/main.cpp)
+  configure_file("${NativeAchievements_DIR}/LICENSE-rcheevos.txt" LICENSE-rcheevos.txt COPYONLY)
+endif()
 target_link_libraries(psp-native PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
 if(MSVC)
   target_compile_options(psp-native PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)

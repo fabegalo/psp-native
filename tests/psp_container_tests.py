@@ -16,6 +16,31 @@ import psp
 
 
 class Containers(unittest.TestCase):
+    def test_achievements_only_affect_direct_session_identity(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(psp, 'BUILD', Path(temp)):
+            sdk = Path(temp) / 'optional sdk'
+            cache = psp.BUILD / 'CMakeCache.txt'
+            self.assertIsNone(psp.achievements_sdk())
+            config = f'NativeAchievements_DIR:PATH={sdk}\n'
+            cache.write_text(config, encoding='utf8')
+            self.assertIsNone(psp.achievements_sdk())
+            config += f'CMAKE_PROJECT_psp_native_INCLUDE:FILEPATH={psp.ROOT}/scripts/achievements.cmake\n'
+            cache.write_text(config, encoding='utf8')
+            self.assertEqual(psp.achievements_sdk(), sdk)
+            with self.assertRaises(FileNotFoundError):
+                psp.achievements_inputs(sdk)
+            for name in ('native_achievements.hpp', 'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt',
+                         'NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
+                         'cmake/NativeAchievementsTargets-release.cmake'):
+                path = sdk / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'fixture')
+            before = psp.achievements_inputs(sdk)
+            (sdk / 'lib/NativeAchievements.lib').write_bytes(b'new')
+            self.assertNotEqual(before, psp.achievements_inputs(sdk))
+            cache.write_text('', encoding='utf8')
+            self.assertIsNone(psp.achievements_sdk())
+
     def test_direct_session_defaults(self):
         with patch.object(sys, 'argv', ['psp.py', 'play', 'game.iso']), \
                 patch.object(psp, 'play', side_effect=psp.session_environment), \

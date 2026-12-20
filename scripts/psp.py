@@ -427,6 +427,28 @@ def prepare_library(cmake, module, module_sha, optimization, load_base, jobs, so
     return work, True
 
 
+def achievements_sdk():
+    """The optional host SDK changes the direct session, never a prepared module."""
+    cache = BUILD / 'CMakeCache.txt'
+    if not cache.is_file():
+        return None
+    options = dict(re.findall(r'^(NativeAchievements_DIR|CMAKE_PROJECT_psp_native_INCLUDE):[^=\n]+=(.*)$',
+                              cache.read_text(encoding='utf8', errors='replace'), re.MULTILINE))
+    sdk = options.get('NativeAchievements_DIR')
+    hook = options.get('CMAKE_PROJECT_psp_native_INCLUDE')
+    if not sdk or not hook or Path(hook).resolve() != (ROOT / 'scripts/achievements.cmake').resolve():
+        return None
+    return Path(sdk)
+
+
+def achievements_inputs(sdk):
+    sources = ['native_achievements.hpp', 'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt',
+               'NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
+               'cmake/NativeAchievementsTargets-release.cmake']
+    return dict(hook=sha_file(ROOT / 'scripts/achievements.cmake'),
+                sdk={name: sha_file(sdk / name) for name in sources})
+
+
 def install_session(cmake, library, jobs, fresh, source_module_sha=''):
     """The native session binary for one prepared library, reused while its inputs are unchanged."""
     receipt = read_json(library / 'receipt.json')
@@ -436,6 +458,9 @@ def install_session(cmake, library, jobs, fresh, source_module_sha=''):
                     source_module_sha256=source_module_sha)
     if os.environ.get('PSP_NATIVE_VULKAN') == '1':
         identity['vulkan'] = True
+    sdk = achievements_sdk()
+    if sdk:
+        identity['achievements'] = achievements_inputs(sdk)
     key = sha_text(identity)
     directory = LOCAL / 'sessions' / key[:32]
     ledger = directory / 'session.json'
@@ -454,6 +479,10 @@ def install_session(cmake, library, jobs, fresh, source_module_sha=''):
     pending.mkdir(parents=True)
     for name in ('psp-session.exe', 'psp_atrac.dll', 'ATRAC-LGPL-2.1.txt'):
         shutil.copyfile(BUILD / name, pending / name)
+    if sdk:
+        if achievements_inputs(sdk) != identity['achievements']:
+            raise ValueError('RetroAchievements SDK changed during session preparation')
+        shutil.copyfile(sdk / 'LICENSE-rcheevos.txt', pending / 'LICENSE-rcheevos.txt')
     # The C++ runtime of the compiler that built the session, so it starts without a system install.
     redist = os.environ.get('VCToolsRedistDir')
     crts = sorted(Path(redist).glob('x64/Microsoft.VC*.CRT')) if redist else []

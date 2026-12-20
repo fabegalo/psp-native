@@ -34,6 +34,11 @@ ctest --test-dir build -C Release --output-on-failure
 python scripts/psp.py play content/games/your-game.iso
 ```
 
+Optional [RetroAchievements SDK](https://github.com/fabegalo/ps2-native/tree/6b54665d69bfaf8d7f33fbc2d7c097aa05721391/integrations/retroachievements) (Windows x64 Release). Configure the launcher and the session's Ninja build with
+`-DNativeAchievements_DIR=<SDK>`, adding `"-DCMAKE_PROJECT_psp_native_INCLUDE=$PWD/scripts/achievements.cmake"` to the session build.
+Sign in under **Settings → RetroAchievements → Account** for casual play from supported original ISOs.
+The XMB, timed runs and input scripts stay offline. Sign out to disable.
+
 `scripts/psp.py` (`identify`, `import`, `prepare`, `play`) is the same automation the
 launcher drives; preparations use their own Ninja build under `.local/build`. Put local games
 in `content/games`, homebrew in `content/homebrew` and firmware in `content/firmware`; these
