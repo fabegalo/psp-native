@@ -66,6 +66,8 @@ struct AudioServices::State {
         queue.erase(queue.begin(),queue.begin()+count);
         std::fill(output+count,output+frames*2,0);
         stats.padding+=frames-count/2;
+        // WASAPI already applies a non-persistent per-stream gain.
+        if(device)apply_playback_volume({output,count},volume);
         if(device_tap.begin("device"))for(unsigned i=0;i<frames*2;i+=2)device_tap.put(output[i],output[i+1]);
     }
     using Channel=AudioChannel;
@@ -98,7 +100,6 @@ struct AudioServices::State {
         }
         const auto status=waveOutOpen(&device,WAVE_MAPPER,&format,0,0,CALLBACK_NULL);
         if(status!=MMSYSERR_NOERROR)throw psprecomp::Error("Cannot open Windows PCM playback device: "+std::to_string(status));
-        if(volume!=100){const DWORD level=volume*0xFFFFu/100u;waveOutSetVolume(device,level|(level<<16));}
         for(auto& buffer:buffers) {
             buffer.header.lpData=reinterpret_cast<LPSTR>(buffer.pcm.data());buffer.header.dwBufferLength=sizeof(buffer.pcm);
             if(waveOutPrepareHeader(device,&buffer.header,sizeof(WAVEHDR))!=MMSYSERR_NOERROR)throw psprecomp::Error("Cannot prepare Windows PCM buffer");

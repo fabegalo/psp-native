@@ -9,6 +9,17 @@ void require(bool ok,const char* message){if(!ok)throw std::runtime_error(messag
 }
 int main(){try{
     using namespace pspnative;
+    {
+        constexpr std::array<std::int16_t,6> original{-32768,32767,-9,9,0,-1};
+        auto output=original;
+        apply_playback_volume(output,0);
+        require(output==decltype(output){},"Host mute leaked PCM");
+        output=original;
+        apply_playback_volume(output,100);
+        require(output==original,"Muted session affected the next full-volume buffer");
+        apply_playback_volume(output,50);
+        require(output==decltype(output){-16384,16383,-4,4,0,0},"Stereo volume changed sign or clipped");
+    }
     std::array<AudioChannel,8> playing{};
     playing[0].address=4;playing[0].pending=1024;
     require(AudioGrain::due(1451,1,2048,playing)==0&&AudioGrain::due(1452,1,2048,playing)==1,"Early DMA");

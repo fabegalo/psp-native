@@ -2,10 +2,18 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstdint>
+#include <span>
 #include <memory>
 
 namespace pspnative {
+// Attenuate the host copy only. waveOutSetVolume persists channel gains
+// for the application and can silence the next run even after waveOutClose.
+inline void apply_playback_volume(std::span<std::int16_t> pcm,unsigned percent) {
+    if(percent==100)return;
+    if(!percent){std::fill(pcm.begin(),pcm.end(),0);return;}
+    for(auto& sample:pcm)sample=static_cast<std::int16_t>(int(sample)*int(percent)/100);
+}
+
 struct AudioChannel {
     bool reserved{};
     unsigned samples{},format{},pending{},left{32768},right{32768},address{},stride{};
