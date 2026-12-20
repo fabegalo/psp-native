@@ -374,6 +374,11 @@ preparation. The Windows adapter requires an explicit absolute executable path
 and SHA-256 pin. An anonymous mapping carries the guest-supplied key, result
 length and file bytes. No key files, key recovery or unauthenticated reads.
 The local libkirk tool is outside the BSD project and is not distributed.
+The optional reader registration lives under the Windows user's application
+data in `psp-native/tools/pgd-reader.json`. It names a child folder and an
+explicit SHA-256 pin for the installed reader. A game, save, firmware folder
+or alternate console profile cannot supply this registration. Explicit host
+settings take precedence. The host rechecks the executable at use time.
 
 ### A6: GE thread concurrent with the guest CPU
 

@@ -376,12 +376,26 @@ int main(int argc,char** argv) {
                 cpu.gpr[4]=a0;cpu.gpr[5]=a1;cpu.gpr[6]=a2;cpu.gpr[7]=a3;
                 region_machine.invoke_import("sceIdStorage_driver",nid,cpu);require(!region_machine.stopped());return cpu.gpr[2];
             };
+            auto open_psid=[&](const char* library,unsigned address){
+                cpu.gpr[4]=address;
+                region_machine.invoke_import(library,0xC69BEBCE,cpu);
+                require(!region_machine.stopped());
+                return cpu.gpr[2];
+            };
+            constexpr unsigned output=0x08911000;
+            for(unsigned i=0;i<16;++i)memory.store8(output+i,0xA5);
+            require(open_psid("sceOpenPSID",output)==0xC0520002);
+            require(open_psid("sceOpenPSID",0x7ffffff0)==0x80000023);
+            require(open_psid("sceOpenPSID",0x80000000)==0x80000023);
             require(region_devices.idstorage_source()==pspnative::DeviceServices::IdStorageSource::absent);
             bool rejected=false;
             try{region_devices.configure_region("jp");}catch(const std::exception&){rejected=true;}
             require(rejected&&region_devices.idstorage_source()==pspnative::DeviceServices::IdStorageSource::absent);
             region_devices.configure_region("us");
             require(region_devices.idstorage_source()==pspnative::DeviceServices::IdStorageSource::regional&&id_call(0xFEFA40C2,0)==1);
+            require(open_psid("sceOpenPSID",output)==0xC0520002);
+            require(open_psid("sceOpenPSID_driver",output)==0xC0520002);
+            for(unsigned i=0;i<16;++i)require(memory.load8(output+i)==0xA5);
             // chkreg's loader: keys 0x102-0x106 into one buffer (here from the copies too), table at +0xB0.
             std::vector<std::uint8_t> umd,copy;
             for(unsigned i=0;i<5;++i){

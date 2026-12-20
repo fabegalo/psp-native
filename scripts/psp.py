@@ -538,10 +538,41 @@ def session_ending(lines):
     return (failure or ending).strip()
 
 
+def authenticated_reader(env):
+    """Use one explicitly registered, pinned reader across console profiles."""
+    # Never discover executables in the library, firmware, saves or PSP_NATIVE_DATA_DIR.
+    # An explicit override owns the entire pair, including an incomplete configuration.
+    if 'PSP_NATIVE_PGD_TOOL' in env or 'PSP_NATIVE_PGD_SHA256' in env:
+        return
+    tools = user_data() / 'tools'
+    registration = tools / 'pgd-reader.json'
+    try:
+        if (not tools.is_absolute() or not registration.is_file() or registration.stat().st_size > 4096
+                or registration.resolve() != registration):
+            return
+        config = read_json(registration)
+        if not isinstance(config, dict):
+            return
+        folder, pin = config.get('folder'), config.get('sha256')
+        if not isinstance(folder, str) or not re.fullmatch(r'pgd-[a-zA-Z0-9_-]{1,64}', folder):
+            return
+        if not isinstance(pin, str) or not re.fullmatch('[0-9a-f]{64}', pin):
+            return
+        reader = tools / folder / 'pgd-reader.exe'
+        if not reader.is_file() or reader.resolve() != reader or sha_file(reader) != pin:
+            return
+    except (OSError, ValueError, RuntimeError):
+        return  # Optional adapter. The host still refuses reads without authentication.
+    # The host checks the pinned file again at the time of each authenticated read.
+    env.update(PSP_NATIVE_PGD_TOOL=str(reader), PSP_NATIVE_PGD_SHA256=pin)
+
+
 def session_environment(args):
     """Use the same host controls across direct boot and VSH LoadExec generations."""
     env = dict(os.environ, PSP_NATIVE_GE_EXECUTION=args.ge, PSP_NATIVE_RASTER_THREADS=lanes(args.lanes),
                PSP_NATIVE_RASTER_MEMORY=args.raster_memory)
+    if os.name == 'nt':
+        authenticated_reader(env)
     # Existing VSH automation can supply these settings through the environment.
     if args.seconds is not None:
         env['PSP_NATIVE_VSH_SECONDS' if args.start_vsh else 'PSP_NATIVE_SESSION_SECONDS'] = str(args.seconds)

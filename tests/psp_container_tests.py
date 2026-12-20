@@ -41,6 +41,37 @@ class Containers(unittest.TestCase):
             cache.write_text('', encoding='utf8')
             self.assertIsNone(psp.achievements_sdk())
 
+    def test_reader_registration_is_local_pinned_and_independent_of_discs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            user = Path(tmp).resolve() / 'user'
+            tools = user / 'tools'
+            reader = tools / 'pgd-test/pgd-reader.exe'
+            reader.parent.mkdir(parents=True)
+            reader.write_bytes(b'non-executable fixture')
+            pin = psp.sha_file(reader)
+            config = tools / 'pgd-reader.json'
+            with patch.object(psp, 'user_data', return_value=user), patch.object(psp, 'LOCAL', user / 'profile'):
+                env = {}
+                psp.authenticated_reader(env)
+                self.assertEqual(env, {})
+                for folder in ('../pgd-test', str(reader.parent), 'pgd-test/..', 'pgd-missing'):
+                    psp.write_json(config, dict(folder=folder, sha256=pin))
+                    psp.authenticated_reader(env)
+                    self.assertEqual(env, {})
+                config.write_text('broken')
+                psp.authenticated_reader(env)
+                self.assertEqual(env, {})
+                psp.write_json(config, dict(folder=reader.parent.name, sha256=pin))
+                override = {'PSP_NATIVE_PGD_TOOL': 'explicit'}
+                psp.authenticated_reader(override)
+                self.assertEqual(override, {'PSP_NATIVE_PGD_TOOL': 'explicit'})
+                psp.authenticated_reader(env)
+                self.assertEqual(env, dict(PSP_NATIVE_PGD_TOOL=str(reader), PSP_NATIVE_PGD_SHA256=pin))
+                reader.write_bytes(b'changed')
+                env.clear()
+                psp.authenticated_reader(env)
+                self.assertEqual(env, {})
+
     def test_iso_commands_share_vsh_and_never_fall_through_to_direct(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)), \
                 patch.object(psp, 'play') as direct, patch.object(psp, 'prepare') as standalone, \

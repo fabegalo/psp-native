@@ -574,6 +574,23 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     // mediaman+0xEE0 stores the mode and leaves $v0 as the caller had it.
     kernel.bind("sceUmd",0x816E656B,"sceUmdSetSuspendResumeMode",[this]{umd_resume_mode_=kernel_.arg(0);});
     kernel.bind("KDebugForKernel",0xB41E2430,"sceKernelIsDVDMode",[this]{kernel_.result(0);});
+    // 6.61 openpsid+0x2B0 checks both endpoints before reading IdStorage.
+    // At +0x18C and +0x1A8 a failed lookup of both copies of either leaf
+    // returns 0xC0520002. The caller buffer is written only on success.
+    auto open_psid=[this]{
+        const auto out=kernel_.arg(0);
+        if(kernel_.user_level()!=8&&((out|(out+16u))&0x80000000u)){
+            kernel_.result(0x80000023);return;
+        }
+        for(const auto key:{0x101u,0x102u}){
+            if(!idstorage_.contains(key)&&!idstorage_.contains(key+0x20)){
+                kernel_.result(0xC0520002);return;
+            }
+        }
+        throw psprecomp::Error("OpenPSID with original identity data needs verified hardware support");
+    };
+    for(const auto* library:{"sceOpenPSID","sceOpenPSID_driver"})
+        kernel.bind(library,0xC69BEBCE,"sceOpenPSIDGetOpenPSID",open_psid);
     // Without an imported IdStorage the logical console has no factory NAND area: it reports itself
     // unformatted, so certificate/region readers such as chkreg take their original error paths.
     kernel.bind("sceIdStorage_driver",0xFEFA40C2,"sceIdStorageIsFormatted",[this]{kernel_.result(idstorage_.empty()?0:1);});
