@@ -78,18 +78,18 @@ void ControllerServices::pump() {
     const auto movement=std::max(std::abs(int(state.x)-128),std::abs(int(state.y)-128));
     // ctrl+0x4CC: input activity calls sceKernelPowerTick(0), restarting the power idle timers.
     if(state.buttons||(idle_reset_>=0&&movement>=idle_reset_)){if(kernel_.power_tick)kernel_.power_tick(0);kernel_.power_idle_tick=now;}
-    // ctrl+0xD3C masks each sample after the activity check above.
-    const auto raw=state.buttons;
+    // 6.61 ctrl+0xBD0 stores the kernel word. The callbacks at +0xCA8/+0xED8
+    // compare and receive that raw input, before the user mask at +0xD3C.
+    const auto raw=state.buttons|state.special;
     state.buttons=(state.buttons&pass())|forced_;
     // Catch-up samples share the host observation; consuming its tap midway loses it on latest-sample reads.
     while(cycle_?now>=next_:vblank_index(now)>vblank_){samples_.pop_front();if(unread_<64)++unread_;const auto timestamp=cycle_?next_:vblank_time(++vblank_);samples_.push_back({static_cast<unsigned>(timestamp),state,raw});if(cycle_)next_+=cycle_;}
     if(const auto pressed=state.buttons&~previous_buttons_;pressed&&!pending_buttons_){pending_buttons_=pressed;pending_since_=std::chrono::steady_clock::now();}
     previous_buttons_=state.buttons;
-    const auto buttons=state.buttons|state.special;
-    if(buttons!=special_previous_){
-        for(const auto& slot:special_)if(slot.entry&&((buttons^special_previous_)&slot.mask))
-            special_pending_.push_back({slot.entry,buttons,special_previous_,slot.argument,slot.gp});
-        special_previous_=buttons;
+    if(raw!=special_previous_){
+        for(const auto& slot:special_)if(slot.entry&&((raw^special_previous_)&slot.mask))
+            special_pending_.push_back({slot.entry,raw,special_previous_,slot.argument,slot.gp});
+        special_previous_=raw;
     }
     // One handler at a time; the next sample retries while the kernel is busy.
     while(!special_pending_.empty()){

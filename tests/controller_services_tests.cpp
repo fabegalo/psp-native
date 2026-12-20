@@ -122,6 +122,25 @@ int main() {
             // sysmem forwards any type to power's scePowerTick, which rejects none.
             kernel.power_idle_tick=0;runtime.cpu().gpr[4]=5;runtime.invoke_import("sceSuspendForUser",0x090CCB3F,runtime.cpu());
             require(runtime.cpu().gpr[2]==0&&kernel.power_idle_tick>0);
+            // HOME belongs to the kernel input word even when START is masked from the game.
+            constexpr unsigned home=0x10000,start=8,cross=0x4000;
+            require(intercept(start,1)==0);
+            sample(home|start,128);
+            require(window.take_home()&&!window.take_home());
+            require(call(0x3A622550,output,1)==1&&runtime.memory().load32(output+4)==0);
+            auto& cpu=runtime.cpu();
+            cpu.gpr[4]=output;cpu.gpr[5]=1;runtime.invoke_import("sceCtrl_driver",0x2BA616AF,cpu);
+            require(cpu.gpr[2]==1&&runtime.memory().load32(output+4)==(home|start));
+            // The callback sees raw current/previous words. Forcing Cross for the game
+            // must not generate an interrupt or leak into either callback argument.
+            sample(start,128);
+            constexpr unsigned callback=0x08804000;
+            cpu.gpr[4]=0;cpu.gpr[5]=home|cross;cpu.gpr[6]=callback;cpu.gpr[7]=0x5678;
+            runtime.invoke_import("sceCtrl_driver",0xDF53E160,cpu);require(cpu.gpr[2]==0);
+            require(intercept(cross,2)==0);sample(start,128);require(!kernel.in_interrupt());
+            require(call(0x3A622550,output,1)==1&&runtime.memory().load32(output+4)==cross);
+            sample(home|start,128);
+            require(kernel.in_interrupt()&&cpu.pc==callback&&cpu.gpr[4]==(home|start)&&cpu.gpr[5]==start&&cpu.gpr[6]==0x5678);
         }
         cleanup();std::cout<<"Controller threshold state, validation, analog/button idle cancellation and shared power clock passed without a window\n";return 0;
     }catch(const std::exception& error){cleanup();std::cerr<<error.what()<<'\n';return 1;}
