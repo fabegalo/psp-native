@@ -101,6 +101,15 @@ which `psp_media_services` checks there instead of the decoded picture.
 
 ## Controller automation
 
+Both `play` and `check-prx --vsh-set --start-vsh` accept `--input-file`, `--keymap`,
+`--volume`, `--scale` and `--captures`. For the VSH, `--seconds 115` sets one deadline
+across the shell, game and reboot (1–3600 seconds, default 20). Omitted VSH options
+preserve existing environment settings. On 2026-12-20 a hidden Windows run with
+6.61 (01g), disposable storage, diagnostic PRXs and `--umd` Chains of Olympus
+used RIGHT ×6 and CROSS for setup, then HOME, LEFT and CROSS in the game.
+One disc LoadExec, the original quit dialog, ExitGame and the animated UMD icon
+back in the XMB were observed before the 115-second deadline. Volume was zero.
+
 Set an absolute `PSP_NATIVE_INPUT_FILE` path before launching `psp-session`. Use a
 fresh file for each session. The adapter reads at most 256 bytes every 50 ms when
 the host pump runs. Commands are five unsigned decimal fields:

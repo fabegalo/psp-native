@@ -473,6 +473,26 @@ def session_ending(lines):
     return (failure or ending).strip()
 
 
+def session_environment(args):
+    """Use the same host controls across direct boot and VSH LoadExec generations."""
+    env = dict(os.environ, PSP_NATIVE_GE_EXECUTION=args.ge, PSP_NATIVE_RASTER_THREADS=lanes(args.lanes),
+               PSP_NATIVE_RASTER_MEMORY=args.raster_memory)
+    # Existing VSH automation can supply these settings through the environment.
+    if args.seconds is not None:
+        env['PSP_NATIVE_VSH_SECONDS' if args.start_vsh else 'PSP_NATIVE_SESSION_SECONDS'] = str(args.seconds)
+    if args.volume is not None:
+        env['PSP_NATIVE_VOLUME'] = str(args.volume)
+    if args.scale is not None:
+        env['PSP_NATIVE_WINDOW_SCALE'] = str(args.scale)
+    if args.captures or not args.start_vsh:
+        env['PSP_NATIVE_CAPTURE_DIR'] = str(LOCAL / 'captures') if args.captures else 'none'
+    if args.keymap:
+        env['PSP_NATIVE_KEYMAP'] = args.keymap
+    if args.input_file:
+        env['PSP_NATIVE_INPUT_FILE'] = str(args.input_file.resolve())
+    return env
+
+
 def play(args):
     if not MODELS[args.model]:
         raise ValueError(f'The {args.model} hardware profile is not implemented yet; use psp-1000')
@@ -484,15 +504,8 @@ def play(args):
         raise ValueError('Native session binary changed before launch')
     memory_stick = LOCAL / 'state' / args.model / 'ms0'
     memory_stick.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, PSP_NATIVE_SESSION_SECONDS=str(args.seconds), PSP_NATIVE_MEMORY_STICK=str(memory_stick),
-               PSP_NATIVE_CAPTURE_DIR=str(LOCAL / 'captures') if args.captures else 'none',
-               PSP_NATIVE_GE_EXECUTION=args.ge, PSP_NATIVE_RASTER_THREADS=lanes(args.lanes),
-               PSP_NATIVE_RASTER_MEMORY=args.raster_memory, PSP_NATIVE_VOLUME=str(args.volume),
-               PSP_NATIVE_WINDOW_SCALE=str(args.scale))
-    if args.keymap:
-        env['PSP_NATIVE_KEYMAP'] = args.keymap
-    if args.input_file:
-        env['PSP_NATIVE_INPUT_FILE'] = str(args.input_file.resolve())
+    env = session_environment(args)
+    env['PSP_NATIVE_MEMORY_STICK'] = str(memory_stick)
     command = [session / 'psp-session.exe', library / 'module.elf'] + ([record['path']] if record['container'] == 'iso9660' else [])
     step('Running')
     print('+', subprocess.list2cmdline([str(a) for a in command]), flush=True)
@@ -895,8 +908,8 @@ def prepare_prxs(args):
                 run(command)
     elif args.start_vsh:
         # A game started from the XMB renders like a direct session: same GE execution, raster lanes and memory.
-        env = dict(os.environ, **game_env, PSP_NATIVE_GE_EXECUTION=args.ge, PSP_NATIVE_RASTER_THREADS=lanes(args.lanes),
-                   PSP_NATIVE_RASTER_MEMORY=args.raster_memory)
+        env = session_environment(args)
+        env.update(game_env)
         if getattr(args, 'vsh_flash', None) and (index := vsh_index(args.vsh_flash)):
             env.update(PSP_NATIVE_VSH_INDEX_CONTAINER=str(index[0].resolve()), PSP_NATIVE_VSH_INDEX_TEXT=str(index[1].resolve()))
             print(f'VSH index plaintext ({index[2]}):', index[1], flush=True)
@@ -976,13 +989,20 @@ def main():
     parser.add_argument('--ge', choices=['thread', 'sync'], default='thread', help='GE beside the guest (A6) or synchronous (diagnosis)')
     parser.add_argument('--lanes', default='auto', help='software raster lanes 1-8, or auto')
     parser.add_argument('--raster-memory', choices=['direct', 'checked'], default='direct')
-    parser.add_argument('--volume', type=int, default=100)
-    parser.add_argument('--scale', type=int, default=2, help='window scale 1-4')
+    parser.add_argument('--volume', type=int, help='playback volume 0-100')
+    parser.add_argument('--scale', type=int, help='window scale 1-4')
     parser.add_argument('--keymap', default='', help='Name=VK[,Name=VK...] (see src/host_keyboard.hpp)')
-    parser.add_argument('--seconds', type=int, default=0, help='session limit 1-3600; 0 runs until the window closes')
+    parser.add_argument('--seconds', type=int, help='session limit 1-3600. Default 20 for --start-vsh, 0 (unlimited) for play')
     parser.add_argument('--captures', action='store_true', help='keep periodic frame captures (diagnostics)')
     parser.add_argument('--input-file', type=Path, help='timed controller automation file (docs/testing.md)')
     args = parser.parse_args()
+    if not args.start_vsh:
+        if args.seconds is None:
+            args.seconds = 0
+        if args.volume is None:
+            args.volume = 100
+        if args.scale is None:
+            args.scale = 2
     if args.vsh_set:
         if args.command not in ('prepare-prx', 'check-prx') or args.prx or not args.content.is_dir():
             raise ValueError('--vsh-set needs prepare-prx or check-prx with a flash0 directory and no --prx')
@@ -997,7 +1017,9 @@ def main():
     minimum = 0x08000000 if args.command in ('prepare-prx', 'check-prx') else 0x08800000
     if base & 3 or not minimum <= base < 0x0A000000:
         raise ValueError('Invalid user-module load base')
-    if not 1 <= args.jobs <= 64 or not 0 <= args.volume <= 100 or not 1 <= args.scale <= 4 or not 0 <= args.seconds <= 3600:
+    if (not 1 <= args.jobs <= 64 or args.volume is not None and not 0 <= args.volume <= 100
+            or args.scale is not None and not 1 <= args.scale <= 4
+            or args.seconds is not None and not (1 if args.start_vsh else 0) <= args.seconds <= 3600):
         raise ValueError('Invalid --jobs, --volume, --scale or --seconds value')
     if args.lanes != 'auto' and (not args.lanes.isdigit() or not 1 <= int(args.lanes) <= 8):
         raise ValueError('--lanes must be from 1 to 8, or auto')

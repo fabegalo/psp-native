@@ -16,6 +16,50 @@ import psp
 
 
 class Containers(unittest.TestCase):
+    def test_direct_session_defaults(self):
+        with patch.object(sys, 'argv', ['psp.py', 'play', 'game.iso']), \
+                patch.object(psp, 'play', side_effect=psp.session_environment), \
+                patch.dict(os.environ, PSP_NATIVE_SESSION_SECONDS='5', PSP_NATIVE_CAPTURE_DIR='old'):
+            env = psp.main()
+        self.assertEqual(env['PSP_NATIVE_SESSION_SECONDS'], '0')
+        self.assertEqual(env['PSP_NATIVE_VOLUME'], '100')
+        self.assertEqual(env['PSP_NATIVE_WINDOW_SCALE'], '2')
+        self.assertEqual(env['PSP_NATIVE_CAPTURE_DIR'], 'none')
+
+    def test_vsh_session_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'vshmain.prx'
+            source.write_bytes(b'\x7fELF' + bytes(12) + b'\xa0\xff')
+            generator = root / 'external/psprecomp' / ('psp_recomp' + psp.EXE)
+            generator.parent.mkdir(parents=True)
+            generator.write_bytes(b'fixture')
+            (root / 'prx-abi.txt').write_text('a'*64 + '||.dll')
+            inherited = dict(PSP_NATIVE_VSH_SECONDS='18', PSP_NATIVE_INPUT_FILE='old',
+                             PSP_NATIVE_VOLUME='40', PSP_NATIVE_WINDOW_SCALE='3', PSP_NATIVE_CAPTURE_DIR='old')
+            with patch.object(psp, 'LOCAL', root), patch.object(psp, 'BUILD', root), \
+                    patch.object(psp, 'verified_prx', return_value=(root/'test.dll', 'a'*64)), \
+                    patch.dict(os.environ, inherited), patch.object(psp, 'run') as run:
+                command = ['psp.py', 'check-prx', str(source), '--start-vsh']
+                with patch.object(sys, 'argv', command):
+                    self.assertEqual(psp.main(), 0)
+                for key, value in inherited.items():
+                    self.assertEqual(run.call_args.kwargs['env'][key], value)
+                with patch.object(sys, 'argv', command + ['--seconds', '95', '--input-file', 'pad.txt',
+                                                          '--volume', '0', '--scale', '1', '--captures', '--keymap', 'Cross=90']):
+                    self.assertEqual(psp.main(), 0)
+                env = run.call_args.kwargs['env']
+                self.assertEqual(env['PSP_NATIVE_VSH_SECONDS'], '95')
+                self.assertEqual(env['PSP_NATIVE_INPUT_FILE'], str(Path('pad.txt').resolve()))
+                self.assertEqual(env['PSP_NATIVE_VOLUME'], '0')
+                self.assertEqual(env['PSP_NATIVE_WINDOW_SCALE'], '1')
+                self.assertEqual(env['PSP_NATIVE_CAPTURE_DIR'], str(root/'captures'))
+                self.assertEqual(env['PSP_NATIVE_KEYMAP'], 'Cross=90')
+                with patch.object(sys, 'argv', command + ['--seconds', '0']):
+                    with self.assertRaisesRegex(ValueError, 'seconds'):
+                        psp.main()
+                self.assertEqual(run.call_count, 2)
+
     def test_check_prx_never_prepares_a_missing_module(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
