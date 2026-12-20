@@ -20,6 +20,22 @@ int main() {
     const auto* previous=std::getenv("PSP_NATIVE_INPUT_FILE");const std::string saved=previous?previous:"";
     auto cleanup=[&]{_putenv_s("PSP_NATIVE_INPUT_FILE",saved.c_str());std::filesystem::remove(file);std::filesystem::remove(root);};
     try {
+        {
+            constexpr unsigned right_thumb=0x0080; // XINPUT_GAMEPAD_RIGHT_THUMB
+            pspnative::XInputHome home;
+            pspnative::ControllerState sample;
+            sample.buttons=0x4000;
+            require(!home.sample(0x0040,sample)&&sample.special==0); // left thumb
+            require(home.sample(right_thumb,sample)&&sample.special==0x10000&&sample.buttons==0x4000);
+            sample={};
+            require(!home.sample(right_thumb,sample)&&sample.special==0x10000);
+            home.reset(); // loss of focus or disconnection while held
+            sample={};
+            require(!home.sample(right_thumb,sample)&&sample.special==0);
+            require(!home.sample(0,sample)&&home.sample(right_thumb,sample));
+            sample.special=0x10000;
+            require(!home.sample(0,sample)&&sample.special==0x10000); // keyboard HOME remains pressed
+        }
         std::filesystem::create_directory(root);_putenv_s("PSP_NATIVE_INPUT_FILE",file.string().c_str());
         {
             psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());

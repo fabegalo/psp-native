@@ -88,7 +88,7 @@ Use somente arquivos que você tem autorização para usar. O projeto não inclu
 | Xis / Círculo / Quadrado / Triângulo | Z / X / A / S | A / B / X / Y |
 | L / R | Q / W | LB / RB |
 | START / SELECT | Enter / Shift | Start / Back |
-| HOME (pedido de saída do próprio jogo) | Esc | — |
+| HOME | Esc | Pressione o analógico direito (R3) |
 
 As teclas podem ser remapeadas em **Controles**; F8 é reservado (liga/desliga as faixas de rasterização).
 

@@ -13,8 +13,16 @@
 #include <string_view>
 
 namespace pspnative {
+bool XInputHome::sample(unsigned buttons,ControllerState& state) {
+    if(!(buttons&XINPUT_GAMEPAD_RIGHT_THUMB)){phase_=Phase::ready;return false;}
+    if(phase_==Phase::wait_release)return false;
+    state.special|=0x10000;
+    const bool pressed=phase_==Phase::ready;
+    phase_=Phase::held;
+    return pressed;
+}
 struct HostWindow::State {
-    HWND window{};HostKeyboard keyboard;KeyMap keymap;unsigned scale{2};bool home{},close{},raster_toggle{};
+    HWND window{};HostKeyboard keyboard;XInputHome pad_home;KeyMap keymap;unsigned scale{2};bool home{},close{},raster_toggle{};
     std::optional<HostAutomation> automation;
     std::optional<ControllerState> automated_input;
     HostAutomation::Clock::time_point next_message_poll{};
@@ -27,7 +35,7 @@ struct HostWindow::State {
         switch(message) {
         case WM_KEYDOWN:case WM_SYSKEYDOWN:self->keyboard.key(unsigned(key),true);if(key==self->keymap.keys[KeyMap::Home]&&!(data&(1LL<<30)))self->home=true;if(key==VK_F8&&!(data&(1LL<<30)))self->raster_toggle=true;return 0;
         case WM_KEYUP:case WM_SYSKEYUP:self->keyboard.key(unsigned(key),false);return 0;
-        case WM_KILLFOCUS:self->keyboard.release_all();return 0;
+        case WM_KILLFOCUS:self->keyboard.release_all();self->pad_home.reset();return 0;
         case WM_CLOSE:self->close=true;self->home=true;return 0;
         case WM_ERASEBKGND:return 1;
         case WM_PAINT: {
@@ -109,10 +117,11 @@ ControllerState HostWindow::controls() const {
     for(unsigned i=0;i<KeyMap::buttons.size();++i)if(keys[map[i]])result.buttons|=KeyMap::buttons[i];
     if(keys[map[KeyMap::Home]])result.special|=0x10000;
     if(state_->get_state){XINPUT_STATE pad{};if(state_->get_state(0,&pad)==ERROR_SUCCESS){
+        if(state_->pad_home.sample(pad.Gamepad.wButtons,result))state_->home=true;
         constexpr std::pair<unsigned,unsigned> buttons[]={{XINPUT_GAMEPAD_BACK,1},{XINPUT_GAMEPAD_START,8},{XINPUT_GAMEPAD_DPAD_UP,16},{XINPUT_GAMEPAD_DPAD_RIGHT,32},{XINPUT_GAMEPAD_DPAD_DOWN,64},{XINPUT_GAMEPAD_DPAD_LEFT,128},{XINPUT_GAMEPAD_LEFT_SHOULDER,256},{XINPUT_GAMEPAD_RIGHT_SHOULDER,512},{XINPUT_GAMEPAD_Y,0x1000},{XINPUT_GAMEPAD_B,0x2000},{XINPUT_GAMEPAD_A,0x4000},{XINPUT_GAMEPAD_X,0x8000}};
         for(auto [key,button]:buttons)if(pad.Gamepad.wButtons&key)result.buttons|=button;
         result.x=static_cast<std::uint8_t>((int(pad.Gamepad.sThumbLX)+32768)>>8);result.y=static_cast<std::uint8_t>(std::clamp(32768-int(pad.Gamepad.sThumbLY),0,65535)>>8);
-    }}
+    }else state_->pad_home.reset();}
     if(keys[map[KeyMap::AnalogLeft]]||keys[map[KeyMap::AnalogRight]])result.x=keys[map[KeyMap::AnalogLeft]]?0:255;
     if(keys[map[KeyMap::AnalogUp]]||keys[map[KeyMap::AnalogDown]])result.y=keys[map[KeyMap::AnalogUp]]?0:255;
     return result;

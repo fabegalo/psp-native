@@ -124,6 +124,14 @@ used RIGHT ×6 and CROSS for setup, then HOME, LEFT and CROSS in the game.
 One disc LoadExec, the original quit dialog, ExitGame and the animated UMD icon
 back in the XMB were observed before the 115-second deadline. Volume was zero.
 
+With Windows XInput, pressing the right stick (R3) sends HOME through the
+kernel-only controller word. The [XInput button mask](https://learn.microsoft.com/en-us/windows/win32/api/xinput/ns-xinput-xinput_gamepad)
+is sampled in the existing poll. A hidden 6.61 test with a process-local virtual
+pad launched Chains of Olympus from UMD with the same sequence on both builds.
+On `4a234b0`, R3, Left and A reached the game's difficulty menu. The updated
+build opened the original quit dialog, issued one ExitGame and returned to the
+animated disc in the XMB. No physical controller was used.
+
 Set an absolute `PSP_NATIVE_INPUT_FILE` path before launching `psp-session`. Use a
 fresh file for each session. The adapter reads at most 256 bytes every 50 ms when
 the host pump runs. Commands are five unsigned decimal fields:

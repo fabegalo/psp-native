@@ -87,7 +87,7 @@ Use only files you have permission to use. Games, console firmware and keys are 
 | Cross / Circle / Square / Triangle | Z / X / A / S | A / B / X / Y |
 | L / R | Q / W | LB / RB |
 | START / SELECT | Enter / Shift | Start / Back |
-| HOME (the game's own exit request) | Esc | — |
+| HOME | Esc | Press the right stick (R3) |
 
 Keyboard keys can be remapped in **Controls**; F8 is reserved (raster lanes on/off).
 

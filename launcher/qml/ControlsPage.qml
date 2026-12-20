@@ -108,7 +108,7 @@ Flickable {
                 SectionTitle { text: qsTr("Controller"); iconName: "gamepad"; Layout.fillWidth: true }
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("The first XInput controller (Xbox-compatible) works alongside the keyboard: D-pad = D-pad, left stick = analog stick, A = Cross, B = Circle, X = Square, Y = Triangle, LB/RB = L/R, Start and Back = START and SELECT.")
+                    text: qsTr("The first XInput controller (Xbox-compatible) works alongside the keyboard: D-pad = D-pad, left stick = analog stick, A = Cross, B = Circle, X = Square, Y = Triangle, LB/RB = L/R, Start and Back = START and SELECT. Press the right stick (R3) for HOME.")
                     color: Theme.textMuted
                     font.pixelSize: Theme.captionSize + 1
                     wrapMode: Text.WordWrap
