@@ -242,6 +242,7 @@ private:
     void refresh_files();
     bool start_job(const QString& id, const QString& mode);
     QString xmb_data() const;
+    QJsonObject xmb_settings() const;
     void on_job_output();
     void on_job_finished(int code, QProcess::ExitStatus status);
     void kill_tree(bool force);
@@ -259,6 +260,7 @@ private:
     QPointer<QProcess> update_;
     QVariantMap update_info_;
     QJsonObject settings_;
+    QString detected_flash_;
     EntryListModel model_;
     std::unique_ptr<EntryFilterModel> games_;
     std::unique_ptr<EntryFilterModel> recent_;

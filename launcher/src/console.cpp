@@ -2,7 +2,9 @@
 #include "console.hpp"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QRegularExpression>
 #include <QThread>
 
@@ -174,13 +176,47 @@ QVariantList firmware_slots(const QVector<Entry>& entries, const QVariantMap& ac
     }};
 }
 
+// Suggest only an unambiguous installation bound to a known 6.61 update.
+// No discovery outside the active CLI data tree, and no settings are written.
+QString installed_flash(const QString& data, const QVector<Entry>& entries) {
+    static const QRegularExpression digest(QStringLiteral("^[a-fA-F0-9]{64}$"));
+    const QDir base(data);
+    QStringList profiles{base.absolutePath()};
+    for (const auto& dir : base.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
+        if (!dir.isJunction() && QDir(dir.absoluteFilePath()).exists(QStringLiteral("build/prx-abi.txt")))
+            profiles << dir.absoluteFilePath();
+    QString candidate;
+    for (const auto& update : entries) {
+        if (update.kind != QLatin1String("firmware") || update.role != kUpdate || update.headerTitle != QLatin1String("6.61") ||
+            update.reasonCode != QLatin1String("firmware-not-bootable") || !digest.match(update.sha256).hasMatch()) continue;
+        for (const QString& profile : profiles) {
+            const QDir flash(QDir(profile).filePath(QStringLiteral("firmware/%1/F0").arg(update.sha256)));
+            if (!flash.exists() || flash.canonicalPath() != flash.absolutePath() ||
+                !flash.exists(QStringLiteral("kd/registry.prx")) || !flash.exists(QStringLiteral("vsh/module/vshmain.prx"))) continue;
+            QFile version(flash.filePath(QStringLiteral("vsh/etc/version.txt")));
+            if (!version.open(QIODevice::ReadOnly) || !version.readLine(80).startsWith("release:6.61:")) continue;
+            if (!candidate.isEmpty() && candidate != flash.absolutePath()) return {};
+            candidate = flash.absolutePath();
+        }
+    }
+    return candidate;
+}
+
 // This is only a menu filter. psp.py validates the ISO, catalogued module and PRX receipts at launch.
 bool catalogued_umd(const Entry& entry, const QString& data) {
     static const QRegularExpression digest(QStringLiteral("^[a-fA-F0-9]{64}$"));
-    return entry.kind == QLatin1String("game") && entry.system == QLatin1String("psp") &&
-           (entry.ready() || (entry.status == QLatin1String("unsupported") && entry.reasonCode == QLatin1String("encrypted-executable"))) &&
-           QFileInfo(entry.path).suffix().compare(QLatin1String("iso"), Qt::CaseInsensitive) == 0 &&
-           digest.match(entry.sha256).hasMatch() && QFileInfo(QDir(data).filePath(QStringLiteral("catalog/%1.json").arg(entry.sha256))).isFile();
+    if (entry.kind != QLatin1String("game") || entry.system != QLatin1String("psp") ||
+        (!entry.ready() && !(entry.status == QLatin1String("unsupported") && entry.reasonCode == QLatin1String("encrypted-executable"))) ||
+        QFileInfo(entry.path).suffix().compare(QLatin1String("iso"), Qt::CaseInsensitive) != 0 ||
+        !digest.match(entry.sha256).hasMatch()) return false;
+    QFile catalog(QDir(data).filePath(QStringLiteral("catalog/%1.json").arg(entry.sha256)));
+    if (!catalog.open(QIODevice::ReadOnly) || catalog.size() > 1024 * 1024) return false;
+    const auto record = QJsonDocument::fromJson(catalog.readAll()).object();
+    // umd_game() needs the EBOOT selected by VSH LoadExec. A BOOT.BIN
+    // preparation belongs to the direct path even when the disc is in the catalog.
+    return record.value(QStringLiteral("sha256")).toString() == entry.sha256 &&
+           record.value(QStringLiteral("module")).toObject().value(QStringLiteral("path")).toString() ==
+               QLatin1String("PSP_GAME/SYSDIR/EBOOT.BIN");
 }
 
 Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonObject& settings,

@@ -44,9 +44,10 @@ session options (`--seconds` limits a measured run; `--ge sync`, `--lanes`, `--c
 `scripts/package.py` stages a release package outside the source tree and
 `scripts/verify_package.py` checks one; see [release process](docs/testing.md#release-packages).
 
-For the original PSP-1000 XMB, use **Firmware → Choose flash0** and select your
-extracted 6.61 folder containing `kd` and `vsh`. Check the displayed CLI data folder.
-Choose **No UMD** or a library ISO already imported there with `python scripts/psp.py import your-game.iso`.
+For the original PSP-1000 XMB, open **Firmware**. Check the detected 6.61 installation
+or use **Choose flash0** to select your extracted folder containing `kd` and `vsh`.
+Choose **No UMD** or a library ISO with an `EBOOT.BIN` imported into the displayed
+CLI data folder using `python scripts/psp.py import your-game.iso`.
 Select **Prepare** after a disc or version change, then **Start XMB**. Sessions last
 up to one hour. XMB settings and saves use `state/console` unless you disable persistence.
 

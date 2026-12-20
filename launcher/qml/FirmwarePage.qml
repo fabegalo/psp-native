@@ -72,7 +72,7 @@ Flickable {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("Choose an extracted flash0 (F0). Prepare once per UMD or version. Only discs already imported with psp.py import are listed. Sessions last up to one hour.")
+                    text: qsTr("Check the extracted flash0 (F0). Prepare once per UMD or version. Only discs imported with an EBOOT.BIN are listed. Sessions last up to one hour.")
                     color: Theme.textMuted
                     font.pixelSize: Theme.bodySize - 1
                     wrapMode: Text.WordWrap

@@ -98,6 +98,7 @@ void Launcher::initialize() {
         entries.push_back(e);
     }
     model_.reset(entries);
+    if (!settings_.contains(QStringLiteral("xmbFlash"))) detected_flash_ = console::installed_flash(cli_data_, entries);
     // First start: the project's own content folders, where the README puts files.
     if (!settings_.contains(QStringLiteral("folders"))) {
         QJsonArray folders;
@@ -481,11 +482,17 @@ void Launcher::setXmbFlash(const QUrl& folder) {
     changed();
 }
 
+QJsonObject Launcher::xmb_settings() const {
+    auto options = settings_;
+    if (!options.contains(QStringLiteral("xmbFlash"))) options.insert(QStringLiteral("xmbFlash"), detected_flash_);
+    return options;
+}
+
 QString Launcher::xmb_data() const {
     // A CLI profile may live one level under the active data directory. Never use
     // a build tree next to arbitrary external firmware as an executable source.
     const QDir base(cli_data_);
-    const QString flash = settings_.value(QStringLiteral("xmbFlash")).toString();
+    const QString flash = settings_.value(QStringLiteral("xmbFlash")).toString(detected_flash_);
     if (!flash.isEmpty() && base.exists() && QFileInfo(flash).isDir()) {
         const QString relative = QDir(base.canonicalPath()).relativeFilePath(QFileInfo(flash).canonicalFilePath());
         const QStringList parts = relative.split(QLatin1Char('/'));
@@ -504,7 +511,7 @@ QVariantMap Launcher::xmb() const {
     for (const Entry& e : model_.entries())
         if (console::catalogued_umd(e, data))
             discs << QVariantMap{{QStringLiteral("id"), kXmbPrefix + e.id}, {QStringLiteral("title"), e.displayTitle()}};
-    return {{QStringLiteral("flash"), QDir::toNativeSeparators(settings_.value(QStringLiteral("xmbFlash")).toString())},
+    return {{QStringLiteral("flash"), QDir::toNativeSeparators(settings_.value(QStringLiteral("xmbFlash")).toString(detected_flash_))},
             {QStringLiteral("data"), QDir::toNativeSeparators(data)}, {QStringLiteral("discs"), discs}};
 }
 
@@ -595,7 +602,7 @@ QVariantMap Launcher::actions(const QString& id) const {
     }
     if (!console::host_supported())
         return result(false, QStringLiteral("Native sessions currently require Windows x64; this host's adapter is not implemented"));
-    const auto command = console::command(e, QStringLiteral("play"), xmb, settings_, root_, xmb ? xmb_data() : cli_data_);
+    const auto command = console::command(e, QStringLiteral("play"), xmb, xmb ? xmb_settings() : settings_, root_, xmb ? xmb_data() : cli_data_);
     if (!command.error.isEmpty()) return result(false, command.error);
     if (!toolchain_.checked || toolchain_checking_) return result(false, QStringLiteral("Checking tools…"));
     if (process_) return result(false, QStringLiteral("Another job is running"));
@@ -807,7 +814,7 @@ bool Launcher::start_job(const QString& id, const QString& mode) {
     const bool xmb = id.startsWith(kXmbPrefix);
     const Entry* disc = xmb ? model_.find(id.mid(kXmbPrefix.size())) : e;
     const QString data = xmb ? xmb_data() : cli_data_;
-    const auto command = console::command(disc, mode, xmb, settings_, root_, data);
+    const auto command = console::command(disc, mode, xmb, xmb ? xmb_settings() : settings_, root_, data);
     if (!command.error.isEmpty()) {
         emit notify(QStringLiteral("warning"), QStringLiteral("Cannot start"), command.error, {});
         return false;

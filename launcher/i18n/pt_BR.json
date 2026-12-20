@@ -9,7 +9,7 @@
   "Verifying XMB modules": "Verificando módulos da XMB",
   "Original XMB · PSP-1000 · 6.61": "XMB original · PSP-1000 · 6.61",
   "Choose flash0": "Escolher flash0",
-  "Choose an extracted flash0 (F0). Prepare once per UMD or version. Only discs already imported with psp.py import are listed. Sessions last up to one hour.": "Escolha a flash0 extraída (F0). Prepare uma vez por UMD ou versão. A lista exibe os discos já importados com psp.py import. Cada sessão dura até uma hora.",
+  "Check the extracted flash0 (F0). Prepare once per UMD or version. Only discs imported with an EBOOT.BIN are listed. Sessions last up to one hour.": "Confira a flash0 extraída (F0). Prepare uma vez por UMD ou versão. A lista exibe discos importados com EBOOT.BIN. Cada sessão dura até uma hora.",
   "CLI data: %1": "Dados da CLI em %1",
   "No UMD": "Sem UMD",
   "Start XMB": "Iniciar XMB",

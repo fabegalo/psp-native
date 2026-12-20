@@ -147,6 +147,21 @@ void Automation::check_saves() {
     QTemporaryDir fixture(QDir(launcher_.dataDir()).filePath(QStringLiteral("xmb-test-XXXXXX")));
     if (!fixture.isValid()) return fail(QStringLiteral("XMB: temporary directory"));
     const QDir data(fixture.path());
+    Entry update;
+    update.kind = QStringLiteral("firmware");
+    update.role = QStringLiteral("system-update");
+    update.headerTitle = QStringLiteral("6.61");
+    update.reasonCode = QStringLiteral("firmware-not-bootable");
+    update.sha256 = QString(64, QLatin1Char('b'));
+    const auto install = [&](const QString& profile) {
+        const QString folder = data.filePath(profile + QStringLiteral("/firmware/%1/F0").arg(update.sha256));
+        return put(data.filePath(profile + QStringLiteral("/build/prx-abi.txt")), "test") &&
+               put(folder + QStringLiteral("/kd/registry.prx"), "test") && put(folder + QStringLiteral("/vsh/module/vshmain.prx"), "test") &&
+               put(folder + QStringLiteral("/vsh/etc/version.txt"), "release:6.61:");
+    };
+    if (!install(QStringLiteral("first")) || console::installed_flash(fixture.path(), {update}).isEmpty() ||
+        !install(QStringLiteral("second")) || !console::installed_flash(fixture.path(), {update}).isEmpty())
+        fail(QStringLiteral("XMB: installed flash discovery or ambiguity"));
     const QString flash = data.filePath(QStringLiteral("test flash0"));
     Entry disc;
     disc.system = QStringLiteral("psp");
@@ -166,7 +181,14 @@ void Automation::check_saves() {
     const auto empty = request(nullptr, "play");
     if (!empty.error.isEmpty() || empty.arguments.contains(QStringLiteral("--umd")) || request(&disc, "play").error.isEmpty())
         fail(QStringLiteral("XMB: empty drive or missing offline import"));
-    if (!put(data.filePath(QStringLiteral("catalog/%1.json").arg(disc.sha256)), "{}")) return fail(QStringLiteral("XMB: catalog"));
+    const QString catalog = data.filePath(QStringLiteral("catalog/%1.json").arg(disc.sha256));
+    const auto record = [&](const QString& file) {
+        return QJsonDocument(QJsonObject{{QStringLiteral("sha256"), disc.sha256},
+                                         {QStringLiteral("module"), QJsonObject{{QStringLiteral("path"), file}}}}).toJson();
+    };
+    if (!put(catalog, "{}") || request(&disc, "play").error.isEmpty() ||
+        !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/BOOT.BIN"))) || request(&disc, "play").error.isEmpty() ||
+        !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/EBOOT.BIN")))) return fail(QStringLiteral("XMB: catalog filter"));
     const auto prep = request(&disc, "prepare").arguments;
     const auto play = request(&disc, "play").arguments;
     if (prep.value(1) != QStringLiteral("prepare-prx") || prep.value(2) != flash || !prep.contains(QStringLiteral("--vsh-set")) ||
