@@ -84,7 +84,13 @@ Item {
                 GradientStop { position: 1; color: Theme.accent }
             }
             border.color: Theme.alpha("#ffffff", 0.5)
-            Icon { anchors.centerIn: parent; anchors.horizontalCenterOffset: 2; name: Theme.isDisc(card.status) ? "disc" : "play"; size: 22; color: "#ffffff"; stroke: 2 }
+            Icon {
+                anchors.centerIn: parent
+                name: Theme.isDisc(card.status) ? "disc" : "play"
+                size: 24
+                color: "#ffffff"
+                stroke: 2
+            }
             MouseArea {
                 id: playMouse
                 anchors.fill: parent
