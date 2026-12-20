@@ -44,6 +44,33 @@ int main() {
             require(set_level(0,0x04088000,0)==0&&display.summary().find("framebuffer=0x04088000")!=std::string::npos);
             require(set_level(0,0,0)==0&&display.summary().find("framebuffer=0x04000000")!=std::string::npos);
             require(set_level(4,0,0)==0x80000102);
+            // PSP hardware (pspautotests display/setframebuf): only the address waits for vblank.
+            const auto query=kernel.allocate(12);
+            auto set_buffer=[&](unsigned address,unsigned stride,unsigned format,unsigned sync){
+                auto& cpu=runtime.cpu();cpu.gpr[4]=address;cpu.gpr[5]=stride;cpu.gpr[6]=format;cpu.gpr[7]=sync;
+                runtime.invoke_import("sceDisplay",0x289D82FE,cpu);require(!runtime.stopped());return cpu.gpr[2];
+            };
+            auto check_buffer=[&](unsigned sync,unsigned address,unsigned stride,unsigned format){
+                auto& cpu=runtime.cpu();cpu.gpr[4]=query;cpu.gpr[5]=query+4;cpu.gpr[6]=query+8;cpu.gpr[7]=sync;
+                runtime.invoke_import("sceDisplay",0xEEDA2E54,cpu);require(!runtime.stopped()&&cpu.gpr[2]==0);
+                require(runtime.memory().load32(query)==address&&runtime.memory().load32(query+4)==stride&&runtime.memory().load32(query+8)==format);
+            };
+            require(set_buffer(0x04088000,256,1,1)==0);
+            check_buffer(0,0x04000000,256,1);check_buffer(1,0x04088000,256,1);
+            require(set_buffer(0x04000000,512,1,0)==0x80000107);
+            require(set_buffer(0x04000000,256,3,0)==0x80000107);
+            require(set_buffer(0x04000004,512,3,1)==0x80000103);
+            require(set_buffer(0x00100000,512,3,1)==0x80000103);
+            require(set_buffer(0x04000000,0x40000200,3,1)==0x80000103); // cannot wrap to a mapped 512-wide span
+            require(set_buffer(0x04000000,480,3,1)==0x80000104);
+            require(set_buffer(0x04000000,0,3,1)==0x80000104);
+            require(set_buffer(0x04000000,512,4,1)==0x80000108);
+            check_buffer(0,0x04000000,256,1);check_buffer(1,0x04088000,256,1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));display.pump();
+            check_buffer(0,0x04088000,256,1);
+            require(set_buffer(0,256,1,0)==0&&set_buffer(0x04000000,256,3,0)==0x80000107);
+            check_buffer(0,0,256,1);
+            require(set_buffer(0x44000000,256,1,0)==0);check_buffer(1,0x44000000,256,1);
             runtime.invoke_import("sceDisplay_driver",0x9B18DDDD,runtime.cpu());require(runtime.cpu().gpr[2]==0x80000004);
             // sceDisplaySetHoldMode only records the mode.
             for(const char* library:{"sceDisplay_driver","sceDisplay"}){

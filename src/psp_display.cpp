@@ -78,11 +78,24 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
 }
 unsigned DisplayServices::set_level(unsigned level,unsigned address,unsigned stride,unsigned format,unsigned sync) {
     if(level>=levels_.size())return 0x80000102;
-    if(sync>1||format>3||(address&&((address&15)||stride<480||stride>2048||(stride&63)||!kernel_.memory.contains(address,(271*stride+480)*(format==3?4:2)))))return 0x80000107;
+    if(sync>1)return 0x80000107;
+    if(address&&((address&15)||!kernel_.memory.contains(address,480*2)))return 0x80000103;
+    if((stride&63)||(address&&!stride))return 0x80000104;
+    if(format>3)return 0x80000108;
+    // Scanout is only implemented for mapped forward rows. A narrow stride overlaps rows.
+    if(address&&!kernel_.memory.contains(address,(271ull*stride+480)*(format==3?4:2)))return 0x80000103;
+    auto& record=levels_[level];
+    // Hardware display/setframebuf: once a layout is established only the address can
+    // change immediately. A VSYNC request changes the reported layout before the address.
+    if(!sync&&level==2&&record.configured&&(record.shown.stride!=stride||record.shown.format!=format))return 0x80000107;
     if(address)++framebuffer_sets;
     if(address&&level==2&&flips.size()<4096)flips.push_back(std::chrono::steady_clock::now());
-    auto& record=levels_[level];const Framebuffer buffer{address,stride,format};
-    if(sync){record.pending=buffer;record.latched=true;}else{record.shown=buffer;record.latched=false;}
+    record.configured=true;
+    const Framebuffer buffer{address,stride,format};
+    if(sync){
+        record.pending=buffer;record.latched=true;
+        record.shown.stride=stride;record.shown.format=format;
+    }else{record.shown=buffer;record.latched=false;}
     return 0;
 }
 const DisplayServices::Framebuffer& DisplayServices::visible() const {
@@ -96,17 +109,18 @@ std::string DisplayServices::summary() const {
     return out;
 }
 void DisplayServices::present() {
-    if(mode_set_&&!lcd_on_){
-        // A switched-off LCD shows no image, whatever the framebuffer holds.
-        if(std::any_of(pixels_.begin(),pixels_.end(),[](auto pixel){return pixel!=0;})){
+    if(!mode_set_)return;
+    const auto& frame=visible();
+    if(!lcd_on_||!frame.address){
+        // With every level disabled the LCD must not retain the last game's pixels.
+        if(has_color_){
             std::fill(pixels_.begin(),pixels_.end(),0u);window_.present(pixels_);++changed_images;
-        }
+            has_color_=false;
+        }else if(!presentations)window_.present(pixels_);
         ++presentations;return;
     }
-    const auto& frame=visible();
-    if(!mode_set_||!frame.address)return;
     CostScope scope(Cost::Present);
-    std::array<std::uint8_t,480*4> row;bool nonzero=false,changed=false;
+    std::array<std::uint8_t,480*4> row;unsigned colors=0,changes=0;
     const unsigned bytes=frame.format==3?4:2;
     for(unsigned y=0;y<272;++y){
         kernel_.memory.device_copy_out(frame.address+y*frame.stride*bytes,std::span(row).first(480*bytes));
@@ -114,11 +128,12 @@ void DisplayServices::present() {
             const auto p=x*bytes;unsigned raw=unsigned(row[p])|(unsigned(row[p+1])<<8);
             if(bytes==4)raw|=(unsigned(row[p+2])<<16)|(unsigned(row[p+3])<<24);
             const auto color=rgba_from_pixel(raw,frame.format),pixel=((color&255)<<16)|(color&0xff00)|((color>>16)&255);
-            auto& previous=pixels_[y*480+x];changed|=previous!=pixel;previous=pixel;if(color&0xffffff)nonzero=true;
+            auto& previous=pixels_[y*480+x];changes|=previous^pixel;colors|=pixel;previous=pixel;
         }
     }
-    if(changed||!presentations)window_.present(pixels_);
-    ++presentations;if(nonzero)++nonzero_frames;if(changed)++changed_images;
+    has_color_=colors!=0;
+    if(changes||!presentations)window_.present(pixels_);
+    ++presentations;if(has_color_)++nonzero_frames;if(changes)++changed_images;
 }
 void DisplayServices::pump() {
     const auto time=kernel_.now();
