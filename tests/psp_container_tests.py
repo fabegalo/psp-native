@@ -41,8 +41,33 @@ class Containers(unittest.TestCase):
             cache.write_text('', encoding='utf8')
             self.assertIsNone(psp.achievements_sdk())
 
+    def test_iso_commands_share_vsh_and_never_fall_through_to_direct(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)), \
+                patch.object(psp, 'play') as direct, patch.object(psp, 'prepare') as standalone, \
+                patch.object(psp, 'prepare_prxs') as vsh:
+            root = Path(tmp)
+            iso = root / 'test.ISO'
+            iso.touch()
+            with patch.object(sys, 'argv', ['psp.py', 'play', str(iso)]), self.assertRaisesRegex(ValueError, 'flash0'):
+                psp.main()
+            flash = root / 'test flash'
+            for rel in ('vsh/module/vshmain.prx', 'kd/registry.prx'):
+                (flash / rel).parent.mkdir(parents=True, exist_ok=True)
+                (flash / rel).touch()
+            for mode in ('prepare', 'play'):
+                with patch.object(sys, 'argv', ['psp.py', mode, str(iso), '--flash0', str(flash)]):
+                    self.assertEqual(psp.main(), 0)
+                args = vsh.call_args.args[0]
+                self.assertEqual(args.umd, iso)
+                self.assertEqual(args.vsh_flash, flash.resolve())
+                self.assertEqual(args.start_vsh, mode == 'play')
+                self.assertEqual(args.console_state, mode == 'play')
+                self.assertFalse(args.prepare_missing)
+            direct.assert_not_called()
+            standalone.assert_not_called()
+
     def test_direct_session_defaults(self):
-        with patch.object(sys, 'argv', ['psp.py', 'play', 'game.iso']), \
+        with patch.object(sys, 'argv', ['psp.py', 'play', 'homebrew.elf']), \
                 patch.object(psp, 'play', side_effect=psp.session_environment), \
                 patch.dict(os.environ, PSP_NATIVE_SESSION_SECONDS='5', PSP_NATIVE_CAPTURE_DIR='old'):
             env = psp.main()
@@ -262,9 +287,11 @@ class Containers(unittest.TestCase):
                 return psp.matching_prx_sources(dict(identity, **changes), binary, stage, builds)
 
             self.assertEqual(match(), generated)
-            self.assertIsNone(match(generator='b'))
+            self.assertEqual(match(generator='b'), generated)
+            self.assertIsNone(match(core='other'))
             self.assertIsNone(match(base='0x08000100'))
             (stage / 'generated_0.cpp').write_bytes(b'two')
+            self.assertIsNone(match(generator='b'))
             self.assertIsNone(match())
             (stage / 'generated_0.cpp').write_bytes(b'one')
             (generated / 'extra.cpp').touch()

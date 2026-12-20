@@ -31,10 +31,11 @@ installed automatically. In an x64 developer shell:
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=<Qt 6.8 msvc2022_64>
 cmake --build build --config Release --parallel 3
 ctest --test-dir build -C Release --output-on-failure
-python scripts/psp.py play content/games/your-game.iso
+python scripts/psp.py prepare content/games/your-game.iso --flash0 F0
+python scripts/psp.py play content/games/your-game.iso --flash0 F0
 ```
 
-Optional [RetroAchievements SDK](https://github.com/fabegalo/ps2-native/tree/6b54665d69bfaf8d7f33fbc2d7c097aa05721391/integrations/retroachievements) (Windows x64 Release). Configure the launcher and the session's Ninja build with
+Optional [RetroAchievements SDK](https://github.com/fabegalo/native-achievements) (Windows x64 Release). Configure the launcher and the session's Ninja build with
 `-DNativeAchievements_DIR=<SDK>`, adding `"-DCMAKE_PROJECT_psp_native_INCLUDE=$PWD/scripts/achievements.cmake"` to the session build.
 Sign in under **Settings → RetroAchievements → Account** for casual play from supported original ISOs.
 The XMB, timed runs and input scripts stay offline. Sign out to disable.

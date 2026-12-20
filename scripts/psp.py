@@ -616,8 +616,9 @@ def prior_prx_builds():
         try:
             receipt = read_json(path)
             version = receipt['identity']['version']
-            if isinstance(version, str) and version != VERSION and (path.parent / 'generated').is_dir():
-                versions.setdefault(receipt['artifact_sha256'], []).append((path.stat().st_mtime_ns, version))
+            generator = receipt['identity']['generator']
+            if isinstance(version, str) and isinstance(generator, str) and (path.parent / 'generated').is_dir():
+                versions.setdefault(receipt['artifact_sha256'], []).append((path.stat().st_mtime_ns, version, generator))
         except (OSError, KeyError, TypeError, ValueError):
             continue
     return versions
@@ -629,8 +630,10 @@ def matching_prx_sources(identity, binary, stage, builds):
         return None
     digest = sha_file(binary)
     # A reproducible build may have emitted the same DLL in several generations.
-    for _, version in sorted(builds.get(digest, ()), reverse=True):
-        prior = dict(identity, version=version)
+    # A rebuilt generator may differ while producing byte-identical compiler inputs.
+    # Keep its hash in the new receipt. Only the paths handed to Ninja can be reused.
+    for _, version, generator in sorted(builds.get(digest, ()), reverse=True):
+        prior = dict(identity, version=version, generator=generator)
         verified = verified_prx(prior)
         if not verified or verified[1] != digest:
             continue
@@ -1120,6 +1123,52 @@ def prepare_prxs(args):
         write_json(root / 'receipt.json', dict(identity=identity, artifact_sha256=candidates[root][1]))
 
 
+def route_disc(args):
+    """Use the same original console profile for CLI ISO and launcher requests."""
+    global LOCAL, BUILD
+    if args.command not in ('prepare', 'play') or args.content.suffix.lower() != '.iso':
+        if args.flash0:
+            raise ValueError('--flash0 requires prepare or play with an ISO')
+        return
+    if args.umd or args.vsh_set or args.prx or args.guest or args.start_vsh or args.prepare_missing:
+        raise ValueError('Use one ISO and the original menu for disc sessions')
+    launcher = LOCAL / 'launcher'
+    settings = launcher / 'settings.json'
+    configured = read_json(settings).get('xmbFlash') if settings.is_file() else None
+    if args.flash0 or configured:
+        flash = Path(args.flash0 or configured).resolve(strict=True)
+    else:
+        library = launcher / 'library.json'
+        entries = read_json(library).get('entries', []) if library.is_file() else []
+        updates = {e['sha256'] for e in entries if e.get('role') == 'system-update'
+                   and e.get('headerTitle') == '6.61' and re.fullmatch('[0-9a-f]{64}', e.get('sha256', ''))}
+        profiles = {LOCAL, *(p.parent.parent for p in LOCAL.glob('*/build/prx-abi.txt'))}
+        candidates = {p / 'firmware' / h / 'F0' for h in updates for p in profiles}
+        matches = [p for p in candidates if p.is_dir() and p.resolve() == p and
+                   (p/'vsh/module/vshmain.prx').is_file() and (p/'kd/registry.prx').is_file()]
+        if len(matches) != 1:
+            raise ValueError('Select your PSP 6.61 flash0 in Console or pass --flash0 PATH')
+        flash = matches[0]
+    if not (flash / 'vsh/module/vshmain.prx').is_file() or not (flash / 'kd/registry.prx').is_file():
+        raise ValueError('Invalid PSP flash0')
+    # Only a direct child of the active data root may supply a profile build.
+    if flash.is_relative_to(LOCAL):
+        parts = flash.relative_to(LOCAL).parts
+        if len(parts) == 4 and parts[1] == 'firmware' and parts[3] == 'F0':
+            profile = LOCAL / parts[0]
+            if (profile / 'build/prx-abi.txt').is_file():
+                LOCAL, BUILD = profile, profile / 'build'
+    args.umd, args.content = args.content, flash
+    args.vsh_set = True
+    args.start_vsh = args.command == 'play'
+    args.command = 'check-prx' if args.start_vsh else 'prepare-prx'
+    if args.start_vsh:
+        if args.seconds is None:
+            args.seconds = 0
+        if not args.seconds and not args.input_file:
+            args.console_state = True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--version', action='version', version='psp-native ' + VERSION)
@@ -1164,7 +1213,9 @@ def main():
     parser.add_argument('--seconds', type=int, help='session limit 0-3600 seconds, 0 is unlimited. Default 20 for --start-vsh, 0 for play')
     parser.add_argument('--captures', action='store_true', help='keep periodic frame captures (diagnostics)')
     parser.add_argument('--input-file', type=Path, help='timed controller automation file (docs/testing.md)')
+    parser.add_argument('--flash0', type=Path, help='prepare/play ISO: extracted PSP 6.61 flash0 directory')
     args = parser.parse_args()
+    route_disc(args)
     if not args.start_vsh:
         if args.seconds is None:
             args.seconds = 0
