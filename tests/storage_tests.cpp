@@ -212,6 +212,17 @@ int main(){try{
         m.zero(data,64);
         require(call(0xACE946E8,{name,data})==0);
         for(unsigned i=0;i<6;++i)require(m.load16(data+48+2*i)==updated[i]);
+        // savedata_utility restates a written file's FAT-writable mode (mask 1), then its time (0x21).
+        path("ms0:/CHSTAT.BIN");const auto created=call(0x109F50BC,{name,0x602,0777});require(created<0x80000000);
+        require(call(0x810C4BC3,{created})==0);
+        m.zero(data,64);m.store32(data,0x21b6);require(call(0xB8A740F4,{name,data,1})==0);
+        m.store32(data,0x2180);for(unsigned i=0;i<6;++i)m.store16(data+48+2*i,updated[i]);
+        require(call(0xB8A740F4,{name,data,0x21})==0);
+        m.zero(data,64);require(call(0xACE946E8,{name,data})==0&&m.load32(data)==0x21ff);
+        for(unsigned i=0;i<6;++i)require(m.load16(data+48+2*i)==updated[i]);
+        require(call(0xB8A740F4,{name,data,1})==0);
+        path("ms0:/MISSING.BIN");require(call(0xB8A740F4,{name,data,1})==0x80010002);
+        std::filesystem::remove(root/"ms0"/"CHSTAT.BIN");
         require(rename_entry("ms0:/new","ms0:/slot")==0x80010011);
         require(rename_entry("ms0:/new","ms0:/NEW")==0x80010011);
         require(rename_entry("ms0:/new","flash0:/slot")==0x80020322);

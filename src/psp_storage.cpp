@@ -442,13 +442,19 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         const auto name=absolute_path(mem.read_c_string(kernel_.arg(0),1024));
         const auto device=fold(name.substr(0,name.find(':')));
         if(device!="MS0"&&device!="FATMS0"){kernel_.result(read_only);return;}
-        // Only the existing writable directory mode exposed by host_stat and
-        // its modification time. Do not broaden host access permissions.
-        if(kernel_.arg(2)!=0x21||mem.load32(s)!=0x11ff)
-            throw psprecomp::Error("Unsupported sceIoChstat mask or mode");
+        // SCE_CST_MODE (1): FAT keeps only a read-only attribute, so a mode of the entry's own type that
+        // keeps the owner write bit leaves it writable, as host_stat reports it; making it read-only is
+        // not supported. SCE_CST_MT (0x20) sets the modification time. Host permissions never change.
+        const auto mask=kernel_.arg(2),mode=mem.load32(s);
+        auto unsupported=[&]{throw psprecomp::Error("Unsupported sceIoChstat mask="+psprecomp::hex32(mask)+" mode="+psprecomp::hex32(mode));};
+        if(!mask||(mask&~0x21u))unsupported();
         const auto path=memory_stick_path(name);
         std::error_code ec;
-        if(!std::filesystem::is_directory(path,ec)){kernel_.result(not_found);return;}
+        const bool directory=std::filesystem::is_directory(path,ec),file=!directory&&std::filesystem::is_regular_file(path,ec);
+        if(!directory&&!file){kernel_.result(not_found);return;}
+        if((mask&1)&&(mode&0xf000)!=(directory?0x1000u:0x2000u))unsupported();
+        if((mask&1)&&!(mode&0x80))unsupported();
+        if(!(mask&0x20)){kernel_.result(0);return;}
         const auto t=s+48;
         std::tm local{};
         local.tm_year=mem.load16(t)-1900;local.tm_mon=mem.load16(t+2)-1;
