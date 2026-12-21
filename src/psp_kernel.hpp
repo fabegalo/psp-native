@@ -16,7 +16,11 @@ public:
     static void wake_idle();  // ends the current or next idle_sleep early; callable from any host thread
     explicit Kernel(psprecomp::Runtime& machine, const psprecomp::Elf32Image& image, unsigned base);
     ~Kernel();
-    void boot(unsigned entry, std::string_view arguments);
+    // The start thread a module asks for in module_start_thread_parameter (export 0x0F7C276C); a field it
+    // leaves out or sets to zero keeps the module manager's default (priority 32, 256 KiB stack).
+    struct StartThread {unsigned priority{32},stack_size{256*1024},attributes{};};
+    void boot(unsigned entry, std::string_view arguments, StartThread thread);
+    void boot(unsigned entry, std::string_view arguments){boot(entry,arguments,StartThread{});}
     // Firmware-internal calls on their own thread (init callbacks): entry(a0,a1,a2)
     // with gp; collect_call returns the exit status once it ended and frees it.
     unsigned start_call(std::string name,unsigned entry,unsigned gp,unsigned a0,unsigned a1,unsigned a2,

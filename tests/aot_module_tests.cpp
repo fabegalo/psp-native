@@ -428,7 +428,7 @@ int main(int argc,char** argv){
                 std::cout<<"Savedata: original utility at "<<psprecomp::hex32(original.init)<<std::endl;
             }
             kernel.pump=game_pump;
-            kernel.boot(modules.entry(main),arguments);
+            kernel.boot(modules.entry(main),arguments,modules.start_thread(main));
 #if __has_include(<native_achievements.hpp>)
             if(drive->container()=="iso9660")achievements.start(disc_path,session_seconds,display.presentations);
 #endif
@@ -957,7 +957,7 @@ int main(int argc,char** argv){
                     require(runtime.has_function(modules.entry(main)),"Missing game entry");
                     reject([&]{modules.load(artifact,true);});
                     // The kernel predates the mapping; its boot thread must still start with the module's gp.
-                    kernel.boot(modules.entry(main),"disc0:/PSP_GAME/SYSDIR/EBOOT.BIN");
+                    kernel.boot(modules.entry(main),"disc0:/PSP_GAME/SYSDIR/EBOOT.BIN",modules.start_thread(main));
                     require(modules.global_pointer(main)&&runtime.cpu().gpr[28]==modules.global_pointer(main),
                             "Game boot thread without the module's gp");
                 }

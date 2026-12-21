@@ -58,6 +58,7 @@ public:
     std::optional<int> finish(unsigned handle);
     // True once the pending start/stop thread has exited; does not retire it.
     bool transition_done(unsigned handle) const;
+    Kernel::StartThread start_thread(unsigned id) const{return module_start_thread(kernel.memory,images.at(id).variables);}
 private:
     struct Image {
         void* native{};

@@ -1,6 +1,7 @@
 #include "prepared_module.hpp"
 #include "disc_identity.hpp"
 #include "psp_kernel.hpp"
+#include "psp_modules.hpp"
 #include "psp_storage.hpp"
 #include "psp_media.hpp"
 #include "psp_sas.hpp"
@@ -197,7 +198,8 @@ int wmain(int argc, wchar_t** argv) {
             if(now>=deadline)machine.stop("Session duration limit reached");
         };
         deadline=seconds?std::chrono::steady_clock::now()+std::chrono::seconds(seconds):std::chrono::steady_clock::time_point::max();
-        kernel.boot(image.runtime_entry(pspnative::module_load_base),argument);
+        kernel.boot(image.runtime_entry(pspnative::module_load_base),argument,
+                    pspnative::module_start_thread(machine.memory(),pspnative::prx_functions(machine.memory(),*info,true)));
 #if __has_include(<native_achievements.hpp>)
         if(disc && disc->container()=="iso9660")achievements.start(argv[2],seconds,display.presentations);
 #endif

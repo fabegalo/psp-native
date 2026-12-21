@@ -36,6 +36,17 @@ std::vector<PrxFunction> prx_functions(const psprecomp::GuestMemory& memory,
     }
     return functions;
 }
+Kernel::StartThread module_start_thread(const psprecomp::GuestMemory& memory,const std::vector<PrxFunction>& variables){
+    Kernel::StartThread thread;
+    const auto it=std::find_if(variables.begin(),variables.end(),[](const auto& v){return v.library.empty()&&v.nid==0x0F7C276Cu;});
+    if(it==variables.end())return thread;
+    if((it->address&3)||!memory.contains(it->address,16))throw psprecomp::Error("Invalid module start thread parameter");
+    const auto count=memory.load32(it->address);
+    if(count>=1&&memory.load32(it->address+4))thread.priority=memory.load32(it->address+4);
+    if(count>=2&&memory.load32(it->address+8))thread.stack_size=memory.load32(it->address+8);
+    if(count>=3)thread.attributes=memory.load32(it->address+12);
+    return thread;
+}
 
 UtilityModules::UtilityModules(Kernel& kernel):kernel_(kernel) {
     struct License {

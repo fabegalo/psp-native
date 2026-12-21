@@ -314,7 +314,9 @@ unsigned Kernel::new_thread(std::string name,unsigned entry,unsigned priority,un
     if(stack_size<512 || stack_size>memory.size()) return bad_stack;
     if(!machine.has_function(entry)) {machine.stop("Unprepared thread entry "+psprecomp::hex32(entry));return 0x80020192;}
     stack_size=align_up(stack_size,256);
-    const auto stack=stack_partition==2?allocate(stack_size,256,true):allocate_firmware(stack_partition,stack_size,256,true);
+    // SCE_KERNEL_TH_LOW_STACK (0x00400000) takes the stack from the low end of its partition.
+    const bool high=!(attributes&0x00400000u);
+    const auto stack=stack_partition==2?allocate(stack_size,256,high):allocate_firmware(stack_partition,stack_size,256,high);
     if(!stack) return no_memory;
     const auto id=next_id_++;
     auto& t=threads_[id];t.name=std::move(name);t.entry=entry;t.gp=gp_;t.priority=priority;t.stack=stack;t.stack_size=stack_size;t.attributes=attributes;
@@ -384,9 +386,13 @@ std::optional<int> Kernel::collect_call(unsigned uid){
     threads_.erase(uid);
     return status;
 }
-void Kernel::boot(unsigned entry,std::string_view arguments) {
-    const auto id=new_thread("module_start",entry,32,256*1024,0x80000000);
+void Kernel::boot(unsigned entry,std::string_view arguments,StartThread thread) {
+    // modulemgr _PrologueModule: the module's own start thread parameters, the privilege bits replaced by
+    // user mode. LEGO Batman asks for a 1 KiB stack; 256 KiB below user_main left its heap too small for
+    // CHEMICALWORKS. _StartModule deletes the thread once it ends, so even the default stack returns.
+    const auto id=new_thread("module_start",entry,thread.priority,thread.stack_size,0x80000000|(thread.attributes&0x0fffffffu));
     if(id>=0x80000000) throw psprecomp::Error("Cannot create initial thread");
+    threads_.at(id).delete_on_exit=true;
     const auto buffer=allocate(static_cast<unsigned>(arguments.size()+1));
     memory.copy_in(buffer,std::span(reinterpret_cast<const std::uint8_t*>(arguments.data()),arguments.size()));memory.store8(buffer+static_cast<unsigned>(arguments.size()),0);
     start(id,static_cast<unsigned>(arguments.size()+1),buffer);release(buffer,static_cast<unsigned>(arguments.size()+1));schedule();

@@ -9,6 +9,8 @@ struct PrxFunction {
 };
 std::vector<PrxFunction> prx_functions(const psprecomp::GuestMemory& memory,
                                        const psprecomp::PspModuleInfo& module,bool variables_only=false);
+// module_start_thread_parameter {count, priority, stack size, attributes} among a module's system variables.
+Kernel::StartThread module_start_thread(const psprecomp::GuestMemory& memory,const std::vector<PrxFunction>& variables);
 
 class UtilityModules {
 public:

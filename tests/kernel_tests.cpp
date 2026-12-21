@@ -1,5 +1,6 @@
 #include "fixture_elf.hpp"
 #include "psp_kernel.hpp"
+#include "psp_modules.hpp"
 #include <iostream>
 #include <source_location>
 #include <stdexcept>
@@ -175,6 +176,40 @@ int main() {
             memory.store32(data,108);cpu.gpr[4]=worker;cpu.gpr[5]=data;runtime.invoke_import("ThreadManForUser",0x17C1684E,cpu);
             require(cpu.gpr[2]==0x80020198);
             const auto again=kernel.allocate(0x10000,256,true);require(again==stack);kernel.release(again,0x10000);
+        }
+        {   // The main module's start thread is deleted when it ends: its stack returns to the user partition
+            // before the game sizes its heap from the memory still free (LEGO Batman's CHEMICALWORKS needs it).
+            const auto boot=psprecomp::runtime_thread_uid();
+            memory.store32(data,108);cpu.gpr[4]=boot;cpu.gpr[5]=data;runtime.invoke_import("ThreadManForUser",0x17C1684E,cpu);
+            require(cpu.gpr[2]==0);const auto stack=memory.load32(data+48),size=memory.load32(data+52);require(size==0x40000);
+            cpu.gpr[4]=data;cpu.gpr[5]=0x08804000;cpu.gpr[6]=32;cpu.gpr[7]=0x1000;cpu.gpr[8]=0;cpu.gpr[9]=0;
+            runtime.invoke_import("ThreadManForUser",0x446D8DE6,cpu);const auto next=cpu.gpr[2];require(next<0x80000000);
+            cpu.gpr[4]=next;cpu.gpr[5]=0;cpu.gpr[6]=0;runtime.invoke_import("ThreadManForUser",0xF475845D,cpu);
+            require(psprecomp::runtime_thread_uid()==boot);
+            cpu.gpr[4]=0;runtime.invoke_import("ThreadManForUser",0xAA73C935,cpu);
+            require(!runtime.stopped()&&psprecomp::runtime_thread_uid()==next);
+            memory.store32(data,108);cpu.gpr[4]=boot;cpu.gpr[5]=data;runtime.invoke_import("ThreadManForUser",0x17C1684E,cpu);
+            require(cpu.gpr[2]==0x80020198);
+            const auto again=kernel.allocate(size,256,true);require(again==stack);kernel.release(again,size);
+        }
+        {   // module_start_thread_parameter {count, priority, stack size, attributes} sets the game's start thread
+            // (LEGO Batman: 0x20, 1 KiB, user); missing or zero fields keep priority 32 and a 256 KiB stack.
+            memory.store32(data,3);memory.store32(data+4,0x20);memory.store32(data+8,0x400);memory.store32(data+12,0x80000000);
+            std::vector<pspnative::PrxFunction> variables{{"",0,0,0xF01D73A7,data+64},{"",0,0,0x0F7C276C,data}};
+            auto start=pspnative::module_start_thread(memory,variables);
+            require(start.priority==0x20&&start.stack_size==0x400&&start.attributes==0x80000000);
+            memory.store32(data,1);memory.store32(data+4,0);start=pspnative::module_start_thread(memory,variables);
+            require(start.priority==32&&start.stack_size==256*1024&&start.attributes==0);
+            variables.pop_back();start=pspnative::module_start_thread(memory,variables);require(start.stack_size==256*1024);
+            // SCE_KERNEL_TH_LOW_STACK takes the stack from the low end of the user partition.
+            for(const unsigned attributes:{0u,0x00400000u}){
+                cpu.gpr[4]=data+32;cpu.gpr[5]=0x08804000;cpu.gpr[6]=40;cpu.gpr[7]=0x1000;cpu.gpr[8]=attributes;cpu.gpr[9]=0;
+                memory.store32(data+32,0x63617473);memory.store32(data+36,0x6b);  // "stack"
+                runtime.invoke_import("ThreadManForUser",0x446D8DE6,cpu);const auto thread=cpu.gpr[2];require(thread<0x80000000);
+                memory.store32(data,108);cpu.gpr[4]=thread;cpu.gpr[5]=data;runtime.invoke_import("ThreadManForUser",0x17C1684E,cpu);
+                const auto base=memory.load32(data+48);require(attributes?base<0x09000000:base>0x09800000);
+                cpu.gpr[4]=thread;runtime.invoke_import("ThreadManForUser",0x9FA03CD3,cpu);require(cpu.gpr[2]==0);
+            }
         }
         runtime.invoke_import("SysMemUserForUser",0xACBD88CA,cpu);
         const auto partition_size=cpu.gpr[2];
