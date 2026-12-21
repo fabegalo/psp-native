@@ -518,7 +518,6 @@ void GeServices::primitive(unsigned value) {
     // The GE does not validate strides: with stride 0 every row addresses the first one (base+x*bytes).
     const int row_limit=width?int(width):1024;
     const auto color_base=framebuffer(registers_[0x9c],registers_[0x9d]),depth_base=depthbuffer(registers_[0x9e],registers_[0x9f],format);
-    flush_raster();
     for(unsigned i=0;i<count;i+=2) {
         unsigned stride{};const auto context=live_context();const auto first=vertex(context,carry_,vertex_address_,stride),second=vertex(context,carry_,vertex_address_+stride,stride);vertex_address_+=2*stride;
         const auto clip1=registers_[0xd4],clip2=registers_[0xd5],region1=registers_[0x15],region2=registers_[0x16];
@@ -532,10 +531,14 @@ void GeServices::primitive(unsigned value) {
         // Live views from prepare_raster_memory cover the scissor/region rectangle that bounds this clear.
         const unsigned bytes=format==3?4:2,full=format==3?0xffffffffu:0xffffu;const bool clear_depth=registers_[0xd3]&0x400;
         const auto depth_value=static_cast<std::uint16_t>(std::clamp(second.z,0.0f,65535.0f));
-        for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
+        // Rows are independent fills of the current target: the lanes take them in primitive order like any draw, so
+        // a clear no longer drains the queued draws. The views are this draw's, as later draws may move them.
+        auto* const color_bytes=color_memory_.bytes;auto* const depth_bytes=depth_memory_.bytes;
+        raster_rows(y0,y1,x0,x1,[=,this](int first,int last,RasterCounters&){
+        for(int y=first;y<last;++y)for(int x=x0;x<x1;++x){
             const auto pixel=y*width+x;const auto address=color_base+pixel*bytes;
             if(mask){
-                if(auto* p=color_memory_.bytes?color_memory_.bytes+std::size_t(pixel)*bytes:nullptr){
+                if(auto* p=color_bytes?color_bytes+std::size_t(pixel)*bytes:nullptr){
                     // A mask covering the whole pixel leaves nothing of the old value.
                     unsigned old=0;if(mask!=full){old=unsigned(p[0])|(unsigned(p[1])<<8);if(bytes==4)old|=(unsigned(p[2])<<16)|(unsigned(p[3])<<24);}
                     const auto value=(old&~mask)|(color&mask);p[0]=std::uint8_t(value);p[1]=std::uint8_t(value>>8);if(bytes==4){p[2]=std::uint8_t(value>>16);p[3]=std::uint8_t(value>>24);}
@@ -543,10 +546,11 @@ void GeServices::primitive(unsigned value) {
             }
             if(clear_depth){
                 const auto depth_pixel=y*depth_width+x;
-                if(auto* p=depth_memory_.bytes?depth_memory_.bytes+std::size_t(depth_pixel)*2:nullptr){p[0]=std::uint8_t(depth_value);p[1]=std::uint8_t(depth_value>>8);}
+                if(auto* p=depth_bytes?depth_bytes+std::size_t(depth_pixel)*2:nullptr){p[0]=std::uint8_t(depth_value);p[1]=std::uint8_t(depth_value>>8);}
                 else write16(depth_base+depth_pixel*2,depth_value);
             }
         }
+        });
     }
     ++clears;
 }

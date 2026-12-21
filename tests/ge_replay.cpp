@@ -148,7 +148,11 @@ int main(int argc,char** argv){
                 const auto h=digest(ram,digest(vram));combined=(combined^h)*1099511628211ull;
                 total_wall+=wall;total_cpu+=used;
                 const std::array<std::uint64_t,6> counts{ge.commands-before[0],ge.draws-before[1],ge.triangles-before[2],ge.pixels-before[3],ge.colored_pixels-before[4],ge.fragment_inputs-before[5]};
-                if(counts!=capture.counters)throw std::runtime_error("replay counters differ from the captured list in "+file);
+                if(counts!=capture.counters){
+                    std::string detail;
+                    for(unsigned i=0;i<counts.size();++i)detail+=" "+std::to_string(counts[i])+"/"+std::to_string(capture.counters[i]);
+                    throw std::runtime_error("replay counters differ from the captured list in "+file+" (replayed/captured commands, draws, triangles, pixels, colored, inputs:"+detail+")");
+                }
                 const auto first_diff=std::mismatch(vram.begin(),vram.end(),capture.vram_end.begin()).first;
                 const bool matched=first_diff==vram.end();
                 std::cout<<file.substr(file.find_last_of("/\\")+1)<<" run="<<r<<" ms="<<std::fixed<<std::setprecision(2)<<wall*1e3<<" mcycles="<<used*1e3

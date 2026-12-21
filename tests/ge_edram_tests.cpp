@@ -120,6 +120,20 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
         submit();
         require((ge.parallel_jobs>before)==(direct&&lanes>1));
         require(memory.device_load16(0x04000000+mapped)==0x4567);
+        // A clear sprite queues its rows on the lanes like any draw instead of draining them first, and stays on
+        // this thread when its color rows alias its depth rows.
+        for(unsigned i=0;i<2;++i){memory.store16(vertices+i*12+4,i*64);memory.store16(vertices+i*12+6,i*64);memory.store16(vertices+i*12+8,0x2468);}
+        command(0x1e,0);command(0x12,0x80011c);command(0xd3,0x401);
+        before=ge.parallel_jobs;
+        command(1,vertices&0xffffff);command(4,(6<<16)|2);submit();
+        require((ge.parallel_jobs>before)==(direct&&lanes>1));
+        require(memory.device_load16(0x04000000+mapped)==0x2468);
+        before=ge.parallel_jobs;
+        command(0x9c,depth^(width?(width<<3)|64:0x600));
+        for(unsigned i=0;i<2;++i)memory.store16(vertices+i*12+8,0x1357);
+        command(1,vertices&0xffffff);command(4,(6<<16)|2);submit();
+        require(ge.parallel_jobs==before&&memory.device_load16(0x04000000+mapped)==0x1357);
+        command(0x9c,0);
         command(0xd3,0);command(0x1e,0);command(0x16,63|(7<<10));command(0xd5,63|(7<<10));submit();
     }
     // A through-mode strip clears RGB and depth, preserving destination stencil.
