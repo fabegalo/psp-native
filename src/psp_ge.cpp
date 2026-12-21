@@ -515,14 +515,15 @@ void GeServices::primitive(unsigned value) {
     }
     if(type!=6||(count&1)||!(registers_[0x12]&(1u<<23))||((registers_[0x12]>>11)&3))throw psprecomp::Error("Unsupported GE clear geometry");
     const unsigned width=registers_[0x9d]&0x7ff,depth_width=registers_[0x9f]&0x7ff,format=registers_[0xd2]&3;
-    if(!width)throw psprecomp::Error("GE clear has no framebuffer stride");
+    // The GE does not validate strides: with stride 0 every row addresses the first one (base+x*bytes).
+    const int row_limit=width?int(width):1024;
     const auto color_base=framebuffer(registers_[0x9c],registers_[0x9d]),depth_base=depthbuffer(registers_[0x9e],registers_[0x9f],format);
     flush_raster();
     for(unsigned i=0;i<count;i+=2) {
         unsigned stride{};const auto context=live_context();const auto first=vertex(context,carry_,vertex_address_,stride),second=vertex(context,carry_,vertex_address_+stride,stride);vertex_address_+=2*stride;
         const auto clip1=registers_[0xd4],clip2=registers_[0xd5],region1=registers_[0x15],region2=registers_[0x16];
         const int x0=std::max({0,int(std::floor(std::min(first.x,second.x))),int(clip1&1023),int(region1&1023)}),y0=std::max({0,int(std::floor(std::min(first.y,second.y))),int((clip1>>10)&1023),int((region1>>10)&1023)});
-        const int x1=std::min({int(width),int(std::ceil(std::max(first.x,second.x))),int((clip2&1023)+1),int((region2&1023)+1)}),y1=std::min({1024,int(std::ceil(std::max(first.y,second.y))),int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1)});
+        const int x1=std::min({row_limit,int(std::ceil(std::max(first.x,second.x))),int((clip2&1023)+1),int((region2&1023)+1)}),y1=std::min({1024,int(std::ceil(std::max(first.y,second.y))),int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1)});
         unsigned color=second.color,mask=0;
         if(format==3){if(registers_[0xd3]&0x100)mask|=0xffffff;if(registers_[0xd3]&0x200)mask|=0xff000000;}
         else if(format==0){color=((color&255)>>3)|((((color>>8)&255)>>2)<<5)|((((color>>16)&255)>>3)<<11);if(registers_[0xd3]&0x100)mask=0xffff;}
@@ -541,7 +542,6 @@ void GeServices::primitive(unsigned value) {
                 }else if(format==3)write32(address,(read32(address)&~mask)|(color&mask));else write16(address,(read16(address)&~mask)|(color&mask));
             }
             if(clear_depth){
-                if(!depth_width)throw psprecomp::Error("GE clear has no depth stride");
                 const auto depth_pixel=y*depth_width+x;
                 if(auto* p=depth_memory_.bytes?depth_memory_.bytes+std::size_t(depth_pixel)*2:nullptr){p[0]=std::uint8_t(depth_value);p[1]=std::uint8_t(depth_value>>8);}
                 else write16(depth_base+depth_pixel*2,depth_value);

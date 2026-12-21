@@ -159,6 +159,16 @@ int main(){try{
     // Through mode ignores fog even when enabled in persistent state.
     for(unsigned i=0;i<4;++i){memory.store32(vertices+i*16+4,std::bit_cast<unsigned>(i&1?2.0f:0.0f));memory.store32(vertices+i*16+8,std::bit_cast<unsigned>(i&2?2.0f:0.0f));}
     cursor=list;command(1,vertices&0xffffff);command(0x12,0x80019c);command(4,(4<<16)|4);command(15,0);command(12,0);submit();require((memory.device_load32(0x04000000)&0xffffff)==0xff);
+    {   // A clear before the frame and depth strides are set: the GE addresses base+(y*0+x)*bytes, so every row
+        // of the rectangle lands on the first row and nothing beyond it changes.
+        memory.device_store32(0x04000000+16,0x0badf00d);memory.device_store32(0x04000000+2048,0x0badf00d);memory.device_store16(0x04600000+0x40000+8,0x1234);
+        for(unsigned i=0;i<2;++i){memory.store32(vertices+i*12,0xff445566);memory.store16(vertices+i*12+4,i*4);memory.store16(vertices+i*12+6,i*3);memory.store16(vertices+i*12+8,i?0x2222:0);}
+        cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011c);command(0x15,0);command(0x16,7|(7<<10));command(0xd4,0);command(0xd5,7|(7<<10));
+        command(0x9c,0);command(0x9d,0);command(0x9e,0x40000);command(0x9f,0);command(0xd2,3);command(0xd3,0x501);command(4,(6<<16)|2);command(0xd3,0);command(15,0);command(12,0);submit();
+        for(unsigned x=0;x<4;++x)require((memory.device_load32(0x04000000+x*4)&0xffffff)==0x445566&&memory.device_load16(0x04600000+0x40000+x*2)==0x2222);
+        require(memory.device_load32(0x04000000+16)==0x0badf00d&&memory.device_load32(0x04000000+2048)==0x0badf00d&&memory.device_load16(0x04600000+0x40000+8)==0x1234);
+        cursor=list;command(0x9d,512);command(0x9f,512);command(15,0);command(12,0);submit();
+    }
     constexpr unsigned protected_target=0x08908000;
     memory.device_store32(protected_target,0x12345678);memory.protect_executable(protected_target,64);
     for(unsigned i=0;i<2;++i){memory.store32(vertices+i*12,0xffffffff);memory.store16(vertices+i*12+4,i*2);memory.store16(vertices+i*12+6,i*2);memory.store16(vertices+i*12+8,0);}
