@@ -19,6 +19,8 @@ struct MediaServices::Atrac {
     std::array<float,2048> left{},right{};
     int decoded{};
     bool resident{};
+    // The buffer can hold the whole file (libatrac3plus+0x2A04 status 2, or 3 while halfway loaded).
+    bool linear() const {return capacity>=std::uint64_t(format.data_offset)+format.data_bytes;}
     ~Atrac() {psp_atrac_destroy(decoder);}
 };
 // ---- avcodec.prx boundary (A4 extension): sceVideocodec, sceAudiocodec and sceMpegbase ----
@@ -621,7 +623,7 @@ void MediaServices::restart_loop(Atrac& stream) {
     void* decoder=psp_atrac_create(stream.format.codec,stream.format.channels,stream.format.block_bytes,stream.format.extra.data(),stream.format.extra.size());
     if(!decoder)throw psprecomp::Error("ATRAC loop decoder reset failed");
     psp_atrac_destroy(stream.decoder);stream.decoder=decoder;stream.position=sample;stream.skip=static_cast<unsigned>(raw-first*frame_samples);stream.offer=0;
-    if(stream.resident){stream.read=offset;stream.buffered=stream.format.data_offset+stream.format.data_bytes-offset;}
+    if(stream.linear()){stream.read=offset;stream.buffered=stream.loaded>offset?stream.loaded-offset:0;}
     else{stream.read=stream.write=stream.buffered=0;stream.loaded=offset;}
     if(stream.loops>0)--stream.loops;
 }
@@ -652,13 +654,16 @@ void MediaServices::register_atrac() {
         if(id<6){auto stream=std::make_unique<Atrac>();stream->codec=codec;atrac_[id]=std::move(stream);}
         kernel_.result(id);
     });
-    auto set_data=[this,free_id](bool allocate) {
+    // libatrac3plus+0x32C: SetData is the halfway setup with readSize == bufferSize. A buffer that holds the
+    // whole file but only readSize of it loaded is status 3 (+0x2A04); AddStreamData then appends the rest.
+    auto set_data=[this,free_id](bool allocate,bool halfway) {
         require_module(0x302);
         auto* stream=allocate?nullptr:find_atrac(kernel_.arg(0));
         if(!allocate&&!stream)return;
-        const auto address=kernel_.arg(allocate?0:1),size=kernel_.arg(allocate?1:2);
-        if((address&3)||!size||!kernel_.memory.contains(address,size)){kernel_.result(0x80630001);return;}
-        std::vector<std::uint8_t> header(std::min(size,65536u));kernel_.memory.copy_out(address,header);
+        const auto address=kernel_.arg(allocate?0:1),read_size=kernel_.arg(allocate?1:2),size=halfway?kernel_.arg(allocate?2:3):read_size;
+        if(size<read_size){kernel_.result(0x80630013);return;}
+        if((address&3)||!read_size||!kernel_.memory.contains(address,size)){kernel_.result(0x80630001);return;}
+        std::vector<std::uint8_t> header(std::min(read_size,65536u));kernel_.memory.copy_out(address,header);
         AtracFormat format;
         try{format=atrac_format(header);}catch(const std::exception&){kernel_.result(0x80630006);return;}
         const auto id=allocate?free_id(format.codec):kernel_.arg(0);
@@ -666,14 +671,15 @@ void MediaServices::register_atrac() {
         std::unique_ptr<Atrac> pending;
         if(allocate){pending=std::make_unique<Atrac>();stream=pending.get();stream->codec=format.codec;}
         if(format.codec!=stream->codec){kernel_.result(0x80630007);return;}
-        if(size<format.data_offset+format.block_bytes*2 && size<std::uint64_t(format.data_offset)+format.data_bytes){kernel_.result(0x80630011);return;}
+        const auto end=std::uint64_t(format.data_offset)+format.data_bytes;
+        if(size<end&&read_size<format.data_offset+format.block_bytes*2){kernel_.result(0x80630011);return;}
         void* decoder=psp_atrac_create(format.codec,format.channels,format.block_bytes,format.extra.data(),format.extra.size());
         if(!decoder){kernel_.result(0x80630008);return;}
         psp_atrac_destroy(stream->decoder);stream->decoder=decoder;stream->format=std::move(format);
         stream->buffer=address;stream->capacity=size;stream->read=stream->format.data_offset;
-        stream->loaded=static_cast<unsigned>(std::min<std::uint64_t>(size,std::uint64_t(stream->format.data_offset)+stream->format.data_bytes));
+        stream->loaded=static_cast<unsigned>(std::min<std::uint64_t>(read_size,end));
         stream->write=stream->loaded%size;stream->buffered=stream->loaded-stream->read;stream->position=0;stream->loops=0;
-        stream->resident=size>=std::uint64_t(stream->format.data_offset)+stream->format.data_bytes;
+        stream->resident=read_size>=end;
         stream->skip=stream->format.delay+(stream->codec?368:69);
         const unsigned frame_samples=stream->codec?2048:1024;
         while(stream->skip>=frame_samples){if(!audio_frame(*stream))return;stream->skip-=frame_samples;}
@@ -681,13 +687,14 @@ void MediaServices::register_atrac() {
         if(allocate)atrac_[id]=std::move(pending);
         kernel_.result(allocate?id:0);
     };
-    bind(0x0E2A73AB,"sceAtracSetData",[set_data]{set_data(false);});
-    bind(0x7A20E7AF,"sceAtracSetDataAndGetID",[set_data]{set_data(true);});
+    bind(0x0E2A73AB,"sceAtracSetData",[set_data]{set_data(false,false);});
+    bind(0x7A20E7AF,"sceAtracSetDataAndGetID",[set_data]{set_data(true,false);});
+    bind(0x0FAE370E,"sceAtracSetHalfwayBufferAndGetID",[set_data]{set_data(true,true);});
     bind(0x83E85EA0,"sceAtracGetSecondBufferInfo",[this]{
         auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
         if(!stream->decoder){kernel_.result(0x80630010);return;}
         const auto& format=stream->format;
-        const bool trailer=!stream->resident&&format.loop&&format.loop->end+1<format.samples;
+        const bool trailer=!stream->linear()&&format.loop&&format.loop->end+1<format.samples;
         unsigned offset=0,bytes=0;
         if(trailer) {
             const auto frame=(std::uint64_t(format.loop->end)+format.delay+(stream->codec?368:69))/(stream->codec?2048:1024);
@@ -717,6 +724,14 @@ void MediaServices::register_atrac() {
         auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
         if(!stream->decoder){kernel_.result(0x80630010);return;}
         const auto size=kernel_.arg(1);
+        // libatrac3plus+0x9B4: nothing to add once all data is loaded; a halfway buffer takes the rest of the
+        // file without a prior GetStreamDataInfo and becomes all-loaded when it is complete.
+        if(stream->resident){kernel_.result(0x80630009);return;}
+        if(stream->linear()){
+            const auto rest=stream->format.data_offset+stream->format.data_bytes-stream->loaded;
+            if(size>rest){kernel_.result(0x80630018);return;}
+            stream->write+=size;stream->buffered+=size;stream->loaded+=size;stream->offer=0;stream->resident=size==rest;kernel_.result(0);return;
+        }
         if(size>stream->offer){kernel_.result(0x80630018);return;}
         stream->write=(stream->write+size)%stream->capacity;stream->buffered+=size;stream->loaded+=size;stream->offer=0;kernel_.result(0);
     });
@@ -724,7 +739,7 @@ void MediaServices::register_atrac() {
         auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
         if(!stream->decoder){kernel_.result(0x80630010);return;}
         if(stream->format.samples&&stream->position>=stream->format.samples){kernel_.result(0x80630024);return;}
-        if(stream->loops&&!stream->resident&&stream->format.loop->end+1<stream->format.samples){kernel_.result(0x80630012);return;}
+        if(stream->loops&&!stream->linear()&&stream->format.loop->end+1<stream->format.samples){kernel_.result(0x80630012);return;}
         const unsigned frame_samples=stream->codec?2048:1024;
         while(stream->skip>=frame_samples){if(!audio_frame(*stream))return;stream->skip-=frame_samples;}
         if(stream->buffered<stream->format.block_bytes){kernel_.result(0x80630023);return;}
@@ -773,6 +788,67 @@ void MediaServices::register_atrac() {
     });
     bind(0xFAA4F89B,"sceAtracGetLoopStatus",[this]{auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;if(!stream->decoder){kernel_.result(0x80630010);return;}kernel_.memory.store32(kernel_.arg(1),static_cast<unsigned>(stream->loops));kernel_.memory.store32(kernel_.arg(2),stream->format.loop?1:0);kernel_.result(0);});
     bind(0xA2BBA8BE,"sceAtracGetSoundSample",[this]{auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;if(!stream->decoder){kernel_.result(0x80630010);return;}kernel_.memory.store32(kernel_.arg(1),stream->format.samples-1);kernel_.memory.store32(kernel_.arg(2),stream->format.loop?stream->format.loop->start:UINT32_MAX);kernel_.memory.store32(kernel_.arg(3),stream->format.loop?stream->format.loop->end:UINT32_MAX);kernel_.result(0);});
+    // libatrac3plus+0xF3C/+0x101C: a seek counts from the delayed sample (sample + fact and codec delay, +0x298C).
+    // +0x32B4 fills SceAtracBufferInfo {first: write pointer, writable, minimum, file offset; second: the same}.
+    // Status 6 (a loop before the end while streaming) needs the second buffer, which is never set here.
+    struct Seek {std::array<unsigned,8> info{};int first{};};
+    auto seek_info=[this](Atrac& stream,unsigned sample)->std::optional<Seek>{
+        const auto& format=stream.format;
+        if(!stream.linear()&&format.loop&&format.loop->end+1<format.samples){kernel_.result(0x80630012);return {};}
+        if(sample>=format.samples){kernel_.result(0x80630015);return {};}
+        const unsigned shift=stream.codec?11:10,codec_delay=stream.codec?368:69,block=format.block_bytes,end=format.data_offset+format.data_bytes;
+        const unsigned delayed=sample+format.delay+codec_delay,frame=delayed>>shift;const bool early=(delayed&((1u<<shift)-1))<codec_delay;
+        // +0x2348: decoding restarts one frame before the sample's, or two inside the codec delay (+0x23D4).
+        Seek seek;seek.first=int(frame)-1-(early&&frame!=1?1:0);
+        const unsigned offset=format.data_offset+static_cast<unsigned>(seek.first)*block;
+        seek.info[0]=seek.info[4]=stream.buffer;
+        if(stream.resident)return seek;
+        if(stream.linear()) {  // +0x3308: the rest of the file is appended at the loaded end
+            const auto need=format.data_offset+(frame+1)*block;
+            seek.info[0]=stream.buffer+stream.loaded;seek.info[1]=end-stream.loaded;seek.info[2]=need>stream.loaded?need-stream.loaded:0;seek.info[3]=stream.loaded;
+            return seek;
+        }
+        seek.info[1]=std::min(end-offset,stream.capacity/block*block);seek.info[2]=(early?3:2)*block;seek.info[3]=offset;  // +0x33BC
+        return seek;
+    };
+    bind(0x2DD3E298,"sceAtracGetBufferInfoForResetting",[this,seek_info]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        if(!stream->decoder){kernel_.result(0x80630010);return;}
+        const auto seek=seek_info(*stream,kernel_.arg(1));if(!seek)return;
+        for(unsigned i=0;i<8;++i)kernel_.memory.store32(kernel_.arg(2)+4*i,seek->info[i]);kernel_.result(0);
+    });
+    // +0x3540: the written sizes must lie within the reported minimum and writable bytes.
+    bind(0x644E5607,"sceAtracResetPlayPosition",[this,seek_info]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        if(!stream->decoder){kernel_.result(0x80630010);return;}
+        const auto sample=kernel_.arg(1),first_bytes=kernel_.arg(2),second_bytes=kernel_.arg(3);
+        const auto seek=seek_info(*stream,sample);if(!seek)return;
+        if(first_bytes<seek->info[2]||first_bytes>seek->info[1]){kernel_.result(0x80630016);return;}
+        if(second_bytes<seek->info[6]||second_bytes>seek->info[5]){kernel_.result(0x80630017);return;}
+        auto& format=stream->format;const unsigned frame_samples=stream->codec?2048:1024,block=format.block_bytes,end=format.data_offset+format.data_bytes;
+        void* decoder=psp_atrac_create(format.codec,format.channels,block,format.extra.data(),format.extra.size());
+        if(!decoder)throw psprecomp::Error("ATRAC reset decoder creation failed");
+        psp_atrac_destroy(stream->decoder);stream->decoder=decoder;
+        // Before the first frame there is no history to rebuild: decoding starts at frame 0, as after SetData.
+        const auto first=static_cast<unsigned>(std::max(seek->first,0)),start=format.data_offset+first*block;
+        stream->position=sample;stream->skip=sample+format.delay+(stream->codec?368:69)-first*frame_samples;stream->offer=0;
+        if(stream->linear()) {
+            if(!stream->resident){stream->loaded+=first_bytes;stream->write+=first_bytes;stream->resident=stream->loaded>=end;}
+            stream->read=start;stream->buffered=stream->loaded>start?stream->loaded-start:0;
+        } else {
+            const auto skipped=start-seek->info[3];  // bytes of the reported range before the decoding start
+            stream->read=skipped;stream->buffered=first_bytes-skipped;stream->write=first_bytes%stream->capacity;stream->loaded=seek->info[3]+first_bytes;
+        }
+        kernel_.result(0);
+    });
+    // libatrac3plus+0x170C: kbit/s from the block size (352.8 = 44100*8/1000 per 1024-sample unit); ATRAC3plus
+    // rounds to a multiple of 16, ATRAC3 to the nearest kbit/s.
+    bind(0xA554A158,"sceAtracGetBitrate",[this]{
+        auto* stream=find_atrac(kernel_.arg(0));if(!stream)return;
+        if(!stream->decoder){kernel_.result(0x80630010);return;}
+        const unsigned rate=stream->format.block_bytes*352800u/1000u;
+        kernel_.memory.store32(kernel_.arg(1),stream->codec?((rate>>11)+8)&~15u:(rate+511)>>10);kernel_.result(0);
+    });
     bind(0x61EB33F5,"sceAtracReleaseAtracID",[this]{require_module(0x302);kernel_.result(atrac_.erase(kernel_.arg(0))?0:0x80630005);});
 }
 }

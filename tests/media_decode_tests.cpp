@@ -56,6 +56,44 @@ void atrac_loops(const std::vector<std::uint8_t>& bytes,unsigned capacity,int lo
     else{require(call("sceAtrac3plus",0xFAA4F89B,{id,info,info+4})==0&&memory.load32(info)==UINT32_MAX&&memory.load32(info+4)==1,"Infinite loop count was consumed");}
     std::cout<<"Original ATRAC HLE loop: two exact-length passes, "<<(capacity>=bytes.size()?"resident":"streamed/refilled")<<", matching restart PCM\n";
 }
+// libatrac3plus+0x32C/+0x2A04/+0x9B4: a halfway buffer holds the whole file but starts with only readSize of it
+// loaded; AddStreamData appends the rest without a refill query and the stream is then all-loaded.
+void atrac_halfway(std::vector<std::uint8_t> riff){
+    // The ATRAC3 decoder needs the 14-byte fmt extension: version 1, 2048 samples per frame, no joint stereo, frame factor 1.
+    const std::array<std::uint8_t,14> extension{1,0,0,8,0,0,0,0,0,0,1,0,0,0};
+    riff.insert(riff.begin()+38,extension.begin(),extension.end());riff[16]=32;riff[36]=14;
+    for(unsigned i=0;i<4;++i)riff[4+i]=static_cast<std::uint8_t>((riff.size()-8)>>(8*i));
+    const auto format=pspnative::atrac_format(riff);const unsigned end=format.data_offset+format.data_bytes,first=format.data_offset+format.block_bytes;
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,[](auto&,auto&){},"entry");
+    pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::UtilityModules modules(kernel);pspnative::MediaServices media(kernel,modules);auto& memory=runtime.memory();
+    auto call=[&](const char* lib,unsigned nid,std::initializer_list<unsigned> args){auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;unsigned i=4;for(auto arg:args)cpu.gpr[i++]=arg;runtime.invoke_import(lib,nid,cpu);require(!runtime.stopped(),"Halfway HLE stopped");return cpu.gpr[2];};
+    require(call("sceUtility",0x2A2B3DE0,{0x300})==0&&call("sceUtility",0x2A2B3DE0,{0x302})==0,"Halfway modules failed");
+    constexpr unsigned buffer=0x08910000,info=0x08e10000;
+    memory.copy_in(buffer,std::span(riff).first(first));
+    require(call("sceAtrac3plus",0x0FAE370E,{buffer,end,first})==0x80630013,"Halfway buffer smaller than its loaded part accepted");
+    const auto id=call("sceAtrac3plus",0x0FAE370E,{buffer,first,end});require(id<6,"Halfway ATRAC setup failed");
+    require(call("sceAtrac3plus",0x5D268707,{id,info,info+4,info+8})==0&&memory.load32(info)==buffer+first&&memory.load32(info+4)==end-first&&memory.load32(info+8)==first,"Halfway refill window wrong");
+    require(call("sceAtrac3plus",0x9AE849A7,{id,info})==0&&memory.load32(info)==1,"Halfway remaining frames wrong");
+    // libatrac3plus+0x170C: 192-byte ATRAC3 blocks are (192*352800/1000+511)>>10 = 66 kbit/s.
+    require(call("sceAtrac3plus",0xA554A158,{id,info})==0&&memory.load32(info)==66,"ATRAC3 bitrate wrong");
+    require(call("sceAtrac3plus",0x7DB31251,{id,end-first+1})==0x80630018,"Halfway buffer accepted data past the file");
+    require(call("sceAtrac3plus",0x7DB31251,{id,end-first-format.block_bytes})==0&&call("sceAtrac3plus",0x7DB31251,{id,format.block_bytes})==0,"Halfway append without refill query failed");
+    require(call("sceAtrac3plus",0x9AE849A7,{id,info})==0&&memory.load32(info)==UINT32_MAX,"Completed halfway buffer is not all-loaded");
+    require(call("sceAtrac3plus",0x7DB31251,{id,1})==0x80630009,"All-loaded ATRAC accepted more data");
+    memory.store32(info,1);require(call("sceAtrac3plus",0x2DD3E298,{id,0,info})==0&&memory.load32(info)==buffer&&!memory.load32(info+4)&&!memory.load32(info+12),"All-loaded reset needs no data");
+    require(call("sceAtrac3plus",0x61EB33F5,{id})==0,"Halfway ATRAC release failed");
+    // libatrac3plus+0x3308/+0x3540: seeking to sample 2048 (delayed 2186, frame 2) in a halfway buffer needs the file up
+    // to the end of frame 2 appended; decoding restarts at frame 1.
+    const auto seek=call("sceAtrac3plus",0x0FAE370E,{buffer,first,end});require(seek<6,"Halfway seek setup failed");
+    require(call("sceAtrac3plus",0x2DD3E298,{seek,format.samples,info})==0x80630015,"Seek past the last sample accepted");
+    require(call("sceAtrac3plus",0x2DD3E298,{seek,2048,info})==0,"Halfway seek query failed");
+    const std::array<unsigned,8> expected{buffer+first,end-first,2*format.block_bytes,first,buffer,0,0,0};
+    for(unsigned i=0;i<8;++i)require(memory.load32(info+4*i)==expected[i],"Halfway seek buffer information wrong");
+    require(call("sceAtrac3plus",0x644E5607,{seek,2048,2*format.block_bytes-1,0})==0x80630016&&call("sceAtrac3plus",0x644E5607,{seek,2048,2*format.block_bytes,1})==0x80630017,"Seek accepted sizes outside the reported range");
+    require(call("sceAtrac3plus",0x644E5607,{seek,2048,2*format.block_bytes,0})==0,"Halfway seek failed");
+    require(call("sceAtrac3plus",0xE23E3A35,{seek,info})==0&&memory.load32(info)==2048&&call("sceAtrac3plus",0x9AE849A7,{seek,info})==0&&memory.load32(info)==2,"Halfway seek position or buffered frames wrong");
+    require(call("sceAtrac3plus",0x61EB33F5,{seek})==0,"Halfway seek release failed");
+}
 namespace {
 struct MovieProbe {
     pspnative::Kernel* kernel{};std::span<const std::uint8_t> source;unsigned offset{},end{},video{},audio{},callbacks{},wraps{},destination{},offered{},return_pc{},steps{};
@@ -107,6 +145,7 @@ int wmain(int argc,wchar_t** argv) {
         std::vector<std::uint8_t> riff;auto word=[&](unsigned value){for(unsigned i=0;i<4;++i)riff.push_back(static_cast<std::uint8_t>(value>>(8*i)));};auto tag=[&](const char* text){riff.insert(riff.end(),text,text+4);};
         tag("RIFF");word(0);tag("WAVE");tag("fmt ");word(18);riff.insert(riff.end(),{0x70,2,2,0,0x44,0xac,0,0,0,0,0,0,192,0,0,0,0,0});tag("fact");word(12);word(4096);word(69);word(81);tag("smpl");word(60);const auto smpl=riff.size();for(unsigned i=0;i<15;++i)word(i==7?1:i==11?81:i==12?4176:0);tag("data");word(192*8);riff.resize(riff.size()+192*8);for(unsigned i=0;i<4;++i)riff[4+i]=static_cast<std::uint8_t>((riff.size()-8)>>(8*i));
         const auto loop_format=pspnative::atrac_format(riff);require(loop_format.delay==69&&loop_format.loop&&loop_format.loop->start==0&&loop_format.loop->end==4095,"RIFF loop sample coordinates/fact extension failed");
+        atrac_halfway(riff);
         // Eight ATRAC3 frames minus codec and encoder delay. The loop origin
         // does not reduce the number of samples available to the decoder.
         const auto samples_at=smpl-20;
@@ -140,7 +179,7 @@ int wmain(int argc,wchar_t** argv) {
         require(stamped.size()==1&&stamped[0].pts==1000&&stamped[0].dts==900&&unstamped.size()==1&&!unstamped[0].pts&&!unstamped[0].dts&&flushed.size()==2&&!flushed[0].pts&&flushed[1].pts==4000,"AVC timestamps must belong only to the first access unit commencing in a PES packet");
         fragment.payload[4]=0;rejected=false;try{audio_frames.push(fragment);}catch(const std::exception&){rejected=true;}require(rejected,"Invalid PSMF frame sync accepted");
         pspnative::H264Decoder decoder(480,272);
-        if(argc==1){std::cout<<"RIFF rejection, split PES framing and Windows H.264 initialization passed\n";return 0;}
+        if(argc==1){std::cout<<"RIFF rejection, ATRAC halfway buffer, split PES framing and Windows H.264 initialization passed\n";return 0;}
         const auto atrac=read(argv[1]);const auto format=pspnative::atrac_format(atrac);
         require(std::uint64_t(format.data_offset)+format.data_bytes<=atrac.size(),"Truncated ATRAC fixture");
         if(argc==2){atrac_loops(atrac,static_cast<unsigned>(atrac.size()));atrac_loops(atrac,65536,-1);return 0;}
