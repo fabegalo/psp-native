@@ -368,7 +368,8 @@ the game's own PSP. The chnnlsv commands 4/7 and 5/8 go to the same kind of
 separate local, hash-pinned reference executable, built on the user's machine
 and registered in the user tools folder (`tools/savedata-kirk.json`: folder and
 SHA-256). It is never distributed and keeps no keys outside its own build. Only
-the key slots chnnlsv 6.61 passes are accepted. Without the reference, the HLE
+the key slots chnnlsv 6.61 passes are accepted. The calling thread waits for each request
+as for the KIRK device, so audio and the dialog keep running during a save. Without the reference, the HLE
 keeps refusing the firmware dialog modes. Saves written this way are not
 certified to load on a physical PSP. The game boot loads `utility.prx` before
 impose, as game-mode pspbtcnf does; the utility locks the volatile partition

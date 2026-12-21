@@ -32,6 +32,8 @@
 #include <utility>
 #include <chrono>
 #include <fstream>
+#include <future>
+#include <memory>
 #include <iostream>
 #include <span>
 #include <iterator>
@@ -76,14 +78,30 @@ void reference_request(pspnative::Kernel& kernel){
     require(allowed&&size==length-20&&size%16==0&&mem.load32(in)==(encrypt?4:5)&&
             (capacity==length||(!encrypt&&capacity==size)),"Unexpected KIRK reference header");
     const auto written=encrypt?length:size;
-    pspnative::host::verified_exchange(_wgetenv(L"PSP_NATIVE_SAVEDATA_TOOL"),
-        std::getenv("PSP_NATIVE_SAVEDATA_SHA256"),length,std::to_wstring(cmd)+L" "+std::to_wstring(size),
-        [&](auto* data){mem.copy_out(in,{data,length});},
-        [&](auto* data){
-            mem.dcache_range(out,written,true,true);
-            mem.device_copy_in(out,{data,written});
-        });
-    kernel.result(0);
+    const auto* tool=_wgetenv(L"PSP_NATIVE_SAVEDATA_TOOL");const auto* pin=std::getenv("PSP_NATIVE_SAVEDATA_SHA256");
+    // The helper runs as its own process (tens of milliseconds each, about 150 requests per save), so the
+    // calling thread waits for it as for the KIRK device while audio and the dialog's other threads run on.
+    auto exchange=std::make_shared<std::future<std::vector<std::uint8_t>>>(std::async(std::launch::async,
+        [tool=std::wstring(tool?tool:L""),pin=std::string(pin?pin:""),input=[&]{
+            std::vector<std::uint8_t> bytes(length);mem.copy_out(in,bytes);return bytes;}(),
+         length,written,parameters=std::to_wstring(cmd)+L" "+std::to_wstring(size)]() mutable{
+            std::vector<std::uint8_t> output(written);
+            pspnative::host::verified_exchange(tool.empty()?nullptr:tool.c_str(),pin.empty()?nullptr:pin.c_str(),
+                length,parameters,[&](auto* data){std::copy(input.begin(),input.end(),data);},
+                [&](auto* data){std::copy(data,data+written,output.begin());});
+            SecureZeroMemory(input.data(),input.size());
+            return output;
+        }));
+    auto complete=[&kernel,exchange,out,written]()->std::optional<unsigned>{
+        if(exchange->wait_for(std::chrono::seconds(0))!=std::future_status::ready)return {};
+        auto data=exchange->get();
+        kernel.memory.dcache_range(out,written,true,true);
+        kernel.memory.device_copy_in(out,{data.data(),written});
+        SecureZeroMemory(data.data(),data.size());
+        return 0u;
+    };
+    if(kernel.interrupts_enabled&&kernel.dispatch_enabled()){kernel.wait_device(std::move(complete));return;}
+    exchange->wait();kernel.result(*complete());
 }
 // A host fault ends the session with its code, location and unwound callers as module+offset, then the
 // default handling, so a crash is reported instead of ending the run silently.
