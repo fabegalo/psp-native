@@ -13,11 +13,11 @@ Run PlayStation Portable software on Windows x64 by compiling Allegrex code loca
 
 ## Compatibility
 
-LEGO Batman reached Gotham with sound and controls on the PSP-1000 profile. Development builds also reached the original XMB and combat in Chains of Olympus. Full games remain unverified.
+LEGO Batman, GTA: Vice City Stories and Chains of Olympus have reached gameplay from the original XMB on the PSP-1000 profile. Full games remain unverified. Each [release](https://github.com/fabegalo/psp-native/releases) lists what was measured.
 
 ## Build from source
 
-The Windows preview is built from source. Install Visual Studio 2022 C++ Build Tools with the Windows SDK and follow the build instructions below.
+Download the Windows x64 preview from [Releases](https://github.com/fabegalo/psp-native/releases), or build it yourself: install Visual Studio 2022 C++ Build Tools with the Windows SDK and follow the build instructions below.
 
 <details>
 <summary>Build commands</summary>

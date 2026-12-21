@@ -13,11 +13,11 @@ Execute software do PlayStation Portable no Windows x64 com recompilação local
 
 ## Compatibilidade
 
-LEGO Batman chegou a Gotham com som e controles no perfil PSP-1000. Versões de desenvolvimento também chegaram ao XMB original e ao combate em Chains of Olympus. Os jogos completos ainda aguardam validação.
+LEGO Batman, GTA: Vice City Stories e Chains of Olympus chegaram ao gameplay pela XMB original no perfil PSP-1000. Os jogos completos ainda aguardam validação. Cada [versão](https://github.com/fabegalo/psp-native/releases) lista o que foi medido.
 
 ## Compilar a partir do código-fonte
 
-A prévia para Windows é compilada a partir do código. Instale as ferramentas de C++ do Visual Studio 2022 com o Windows SDK e siga as instruções abaixo.
+Baixe a prévia para Windows x64 em [Releases](https://github.com/fabegalo/psp-native/releases) ou compile você mesmo: instale as ferramentas de C++ do Visual Studio 2022 com o Windows SDK e siga as instruções abaixo.
 
 <details>
 <summary>Comandos de compilação</summary>
