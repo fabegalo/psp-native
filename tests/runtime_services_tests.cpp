@@ -498,6 +498,12 @@ int main(int argc,char** argv) {
                 require(date(0)==2026&&date(1)==12&&date(2)==14&&date(3)==13&&date(4)==45&&date(5)==30&&memory.load32(area+12)==250);
                 tick(738944ull*86400*1000000);require(call("sceRtc",0x7ED29E40,{area,area+16})==0&&date(0)==2024&&date(1)==2&&date(2)==29);
                 tick(0);require(call("sceRtc",0x7ED29E40,{area,area+16})==0&&date(0)==1&&date(1)==1&&date(2)==1);
+                // sceRtcGetTick turns the fields back into the same ticks, leap day and the first tick included.
+                auto back=[&]{require(call("sceRtc",0x6FF40ACC,{area,area+24})==0);return memory.load32(area+24)|std::uint64_t(memory.load32(area+28))<<32;};
+                require(back()==0);
+                tick(738944ull*86400*1000000+1);require(call("sceRtc",0x7ED29E40,{area,area+16})==0&&back()==738944ull*86400*1000000+1);
+                tick(stamp);require(call("sceRtc",0x7ED29E40,{area,area+16})==0&&back()==stamp);
+                require(call("sceRtc",0x6FF40ACC,{0x88000000,area+24})==0x80000023);
                 require(call("sceRtc",0x7ED29E40,{0x88000000,area+16})==0x80000023);
                 // The firmware's sceRtcSetConf zone (-180) plus daylight saving (+60) minutes.
                 require(call("sceRtc_driver",0xDFF30673,{0,0,unsigned(-180),60})==0);

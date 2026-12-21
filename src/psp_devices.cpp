@@ -544,6 +544,27 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         kernel_.memory.store32(date+12,unsigned(micro));
         kernel_.result(0);
     });
+    // sceRtcGetTick: the inverse of sceRtcSetTick, the proleptic Gregorian fields as microseconds since 0001-01-01.
+    // The firmware's answer for fields outside the calendar is not established, so such a date stops the session.
+    kernel.bind("sceRtc",0x6FF40ACC,"sceRtcGetTick",[this,rtc_pointers]{
+        const auto date=kernel_.arg(0),tick=kernel_.arg(1);
+        if(!rtc_pointers({date,tick}))return;
+        if(!kernel_.memory.contains(date,16))throw psprecomp::Error("sceRtc pointer outside guest memory");
+        const unsigned year=kernel_.memory.load16(date),month=kernel_.memory.load16(date+2),day=kernel_.memory.load16(date+4);
+        const unsigned hour=kernel_.memory.load16(date+6),minute=kernel_.memory.load16(date+8),second=kernel_.memory.load16(date+10);
+        const unsigned micro=kernel_.memory.load32(date+12);
+        const bool leap=year%4==0&&(year%100!=0||year%400==0);
+        constexpr unsigned lengths[]={31,28,31,30,31,30,31,31,30,31,30,31};
+        if(!year||year>9999||!month||month>12||!day||day>lengths[month-1]+(month==2&&leap)||hour>23||minute>59||second>59||micro>999999)
+            throw psprecomp::Error("sceRtcGetTick: date outside the calendar is unsupported");
+        // Days from 0001-01-01 (days-from-civil, March-based years).
+        const std::int64_t y=std::int64_t(year)-(month<=2),era=y/400,yoe=y-era*400;
+        const std::int64_t doy=(153*(month>2?month-3:month+9)+2)/5+day-1,doe=yoe*365+yoe/4-yoe/100+doy;
+        const auto days=std::uint64_t(era*146097+doe-306);
+        const auto value=((days*86400+hour*3600ull+minute*60ull+second)*1000000ull)+micro;
+        kernel_.memory.store32(tick,unsigned(value));kernel_.memory.store32(tick+4,unsigned(value>>32));
+        kernel_.result(0);
+    });
     // rtc+0x16F8: sceRtcTickAddMinutes(local, utc, time zone + daylight saving minutes from sceRtcSetConf).
     kernel.bind("sceRtc",0x34885E0D,"sceRtcConvertUtcToLocalTime",[this,rtc_pointers,load_tick]{
         const auto utc=kernel_.arg(0),local=kernel_.arg(1);
