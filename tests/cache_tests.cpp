@@ -1,8 +1,9 @@
-#include "psprecomp/guest_memory.hpp"
+#include "psprecomp/runtime.hpp"
 #include <array>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 void require(bool value) {if(!value)throw std::runtime_error("PSP data-cache visibility regression");}
@@ -98,7 +99,7 @@ int main() {
             rejected=false;try{memory.store32(at,1);}catch(const std::exception&){rejected=true;}require(rejected);
             rejected=false;try{(void)memory.load8(at);}catch(const std::exception&){rejected=true;}require(rejected);
         }
-        // AOT views take resident hits inline with cache_line()'s age, statistics and dirty state; misses,
+        // AOT views take hits in the most recent way inline with cache_line()'s recency and dirty state; misses,
         // line crossings, uncached aliases and the scratchpad keep the out-of-line paths.
         memory.dcache_all(true,true);const auto aot_before=memory.cache_statistics();
         fast.aot_store32(address+3072,0x0badf00d);fast.aot_store16(address+3076,0x4455);fast.aot_store8(address+3078,0x66);
@@ -106,13 +107,51 @@ int main() {
         fast.aot_store32(0x00010010,7);require(fast.aot_load32(0x00010010)==7);
         fast.aot_store32((address+3200)|0x40000000,9);require(fast.aot_load32((address+3200)|0x40000000)==9);
         require(fast.aot_load32((address+3072)|0x80000000u)==0x0badf00d);  // a kernel alias hits the same line out of line
-        const auto aot_after=memory.cache_statistics();require(aot_after.misses==aot_before.misses+1&&aot_after.hits==aot_before.hits+6);
+        const auto aot_after=memory.cache_statistics();require(aot_after.misses==aot_before.misses+1);
         require(memory.device_load32(address+3072)==0);memory.dcache_range(address+3072,64,true,false);
         require(memory.device_load32(address+3072)==0x0badf00d&&memory.device_load32(address+3076)==0x00664455);
         fast.aot_store32(address+3134,0x11223344);require(fast.aot_load32(address+3134)==0x11223344&&memory.load32(address+3134)==0x11223344);
         const unsigned way_a=address+0x4000,way_b=way_a+8192,way_c=way_b+8192;  // three tags of one set
         memory.dcache_all(true,true);fast.aot_store32(way_a,0xa);fast.aot_store32(way_b,0xb);require(fast.aot_load32(way_a)==0xa);
         fast.aot_store32(way_c,0xc);require(memory.device_load32(way_b)==0xb&&memory.device_load32(way_a)==0);  // the hit kept way_a recent
+        fast.aot_store32(way_a,0x1a);  // back in the other way, resident and dirty again after each switch
+        require(fast.aot_load32(way_c)==0xc&&fast.aot_load32(way_a)==0x1a&&fast.aot_load32(way_c)==0xc&&memory.load32(way_a)==0x1a);
+        memory.dcache_range(way_a,64,true,true);require(memory.device_load32(way_a)==0x1a&&fast.aot_load32(way_c)==0xc);
+        for(unsigned at:{1u,3u,5u}){rejected=false;try{(void)fast.aot_load32(at);}catch(const std::exception&){rejected=true;}require(rejected);}  // no line is resident there
+        // Repeated stores to a dirty line skip the executable guard only while nothing in the line is protected.
+        const unsigned guarded=address+0xa000;fast.aot_store32(guarded,1);fast.aot_store32(guarded,2);
+        memory.protect_executable(guarded+32,4);
+        rejected=false;try{fast.aot_store32(guarded+32,3);}catch(const std::exception&){rejected=true;}require(rejected&&memory.load32(guarded+32)==0);
+        fast.aot_store32(guarded,4);fast.aot_store8(guarded+36,5);
+        rejected=false;try{fast.aot_store8(guarded+35,3);}catch(const std::exception&){rejected=true;}require(rejected);
+        memory.protect_executable(guarded+16,64);memory.unprotect_executable(guarded+32,4);  // the wider range still covers it
+        rejected=false;try{fast.aot_store32(guarded+32,3);}catch(const std::exception&){rejected=true;}require(rejected);
+        memory.unprotect_executable(guarded+16,64);fast.aot_store32(guarded+32,6);require(fast.aot_load32(guarded+32)==6);
+        // A written-back line is clean: the next store must make it dirty again.
+        memory.dcache_range(guarded,64,true,false);require(memory.device_load32(guarded)==4&&memory.device_load32(guarded+32)==6);
+        fast.aot_store32(guarded,7);memory.dcache_range(guarded,64,true,true);require(memory.device_load32(guarded)==7);
+        // Uncached main-RAM stores of every width and alignment write exactly their bytes, reach the last ones and stay guarded.
+        for(unsigned i=0;i<16;++i)memory.store8((address+0xc000+i)|0x40000000u,std::uint8_t(0x10+i));
+        memory.store16((address+0xc001)|0x40000000u,0xbeef);memory.store32((address+0xc005)|0xa0000000u,0xcafef00d);
+        require(memory.load32((address+0xc000)|0x40000000u)==0x13beef10&&memory.load32((address+0xc004)|0x40000000u)==0xfef00d14&&memory.load16((address+0xc008)|0x40000000u)==0x19ca);
+        const unsigned end=0x48000000u+unsigned(memory.size());memory.store32(end-4,0x01020304);memory.store16(end-2,0x0506);memory.store8(end-1,7);
+        require(memory.load32(end-4)==0x07060304&&memory.load16(end-2)==0x0706&&memory.load8(end-1)==7);
+        for(unsigned length:{4u,2u}){rejected=false;try{length==4?memory.store32(end-3,1):memory.store16(end-1,1);}catch(const std::exception&){rejected=true;}require(rejected);}
+        memory.protect_executable(address+0xc040,4);
+        for(unsigned offset:{0xc040u,0xc03du}){rejected=false;try{memory.store32((address+offset)|0x40000000u,1);}catch(const std::exception&){rejected=true;}require(rejected);}
+        memory.unprotect_executable(address+0xc040,4);
+        // The dispatcher's recent targets follow a new registration of the same address and of one sharing its slot.
+        {
+            static unsigned calls[3];
+            struct Unit{static void first(psprecomp::Runtime& rt,psprecomp::AllegrexContext&){++calls[0];rt.stop("first");}
+                static void second(psprecomp::Runtime& rt,psprecomp::AllegrexContext&){++calls[1];rt.stop("second");}
+                static void other(psprecomp::Runtime& rt,psprecomp::AllegrexContext&){++calls[2];rt.stop("other");}};
+            psprecomp::Runtime machine;machine.register_function(0x08804000,&Unit::first,"first");
+            machine.run(0x08804000,4);machine.run(0x08804000,4);machine.register_function(0x08804000,&Unit::second,"second");machine.run(0x08804000,4);
+            machine.register_function(0x08805000,&Unit::other,"other");machine.run(0x08805000,4);machine.run(0x08804000,4);machine.run(0x88804000,4);
+            require(calls[0]==2&&calls[1]==3&&calls[2]==1);
+            machine.run(0x08806000,4);require(machine.stop_reason().find("No recompiled function")!=std::string::npos);
+        }
         memory.store32(address+1024,0x12345678);const auto begin=std::chrono::steady_clock::now();std::uint64_t sum=0;
         for(unsigned i=0;i<1'000'000;++i)sum+=memory.load32(address+1024);
         require(sum==std::uint64_t{0x12345678}*1'000'000);

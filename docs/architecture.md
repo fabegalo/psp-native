@@ -784,12 +784,14 @@ vertex decoding and clears use live ranges validated for that draw, and a CLUT l
 re-decodes only its reloaded prefix unless the palette format changes.
 Cached CPU accesses check their address range only on a line miss, because a resident
 line was range-checked when filled; unwatched stores within one line update it in place
-with the same line state and statistics. Write-watch diagnostics, line crossings and
+with the same line state and statistics. Uncached main-RAM accesses are one host access. Write-watch diagnostics, line crossings and
 executable guards keep the previous paths.
-Generated loads and stores take resident data-cache hits inline with the same line age,
-statistics and dirty state; stores pass the executable guard before marking the line.
-Misses, line crossings, uncached segments, kernel aliases, the scratchpad and write
-watches keep the out-of-line paths.
+Generated loads and stores take data-cache hits inline in the way each set used last,
+which changes no recency; a hit in the other way goes out of line and makes it the
+recent one. A store hits inline only on a line that is already dirty, holds no protected
+code and is not watched; the first store to a line passes the executable guard out of
+line. Misses, unaligned accesses, line crossings, uncached segments, kernel aliases, the
+scratchpad and write watches keep the out-of-line paths.
 Generated MUL.S, FPU compares and VFPU float-to-integer conversion test NaN by
 self-comparison instead of out-of-line classification calls; MUL.S still writes the
 default NaN when infinity meets zero.
@@ -797,14 +799,15 @@ The per-block scheduler checkpoint stays inline with the same counters and stop 
 in the same order; one boundary per scheduler interval leaves it.
 A flag per 4 KiB page of main RAM marks protected code and the page before it. Stores
 of at most one page that start on an unflagged page skip the executable range list;
-all other stores keep the exact check.
+all other stores keep the exact check, a binary search over the sorted ranges.
 
 The host window checks its Windows message queue at most once per millisecond;
 kernel observations can occur much more often. Rendering/presentation, PSP clocks
 and guest controller sampling keep their existing paths. Timed controller command
 expiry is still observed on every host pump, independently of message polling.
 
-Guest-only AOT stretches observe host devices at most every 50 µs of host time;
+Guest-only AOT stretches observe host devices at most every 50 µs of host time, reading
+the clock every 256 blocks;
 every kernel call still ticks immediately. This bounds the added device/interrupt
 observation delay inside guest-only code to 50 µs; it is not calibrated PSP interrupt
 latency. When every guest thread waits while executable GE commands are queued, the

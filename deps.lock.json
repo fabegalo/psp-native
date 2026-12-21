@@ -589,6 +589,48 @@
               "after_sha256": "de415f61fc9b3ef4ba58963d5fa8f719fc99a76f1533318bb5a19ca5234c2483"
             }
           ]
+        },
+        {
+          "path": "patches/psprecomp/0037-data-cache-store-tags.patch",
+          "sha256": "bcafcddf3dbb073f361d1dd7fc284919df05d5091efe222e383e13035790982f",
+          "files": [
+            {
+              "path": "include/psprecomp/guest_memory.hpp",
+              "before_sha256": "df3b4d789b1b28d687efa2cdc83749e80b368e6b0b9264aed8ce419283201fea",
+              "after_sha256": "ab582d553233ceb6cc20a35875e9dd1c81219a4ddd9e0eaa1c6437e07ce5bc97"
+            },
+            {
+              "path": "src/guest_memory.cpp",
+              "before_sha256": "98d1b53990959aec7be84dc43b79eec4528faa0bce708af6c445221836eac510",
+              "after_sha256": "1d5cf8ed9d22bfbcbf78c2b1cf49d325f84d6878c1c9b3af418ab20fa5f08150"
+            }
+          ]
+        },
+        {
+          "path": "patches/psprecomp/0038-recent-way-and-uncached-access.patch",
+          "sha256": "37860122a08d472ec9fdefa09fd6a6d5fa9392cb657a85e9fb0d90af57ede0b9",
+          "files": [
+            {
+              "path": "include/psprecomp/guest_memory.hpp",
+              "before_sha256": "ab582d553233ceb6cc20a35875e9dd1c81219a4ddd9e0eaa1c6437e07ce5bc97",
+              "after_sha256": "8066a1d038b07e00d09bcc93405fb4702704ce2459a331882293866522a8d4b8"
+            },
+            {
+              "path": "include/psprecomp/runtime.hpp",
+              "before_sha256": "95d0bea45dd5881f659c85e37b125ca8f19ad4c778736174cdb5c1705f291211",
+              "after_sha256": "01927646ee96723c82e2fb7d02ba6b651a74afc4ac1bd0c7567104fd6e7eb957"
+            },
+            {
+              "path": "src/guest_memory.cpp",
+              "before_sha256": "1d5cf8ed9d22bfbcbf78c2b1cf49d325f84d6878c1c9b3af418ab20fa5f08150",
+              "after_sha256": "d57c1da480375ee42a1f36ff474b6bd15a9678f3c9e3cef3153d4b5e065e1574"
+            },
+            {
+              "path": "src/runtime.cpp",
+              "before_sha256": "8a3efc70f5afdbb2fd7b262916d535cf12b8040d27b0f291cc67468706fb2e6a",
+              "after_sha256": "f11529a282f6cb0cd08554db15fac008e374aba72323631a1f2a33dcfa757071"
+            }
+          ]
         }
       ],
       "source_sha256": {
@@ -600,18 +642,18 @@
         "include/psprecomp/decoder.hpp": "9fb7c889b6531c59ac5a98630c5a9ec79f71450fa41a8d8f5f5f24db2afd5ed2",
         "include/psprecomp/deflate.hpp": "2e4cbb9fce4cdd32cdda09331e4b0094619f88100024d793ca9d6ffc50159c5f",
         "include/psprecomp/elf32.hpp": "7c8d9b4b7be9310ee2b17b90fe91e1be0f1b08c627a1cd86ecbe928a9497132f",
-        "include/psprecomp/guest_memory.hpp": "df3b4d789b1b28d687efa2cdc83749e80b368e6b0b9264aed8ce419283201fea",
+        "include/psprecomp/guest_memory.hpp": "8066a1d038b07e00d09bcc93405fb4702704ce2459a331882293866522a8d4b8",
         "include/psprecomp/nid_registry.hpp": "3d72204ede4798d1ac7710d3b601d5a6aef7beede77be295251534e7e359ffa9",
         "include/psprecomp/program_analysis.hpp": "d8c0dc190fb159bfd5229b261a79233513869101e1a0f015143bdebe9a915dd0",
-        "include/psprecomp/runtime.hpp": "95d0bea45dd5881f659c85e37b125ca8f19ad4c778736174cdb5c1705f291211",
+        "include/psprecomp/runtime.hpp": "01927646ee96723c82e2fb7d02ba6b651a74afc4ac1bd0c7567104fd6e7eb957",
         "include/psprecomp/sha256.hpp": "27091cd20f10377bba571a609588e8ffb1f7a58671ec1610119bf80567321755",
         "src/decoder.cpp": "e6a9322581f2487aa9fd551cb60e50f94e49ee91d3cc011df499897cad9d8a15",
         "src/deflate.cpp": "c95c569f0f56a339aca4ab18f80da1c3818c8745fb91f41be0368f1b60cba1a5",
         "src/elf32.cpp": "5f218311708e3c9bf9ec161b7b3b4a7e3e41c59d59402cf7325970ed62b04991",
-        "src/guest_memory.cpp": "98d1b53990959aec7be84dc43b79eec4528faa0bce708af6c445221836eac510",
+        "src/guest_memory.cpp": "d57c1da480375ee42a1f36ff474b6bd15a9678f3c9e3cef3153d4b5e065e1574",
         "src/nid_registry.cpp": "e2a46eb4b24c010e8d17ec64c3939396ea29a0d60feee2879322f2524956bcf6",
         "src/program_analysis.cpp": "01330e871f588c44efd246054b261cd0326f40e25c7ca79584ace9a43a745970",
-        "src/runtime.cpp": "8a3efc70f5afdbb2fd7b262916d535cf12b8040d27b0f291cc67468706fb2e6a",
+        "src/runtime.cpp": "f11529a282f6cb0cd08554db15fac008e374aba72323631a1f2a33dcfa757071",
         "src/sha256.cpp": "9e6a495ecdd79cc380b9a028b0b5b35445a055351d535cde0155d274f49e5d27",
         "tests/test_main.cpp": "de415f61fc9b3ef4ba58963d5fa8f719fc99a76f1533318bb5a19ca5234c2483",
         "tools/analyzer_main.cpp": "389b7a13f1c62784c0e8c12a4aed213e6446cb70861098e1b9ef0fd36c6da516",

@@ -1,0 +1,483 @@
+diff --git a/include/psprecomp/guest_memory.hpp b/include/psprecomp/guest_memory.hpp
+index ccd68e9..a575486 100644
+--- a/include/psprecomp/guest_memory.hpp
++++ b/include/psprecomp/guest_memory.hpp
+@@ -75,114 +75,43 @@ public:
+     void device_copy_in(std::uint32_t a,std::span<const std::uint8_t> v) {copy_in(canonical(a)|0x40000000u,v);}
+     void device_copy_out(std::uint32_t a,std::span<std::uint8_t> v) const {copy_out(canonical(a)|0x40000000u,v);}
+ 
+-    // cached AOT memory view. Generated units contain hundreds to
+-    // thousands of guest loads/stores each. Calling the inline GuestMemory
+-    // accessors still asks the optimizer to rediscover ram_data_, three limits
+-    // and the immutable write-watch flag at every static site. Materialize those
+-    // values once when a unit is entered, then keep them as ordinary locals that
+-    // MSVC/LTCG can retain in registers across the unit's basic blocks.
+-    //
+-    // The underlying RAM/VRAM vectors never resize after construction and
+-    // write_watch_enabled_ is fixed by the constructor, so this view remains
+-    // valid across nested AOT/HLE calls. Slow/VRAM paths delegate to the owning
+-    // GuestMemory and preserve the original validation/watch behavior.
++    // AOT memory view. Generated units contain hundreds to thousands of guest loads and stores each, so a unit
++    // holds only the resident-line hit of the CPU cache model. Misses, unaligned accesses, uncached aliases,
++    // the scratchpad and memory without a cache model share the out-of-line accessors below.
+     class AotFastView {
+     public:
+         [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint8_t aot_load8(std::uint32_t address) const {
+-            if(owner_->data_cache_enabled_){if(const auto* line=owner_->resident(address,1u))return line->bytes[address&63u];return owner_->load8(address);}
+-            const std::uint32_t offset = ram_offset_of_fast(address);
+-            if (offset <= ram_limit8_) return ram_data_[offset];
+-            return owner_->aot_load8_slow(address);
++            if(const auto* bytes=owner_->resident(address,1u))return *bytes;
++            return owner_->aot_load8_miss(address);
+         }
+         [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint16_t aot_load16(std::uint32_t address) const {
+-            if(owner_->data_cache_enabled_){if(const auto* line=owner_->resident(address,2u))return GuestMemory::read_le16(line->bytes.data()+(address&63u));return owner_->load16(address);}
+-            const std::uint32_t offset = ram_offset_of_fast(address);
+-            if (offset <= ram_limit16_) return GuestMemory::read_le16(ram_data_ + offset);
+-            return owner_->aot_load16_slow(address);
++            if(const auto* bytes=owner_->resident(address,2u))return GuestMemory::read_le16(bytes);
++            return owner_->aot_load16_miss(address);
+         }
+         [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint32_t aot_load32(std::uint32_t address) const {
+-            if(owner_->data_cache_enabled_){if(const auto* line=owner_->resident(address,4u))return GuestMemory::read_le32(line->bytes.data()+(address&63u));return owner_->load32(address);}
+-            const std::uint32_t offset = ram_offset_of_fast(address);
+-            if (offset <= ram_limit32_) return GuestMemory::read_le32(ram_data_ + offset);
+-            return owner_->aot_load32_slow(address);
++            if(const auto* bytes=owner_->resident(address,4u))return GuestMemory::read_le32(bytes);
++            return owner_->aot_load32_miss(address);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store8(std::uint32_t address, std::uint8_t value) const {
+-            // Unwatched hits update the resident line in place after the executable guard, as store8 does.
+-            if(owner_->data_cache_enabled_){
+-                if(!write_watch_enabled_){owner_->check_write(address,1u);if(auto* line=owner_->resident(address,1u)){line->bytes[address&63u]=value;line->dirty=true;return;}}
+-                owner_->store8(address,value);return;
+-            }
+-            owner_->check_write(address, 1u);
+-            const std::uint32_t offset = ram_offset_of_fast(address);
+-#if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+-            if (offset <= ram_limit8_) {
+-#else
+-            if (!write_watch_enabled_ && offset <= ram_limit8_) {
+-#endif
+-                ram_data_[offset] = value;
+-                return;
+-            }
+-            owner_->aot_store8_slow(address, value);
++            if(auto* bytes=owner_->resident(address,1u,true)){*bytes=value;return;}
++            owner_->aot_store8_miss(address, value);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store16(std::uint32_t address, std::uint16_t value) const {
+-            if(owner_->data_cache_enabled_){
+-                if(!write_watch_enabled_){owner_->check_write(address,2u);if(auto* line=owner_->resident(address,2u)){GuestMemory::write_le16(line->bytes.data()+(address&63u),value);line->dirty=true;return;}}
+-                owner_->store16(address,value);return;
+-            }
+-            owner_->check_write(address, 2u);
+-            const std::uint32_t offset = ram_offset_of_fast(address);
+-#if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+-            if (offset <= ram_limit16_) {
+-#else
+-            if (!write_watch_enabled_ && offset <= ram_limit16_) {
+-#endif
+-                GuestMemory::write_le16(ram_data_ + offset, value);
+-                return;
+-            }
+-            owner_->aot_store16_slow(address, value);
++            if(auto* bytes=owner_->resident(address,2u,true)){GuestMemory::write_le16(bytes,value);return;}
++            owner_->aot_store16_miss(address, value);
+         }
+         PSPRECOMP_MEMORY_FAST_PATH void aot_store32(std::uint32_t address, std::uint32_t value) const {
+-            if(owner_->data_cache_enabled_){
+-                if(!write_watch_enabled_){owner_->check_write(address,4u);if(auto* line=owner_->resident(address,4u)){GuestMemory::write_le32(line->bytes.data()+(address&63u),value);line->dirty=true;return;}}
+-                owner_->store32(address,value);return;
+-            }
+-            owner_->check_write(address, 4u);
+-            const std::uint32_t offset = ram_offset_of_fast(address);
+-#if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+-            if (offset <= ram_limit32_) {
+-#else
+-            if (!write_watch_enabled_ && offset <= ram_limit32_) {
+-#endif
+-                GuestMemory::write_le32(ram_data_ + offset, value);
+-                return;
+-            }
+-            owner_->aot_store32_slow(address, value);
++            if(auto* bytes=owner_->resident(address,4u,true)){GuestMemory::write_le32(bytes,value);return;}
++            owner_->aot_store32_miss(address, value);
+         }
+ 
+     private:
+         friend class GuestMemory;
+-        AotFastView(GuestMemory *owner, std::uint8_t *ram_data,
+-                    std::uint32_t limit8, std::uint32_t limit16,
+-                    std::uint32_t limit32, bool write_watch) noexcept
+-            : owner_(owner), ram_data_(ram_data), ram_limit8_(limit8),
+-              ram_limit16_(limit16), ram_limit32_(limit32),
+-              write_watch_enabled_(write_watch) {}
+-        [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH static constexpr std::uint32_t ram_offset_of_fast(
+-            std::uint32_t address) noexcept {
+-            return (address & 0x1FFFFFFFu) - GuestMemory::kPhysicalBase;
+-        }
++        explicit AotFastView(GuestMemory *owner) noexcept : owner_(owner) {}
+         GuestMemory *owner_{};
+-        std::uint8_t *ram_data_{};
+-        std::uint32_t ram_limit8_{};
+-        std::uint32_t ram_limit16_{};
+-        std::uint32_t ram_limit32_{};
+-        bool write_watch_enabled_{};
+     };
+ 
+-    [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH AotFastView aot_fast_view() noexcept {
+-        return AotFastView(this, ram_data_, ram_limit8_, ram_limit16_, ram_limit32_,
+-                           write_watch_enabled_);
+-    }
++    [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH AotFastView aot_fast_view() noexcept { return AotFastView(this); }
+ 
+     // Fast paths used only by statically generated AOT code. They retain
+     // strict fallback behavior for invalid/cross-boundary accesses and write watches.
+@@ -296,26 +225,41 @@ public:
+     [[nodiscard]] const std::vector<std::uint8_t> &vram_bytes() const noexcept;
+ 
+ private:
+-    struct CacheLine {std::uint32_t address{};std::uint64_t age{};bool valid{},dirty{};std::array<std::uint8_t,64> bytes{};};
+     bool data_cache_enabled_{};
+-    mutable std::array<std::array<CacheLine,2>,128> data_cache_{};
++    // Two ways per set. Naming the way used last orders a pair exactly as access ages would, without every
++    // access waiting on the previous one's update of a shared counter.
++    static constexpr std::uint32_t kInvalidTag=1u;  // line addresses are multiples of 64
++    // `stores` repeats the tag of a line that is already dirty, holds no protected code and is not under a write
++    // watch: storing to it again needs no further check.
++    struct CacheSet {std::array<std::uint32_t,2> tags{kInvalidTag,kInvalidTag},stores{kInvalidTag,kInvalidTag};};
++    struct CacheSetState {std::array<bool,2> dirty{};std::uint8_t recent{};};
++    mutable std::array<CacheSet,128> cache_sets_{};
++    mutable std::array<CacheSetState,128> cache_states_{};
++    alignas(64) mutable std::array<std::array<std::array<std::uint8_t,64>,2>,128> cache_bytes_{};
+     mutable CacheStatistics cache_statistics_{};
+-    mutable std::uint64_t cache_age_{};
+     [[nodiscard]] bool cached(std::uint32_t address) const noexcept;
+-    // Generated code takes resident-line hits inline, with the age and statistics cache_line() gives a hit.
+-    // Tags are canonical addresses of cached lines (below 0x20000000, never the scratchpad), so comparing the
+-    // raw address leaves uncached segments, kernel aliases, line crossings and misses to the out-of-line path.
+-    [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH CacheLine* resident(std::uint32_t address,std::uint32_t length) const noexcept {
+-        if((address&63u)+length>64u)return nullptr;
+-        for(auto& line:data_cache_[(address>>6)&127u])if(line.valid&&line.address==(address&~63u)){line.age=++cache_age_;++cache_statistics_.hits;return &line;}
+-        return nullptr;
++    // Generated code takes resident-line hits inline, with the recency and statistics cache_line() gives a hit.
++    // Tags are canonical addresses of cached lines (below 0x20000000, never the scratchpad), so comparing the raw
++    // address and its alignment bits leaves uncached segments, kernel aliases, unaligned accesses, misses and a
++    // disabled model to the out-of-line path.
++    [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint8_t* resident(std::uint32_t address,std::uint32_t length,bool store=false) const noexcept {
++        const std::uint32_t index=(address>>6)&127u,tag=address&(~63u|(length-1u));
++        const auto& tags=store?cache_sets_[index].stores:cache_sets_[index].tags;
++        std::uint32_t way=0u;
++        if(tags[0]!=tag){if(tags[1]!=tag)return nullptr;way=1u;}
++        cache_states_[index].recent=static_cast<std::uint8_t>(way);++cache_statistics_.hits;
++        return cache_bytes_[index][way].data()+(address&63u);
+     }
+     // Checks the access range only on a miss: resident lines were range-checked when filled.
+-    CacheLine& cache_line(std::uint32_t address,std::size_t length=1u) const;
+-    void writeback_line(CacheLine& line) const;
++    // Returns the bytes from `address` to the end of its line, which becomes dirty for a store.
++    std::uint8_t* cache_line(std::uint32_t address,std::size_t length=1u,bool store=false) const;
++    void writeback_line(std::uint32_t index,std::uint32_t way) const;
++    void invalidate_line(std::uint32_t index,std::uint32_t way);
+     void cache_write(std::uint32_t address,std::span<const std::uint8_t> bytes);
+-    struct ProtectedCode { std::uint32_t first; std::uint64_t end; };
++    // Sorted by first; `reach` is the greatest end up to and including each range, so one search decides an overlap.
++    struct ProtectedCode { std::uint32_t first; std::uint64_t end, reach; };
+     std::vector<ProtectedCode> protected_code_;
++    void order_protected_code();
+     [[nodiscard]] bool overlaps_code(std::uint32_t address, std::size_t length) const noexcept;
+     // One flag per 4 KiB page of 64 MiB main RAM that holds protected code or precedes such a page. A store
+     // of at most one page spans its first page and the next, so that one flag decides; longer spans,
+@@ -378,6 +322,12 @@ private:
+         std::memcpy(destination, &value, sizeof(value));
+     }
+ 
++    [[nodiscard]] std::uint8_t aot_load8_miss(std::uint32_t address) const;
++    [[nodiscard]] std::uint16_t aot_load16_miss(std::uint32_t address) const;
++    [[nodiscard]] std::uint32_t aot_load32_miss(std::uint32_t address) const;
++    void aot_store8_miss(std::uint32_t address, std::uint8_t value);
++    void aot_store16_miss(std::uint32_t address, std::uint16_t value);
++    void aot_store32_miss(std::uint32_t address, std::uint32_t value);
+     [[nodiscard]] std::uint8_t aot_load8_slow(std::uint32_t address) const;
+     [[nodiscard]] std::uint16_t aot_load16_slow(std::uint32_t address) const;
+     [[nodiscard]] std::uint32_t aot_load32_slow(std::uint32_t address) const;
+diff --git a/src/guest_memory.cpp b/src/guest_memory.cpp
+index 078f315..e18abd7 100644
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -6,6 +6,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <iostream>
++#include <iterator>
+ #include <limits>
+ 
+ namespace psprecomp {
+@@ -128,9 +129,10 @@ std::uint32_t GuestMemory::load_vram(std::uint32_t address, unsigned length) con
+     const auto first = canonical(address), width = vram_translation_width();
+     const auto offset = vram_offset(first, width);
+     const bool contiguous = length <= vram_run(first, width);
++    if (contiguous) return length == 4u ? read_le32(vram_.data() + offset) : read_le16(vram_.data() + offset);
+     std::uint32_t value = 0;
+     for (unsigned i = 0; i < length; ++i)
+-        value |= std::uint32_t(vram_[contiguous ? offset + i : vram_offset(first + i, width)]) << (8u * i);
++        value |= std::uint32_t(vram_[vram_offset(first + i, width)]) << (8u * i);
+     return value;
+ }
+ void GuestMemory::store_vram(std::uint32_t address, std::uint32_t value, unsigned length) {
+@@ -142,8 +144,13 @@ void GuestMemory::store_vram(std::uint32_t address, std::uint32_t value, unsigne
+     if (write_watch_enabled_) for (unsigned i = 0; i < length; ++i)
+         old |= std::uint32_t(vram_[contiguous ? offset + i : vram_offset(first + i, width)]) << (8u * i);
+     log_write_watch(address, length, length == 2u ? "store16" : "store32", old, value);
++    if (contiguous) {
++        if (length == 4u) write_le32(vram_.data() + offset, value);
++        else write_le16(vram_.data() + offset, static_cast<std::uint16_t>(value));
++        return;
++    }
+     for (unsigned i = 0; i < length; ++i)
+-        vram_[contiguous ? offset + i : vram_offset(first + i, width)] = static_cast<std::uint8_t>(value >> (8u * i));
++        vram_[vram_offset(first + i, width)] = static_cast<std::uint8_t>(value >> (8u * i));
+ }
+ 
+ bool GuestMemory::contains(std::uint32_t address, std::size_t length) const noexcept {
+@@ -177,6 +184,14 @@ std::vector<std::uint8_t> &GuestMemory::region_bytes(Region region) noexcept {
+     return region == Region::Scratchpad ? scratchpad_ : region == Region::Vram ? vram_ : bytes_;
+ }
+ 
++// Accesses the inline cache-hit path of AotFastView declines.
++std::uint8_t GuestMemory::aot_load8_miss(std::uint32_t address) const { return aot_load8(address); }
++std::uint16_t GuestMemory::aot_load16_miss(std::uint32_t address) const { return aot_load16(address); }
++std::uint32_t GuestMemory::aot_load32_miss(std::uint32_t address) const { return aot_load32(address); }
++void GuestMemory::aot_store8_miss(std::uint32_t address, std::uint8_t value) { aot_store8(address, value); }
++void GuestMemory::aot_store16_miss(std::uint32_t address, std::uint16_t value) { aot_store16(address, value); }
++void GuestMemory::aot_store32_miss(std::uint32_t address, std::uint32_t value) { aot_store32(address, value); }
++
+ // The `_slow` bodies below are the original aot_* implementations, reached only
+ // when the inline main-RAM fast path in the header declines the access: EDRAM,
+ // an out-of-range address, a region-crossing width, or an armed write watch.
+@@ -365,7 +380,7 @@ const std::uint8_t *GuestMemory::raw_pointer(std::uint32_t address, std::size_t
+ }
+ 
+ std::uint8_t GuestMemory::load8(std::uint32_t address) const {
+-    if(cached(address))return cache_line(address,1u).bytes[canonical(address)&63u];
++    if(cached(address))return *cache_line(address,1u);
+     const auto r = resolve(address, 1u);
+     return region_bytes(r.region)[r.offset];
+ }
+@@ -373,7 +388,7 @@ std::uint16_t GuestMemory::load16(std::uint32_t address) const {
+     if (!cached(address) && is_vram_window(canonical(address))) return static_cast<std::uint16_t>(load_vram(address, 2u));
+     const bool use_cache=cached(address);const std::uint8_t* bytes=nullptr;
+     if(use_cache&&(address&63u)<=62u){
+-        bytes=cache_line(address,2u).bytes.data()+(address&63u);
++        bytes=cache_line(address,2u);
+     }else if(!use_cache)bytes=raw_pointer(address,2);
+     if(bytes)return std::uint16_t(unsigned(bytes[0])|(unsigned(bytes[1])<<8));
+     return static_cast<std::uint16_t>(load8(address)) |
+@@ -383,7 +398,7 @@ std::uint32_t GuestMemory::load32(std::uint32_t address) const {
+     if (!cached(address) && is_vram_window(canonical(address))) return static_cast<std::uint32_t>(load_vram(address, 4u));
+     const bool use_cache=cached(address);const std::uint8_t* bytes=nullptr;
+     if(use_cache&&(address&63u)<=60u){
+-        bytes=cache_line(address,4u).bytes.data()+(address&63u);
++        bytes=cache_line(address,4u);
+     }else if(!use_cache)bytes=raw_pointer(address,4);
+     if(bytes)return unsigned(bytes[0])|(unsigned(bytes[1])<<8)|(unsigned(bytes[2])<<16)|(unsigned(bytes[3])<<24);
+     return static_cast<std::uint32_t>(load8(address)) |
+@@ -404,7 +419,7 @@ std::uint32_t GuestMemory::load_word_right(std::uint32_t address, std::uint32_t
+ void GuestMemory::store8(std::uint32_t address, std::uint8_t value) {
+     check_write(address, 1u);
+     // Unwatched cached stores within one line update it in place, leaving the state cache_write would.
+-    if(cached(address)&&!write_watch_enabled_){auto& line=cache_line(address,1u);line.bytes[address&63u]=value;line.dirty=true;return;}
++    if(cached(address)&&!write_watch_enabled_){*cache_line(address,1u,true)=value;return;}
+     const auto r = resolve(address, 1u);
+     if(cached(address)){if(write_watch_enabled_)log_write_watch(address,1,"store8",load8(address),value);const std::array<std::uint8_t,1> bytes{value};cache_write(address,bytes);return;}
+     auto &data = region_bytes(r.region);
+@@ -414,7 +429,7 @@ void GuestMemory::store8(std::uint32_t address, std::uint8_t value) {
+ }
+ void GuestMemory::store16(std::uint32_t address, std::uint16_t value) {
+     check_write(address, 2u);
+-    if(cached(address)&&!write_watch_enabled_&&(address&63u)<=62u){auto& line=cache_line(address,2u);const auto offset=address&63u;line.bytes[offset]=static_cast<std::uint8_t>(value);line.bytes[offset+1]=static_cast<std::uint8_t>(value>>8);line.dirty=true;return;}
++    if(cached(address)&&!write_watch_enabled_&&(address&63u)<=62u){write_le16(cache_line(address,2u,true),value);return;}
+     if(cached(address)){(void)resolve(address,2);if(write_watch_enabled_)log_write_watch(address,2,"store16",load16(address),value);const std::array<std::uint8_t,2> bytes{static_cast<std::uint8_t>(value),static_cast<std::uint8_t>(value>>8)};cache_write(address,bytes);return;}
+     if (is_vram_window(canonical(address))) { store_vram(address, value, 2u); return; }
+     const std::uint16_t old = load16(address);
+@@ -428,7 +443,7 @@ void GuestMemory::store16(std::uint32_t address, std::uint16_t value) {
+ }
+ void GuestMemory::store32(std::uint32_t address, std::uint32_t value) {
+     check_write(address, 4u);
+-    if(cached(address)&&!write_watch_enabled_&&(address&63u)<=60u){auto& line=cache_line(address,4u);const auto offset=address&63u;for(unsigned i=0;i<4u;++i)line.bytes[offset+i]=static_cast<std::uint8_t>(value>>(8u*i));line.dirty=true;return;}
++    if(cached(address)&&!write_watch_enabled_&&(address&63u)<=60u){write_le32(cache_line(address,4u,true),value);return;}
+     if(cached(address)){(void)resolve(address,4);if(write_watch_enabled_)log_write_watch(address,4,"store32",load32(address),value);const std::array<std::uint8_t,4> bytes{static_cast<std::uint8_t>(value),static_cast<std::uint8_t>(value>>8),static_cast<std::uint8_t>(value>>16),static_cast<std::uint8_t>(value>>24)};cache_write(address,bytes);return;}
+     if (is_vram_window(canonical(address))) { store_vram(address, value, 4u); return; }
+     const std::uint32_t old = load32(address);
+@@ -483,7 +498,7 @@ void GuestMemory::copy_in(std::uint32_t address, std::span<const std::uint8_t> s
+ void GuestMemory::copy_out(std::uint32_t address, std::span<std::uint8_t> destination) const {
+     if (!contains(address, destination.size()))
+         throw Error("Guest memory access outside PSP RAM/EDRAM/scratchpad at " + hex32(address));
+-    if(cached(address)){std::size_t copied=0;while(copied<destination.size()){const auto current=address+static_cast<std::uint32_t>(copied);auto& line=cache_line(current);const auto start=canonical(current)&63u;const auto count=std::min<std::size_t>(64-start,destination.size()-copied);std::copy_n(line.bytes.begin()+start,count,destination.begin()+copied);copied+=count;}return;}
++    if(cached(address)){std::size_t copied=0;while(copied<destination.size()){const auto current=address+static_cast<std::uint32_t>(copied);const auto* line=cache_line(current);const auto count=std::min<std::size_t>(64-(current&63u),destination.size()-copied);std::copy_n(line,count,destination.begin()+copied);copied+=count;}return;}
+     std::size_t copied = 0u;
+     while (copied < destination.size()) {
+         const std::uint32_t current = address + static_cast<std::uint32_t>(copied);
+@@ -537,9 +552,18 @@ const std::vector<std::uint8_t> &GuestMemory::bytes() const noexcept { return by
+ bool GuestMemory::overlaps_code(std::uint32_t address, std::size_t length) const noexcept {
+     if (!length) return false;
+     const auto first = canonical(address);
+-    for (const auto &range : protected_code_)
+-        if (first < range.end && (first >= range.first || length > range.first - first)) return true;
+-    return false;
++    // Only main RAM holds protected code; EDRAM and scratchpad stores end below it.
++    if (first < kPhysicalBase && length <= kPhysicalBase - first) return false;
++    const auto end = static_cast<std::uint64_t>(first) + length;
++    const auto next = std::lower_bound(protected_code_.begin(), protected_code_.end(), end,
++        [](const ProtectedCode &range, std::uint64_t value) { return range.first < value; });
++    return next != protected_code_.begin() && std::prev(next)->reach > first;
++}
++void GuestMemory::order_protected_code() {
++    std::stable_sort(protected_code_.begin(), protected_code_.end(),
++        [](const ProtectedCode &left, const ProtectedCode &right) { return left.first < right.first; });
++    std::uint64_t reach = 0u;
++    for (auto &range : protected_code_) range.reach = reach = std::max(reach, range.end);
+ }
+ void GuestMemory::check_code_write(std::uint32_t address, std::size_t length) const {
+     if (overlaps_code(address, length))
+@@ -551,6 +575,7 @@ void GuestMemory::unprotect_executable(std::uint32_t address, std::size_t length
+         [&](const ProtectedCode &range) { return range.first == first && range.end - first == length; });
+     if (it == protected_code_.end()) throw Error("Unknown executable protection");
+     protected_code_.erase(it);
++    order_protected_code();
+     // Retain conservative page flags. They only select the exact range check
+     // and can be shared by an adjacent image or a still-guarded alias.
+ }
+@@ -559,7 +584,9 @@ void GuestMemory::protect_executable(std::uint32_t address, std::size_t length)
+     if (first < kPhysicalBase || !contains(first, length) || length > bytes_.size())
+         throw Error("Executable protection outside main RAM at " + hex32(address));
+     if (!length) return;
+-    protected_code_.push_back({first, static_cast<std::uint64_t>(first) + length});
++    protected_code_.push_back({first, static_cast<std::uint64_t>(first) + length, 0u});
++    order_protected_code();
++    for (auto &set : cache_sets_) set.stores.fill(kInvalidTag);
+     const std::size_t first_page = (first - kPhysicalBase) >> 12, last_page = (first - kPhysicalBase + length - 1u) >> 12;
+     for (std::size_t page = first_page ? first_page - 1u : 0u; page <= last_page; ++page) code_pages_[page] = 1u;
+ }
+@@ -574,45 +601,83 @@ bool GuestMemory::cached(std::uint32_t address) const noexcept {
+     if (physical >= kScratchpadBase && physical < kScratchpadBase + kScratchpadSize) return false;
+     return data_cache_enabled_ && !(address&0x40000000u) && (address&0xe0000000u)!=0xa0000000u;
+ }
+-void GuestMemory::writeback_line(CacheLine& line) const {
+-    if(!line.valid||!line.dirty)return;
+-    const auto region=resolve(line.address,64);
+-    auto& physical=const_cast<GuestMemory*>(this)->region_bytes(region.region);
+-    if(region.region==Region::Vram){
+-        const auto width=vram_translation_width();
+-        for(unsigned i=0;i<64;++i)physical[vram_offset(line.address+i,width)]=line.bytes[i];
+-    }else std::copy(line.bytes.begin(),line.bytes.end(),physical.begin()+region.offset);
+-    line.dirty=false;++cache_statistics_.writebacks;
+-}
+-GuestMemory::CacheLine& GuestMemory::cache_line(std::uint32_t address,std::size_t length) const {
+-    const auto tag=canonical(address)&~63u;auto& set=data_cache_[(tag>>6)&127u];
+-    for(auto& line:set)if(line.valid&&line.address==tag){line.age=++cache_age_;++cache_statistics_.hits;return line;}
+-    // A resident line passed resolve() when filled, so only a miss can expose an out-of-range access.
+-    (void)resolve(address,length);
+-    auto* selected=&set[0];
+-    for(auto& line:set){if(!line.valid){selected=&line;break;}if(line.age<selected->age)selected=&line;}
+-    writeback_line(*selected);const auto region=resolve(tag,64);const auto& physical=region_bytes(region.region);
+-    if(region.region==Region::Vram){
+-        const auto width=vram_translation_width();
+-        for(unsigned i=0;i<64;++i)selected->bytes[i]=physical[vram_offset(tag+i,width)];
+-    }else std::copy_n(physical.begin()+region.offset,64,selected->bytes.begin());
+-    selected->address=tag;selected->valid=true;selected->dirty=false;selected->age=++cache_age_;++cache_statistics_.misses;return *selected;
++void GuestMemory::writeback_line(std::uint32_t index,std::uint32_t way) const {
++    auto& set=cache_sets_[index];const auto tag=set.tags[way];
++    if(tag==kInvalidTag||!cache_states_[index].dirty[way])return;
++    const auto& bytes=cache_bytes_[index][way];const auto ram=ram_offset_of(tag);
++    if(ram<bytes_.size())std::memcpy(ram_data_+ram,bytes.data(),bytes.size());
++    else {
++        const auto region=resolve(tag,64);
++        auto& physical=const_cast<GuestMemory*>(this)->region_bytes(region.region);
++        if(region.region==Region::Vram){
++            const auto width=vram_translation_width();
++            for(unsigned i=0;i<64;++i)physical[vram_offset(tag+i,width)]=bytes[i];
++        }else std::copy(bytes.begin(),bytes.end(),physical.begin()+region.offset);
++    }
++    cache_states_[index].dirty[way]=false;set.stores[way]=kInvalidTag;++cache_statistics_.writebacks;
++}
++void GuestMemory::invalidate_line(std::uint32_t index,std::uint32_t way) {
++    cache_sets_[index].tags[way]=cache_sets_[index].stores[way]=kInvalidTag;cache_states_[index].dirty[way]=false;
++    ++cache_statistics_.invalidations;
++}
++std::uint8_t* GuestMemory::cache_line(std::uint32_t address,std::size_t length,bool store) const {
++    const auto tag=canonical(address)&~63u,index=(tag>>6)&127u;auto& set=cache_sets_[index];auto& state=cache_states_[index];
++    std::uint32_t way=0;
++    if(set.tags[0]==tag)++cache_statistics_.hits;
++    else if(set.tags[1]==tag){way=1;++cache_statistics_.hits;}
++    else {
++        // A resident line passed resolve() when filled, so only a miss can expose an out-of-range access.
++        // Main RAM is a whole number of lines, and every caller's access ends inside its first line.
++        const auto ram=ram_offset_of(tag);const bool main_ram=ram<bytes_.size();
++        if(!main_ram)(void)resolve(address,length);
++        way=set.tags[0]==kInvalidTag?0u:set.tags[1]==kInvalidTag?1u:1u-state.recent;
++        writeback_line(index,way);auto& bytes=cache_bytes_[index][way];
++        if(main_ram)std::memcpy(bytes.data(),ram_data_+ram,bytes.size());
++        else {
++            const auto region=resolve(tag,64);const auto& physical=region_bytes(region.region);
++            if(region.region==Region::Vram){
++                const auto width=vram_translation_width();
++                for(unsigned i=0;i<64;++i)bytes[i]=physical[vram_offset(tag+i,width)];
++            }else std::copy_n(physical.begin()+region.offset,64,bytes.begin());
++        }
++        set.tags[way]=tag;set.stores[way]=kInvalidTag;state.dirty[way]=false;++cache_statistics_.misses;
++    }
++    state.recent=static_cast<std::uint8_t>(way);
++    if(store){
++        state.dirty[way]=true;
++        if(set.stores[way]!=tag&&!write_watch_enabled_&&!overlaps_code(tag,64))set.stores[way]=tag;
++    }
++    return cache_bytes_[index][way].data()+(address&63u);
+ }
+ void GuestMemory::cache_write(std::uint32_t address,std::span<const std::uint8_t> bytes) {
+     for(std::size_t copied=0;copied<bytes.size();) {
+-        const auto current=address+static_cast<std::uint32_t>(copied);auto& line=cache_line(current);const auto start=canonical(current)&63u;
+-        const auto count=std::min<std::size_t>(64-start,bytes.size()-copied);
+-        std::copy_n(bytes.begin()+copied,count,line.bytes.begin()+start);line.dirty=true;copied+=count;
++        const auto current=address+static_cast<std::uint32_t>(copied);auto* line=cache_line(current,1u,true);
++        const auto count=std::min<std::size_t>(64-(current&63u),bytes.size()-copied);
++        std::copy_n(bytes.begin()+copied,count,line);copied+=count;
+     }
+ }
+ void GuestMemory::dcache_range(std::uint32_t address,std::size_t length,bool writeback,bool invalidate) {
+     if(!length)return;
+     const auto first=canonical(address)&~63u;const std::uint64_t end=std::uint64_t(canonical(address))+length;
+-    for(auto& set:data_cache_)for(auto& line:set)if(line.valid&&line.address>=first&&line.address<end){if(writeback)writeback_line(line);if(invalidate){line.valid=false;line.dirty=false;++cache_statistics_.invalidations;}}
++    // A short range looks up its own lines; one that covers the cache visits every line once.
++    const bool every=end-first>=cache_sets_.size()*64u;
++    for(std::uint64_t at=every?0u:first;at<(every?cache_sets_.size()*64u:end);at+=64u){
++        const auto index=static_cast<std::uint32_t>(at>>6)&127u;
++        for(std::uint32_t way=0;way<2u;++way){
++            const auto tag=cache_sets_[index].tags[way];
++            if(tag==kInvalidTag||(every?tag<first||tag>=end:tag!=at))continue;
++            if(writeback)writeback_line(index,way);
++            if(invalidate)invalidate_line(index,way);
++        }
++    }
+     memory_barrier();
+ }
+ void GuestMemory::dcache_all(bool writeback,bool invalidate) {
+-    for(auto& set:data_cache_)for(auto& line:set)if(line.valid){if(writeback)writeback_line(line);if(invalidate){line.valid=false;line.dirty=false;++cache_statistics_.invalidations;}}
++    for(std::uint32_t index=0;index<cache_sets_.size();++index)for(std::uint32_t way=0;way<2u;++way){
++        if(cache_sets_[index].tags[way]==kInvalidTag)continue;
++        if(writeback)writeback_line(index,way);
++        if(invalidate)invalidate_line(index,way);
++    }
+     memory_barrier();
+ }
+ void GuestMemory::cache_operation(std::uint32_t operation,std::uint32_t address) {
+@@ -625,7 +690,7 @@ void GuestMemory::cache_operation(std::uint32_t operation,std::uint32_t address)
+     case 0x18: // Create Dirty Exclusive. Contents on a miss are unspecified.
+         if(cached(address)) {
+             check_code_write(canonical(address)&~63u,64);
+-            cache_line(address).dirty=true;
++            (void)cache_line(address,1u,true);
+         }
+         break;
+     case 0x19:dcache_range(address,1,false,true);break;

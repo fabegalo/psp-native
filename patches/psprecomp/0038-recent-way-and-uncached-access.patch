@@ -1,0 +1,289 @@
+diff --git a/include/psprecomp/guest_memory.hpp b/include/psprecomp/guest_memory.hpp
+index a575486..73eb6fa 100644
+--- a/include/psprecomp/guest_memory.hpp
++++ b/include/psprecomp/guest_memory.hpp
+@@ -64,6 +64,7 @@ public:
+     void cache_operation(std::uint32_t operation,std::uint32_t address);
+     void dcache_range(std::uint32_t address,std::size_t length,bool writeback,bool invalidate);
+     void dcache_all(bool writeback,bool invalidate);
++    // `hits` leaves out the ones generated code takes inline, which update nothing.
+     struct CacheStatistics {std::uint64_t hits{},misses{},writebacks{},invalidations{};};
+     [[nodiscard]] CacheStatistics cache_statistics() const noexcept {return cache_statistics_;}
+     [[nodiscard]] std::uint8_t device_load8(std::uint32_t a) const {return load8(canonical(a)|0x40000000u);}
+@@ -228,7 +229,7 @@ private:
+     bool data_cache_enabled_{};
+     // Two ways per set. Naming the way used last orders a pair exactly as access ages would, without every
+     // access waiting on the previous one's update of a shared counter.
+-    static constexpr std::uint32_t kInvalidTag=1u;  // line addresses are multiples of 64
++    static constexpr std::uint32_t kInvalidTag=32u;  // neither a line address nor an unaligned access compared with one
+     // `stores` repeats the tag of a line that is already dirty, holds no protected code and is not under a write
+     // watch: storing to it again needs no further check.
+     struct CacheSet {std::array<std::uint32_t,2> tags{kInvalidTag,kInvalidTag},stores{kInvalidTag,kInvalidTag};};
+@@ -237,18 +238,31 @@ private:
+     mutable std::array<CacheSetState,128> cache_states_{};
+     alignas(64) mutable std::array<std::array<std::array<std::uint8_t,64>,2>,128> cache_bytes_{};
+     mutable CacheStatistics cache_statistics_{};
++    // What inline accesses compare, for the way each set used last: its `tags` and `stores` entries and the host
++    // address of its bytes less its guest address. A hit there changes no cache state; one in the other way does.
++    struct ResidentLine {std::uint32_t load{kInvalidTag},store{kInvalidTag};std::uintptr_t bias{};};
++    alignas(64) mutable std::array<ResidentLine,128> resident_lines_{};
++    // Every change to a set's tags, stores or recency ends with this.
++    void publish_line(std::uint32_t index) const noexcept {
++        const auto way=cache_states_[index].recent;const auto& set=cache_sets_[index];
++        resident_lines_[index]={set.tags[way],set.stores[way],reinterpret_cast<std::uintptr_t>(cache_bytes_[index][way].data())-set.tags[way]};
++    }
++    // The hit an inline access leaves to its out-of-line half: the line is in the way used less recently.
++    [[nodiscard]] std::uint8_t* other_way(std::uint32_t address,std::uint32_t length,bool store=false) const noexcept {
++        const std::uint32_t index=(address>>6)&127u,tag=address&(~63u|(length-1u)),way=1u-cache_states_[index].recent;
++        if((store?cache_sets_[index].stores:cache_sets_[index].tags)[way]!=tag)return nullptr;
++        cache_states_[index].recent=static_cast<std::uint8_t>(way);publish_line(index);++cache_statistics_.hits;
++        return cache_bytes_[index][way].data()+(address&63u);
++    }
+     [[nodiscard]] bool cached(std::uint32_t address) const noexcept;
+-    // Generated code takes resident-line hits inline, with the recency and statistics cache_line() gives a hit.
++    // Generated code takes hits in a set's most recent way inline; the recency cache_line() gives a hit already holds.
+     // Tags are canonical addresses of cached lines (below 0x20000000, never the scratchpad), so comparing the raw
+     // address and its alignment bits leaves uncached segments, kernel aliases, unaligned accesses, misses and a
+     // disabled model to the out-of-line path.
+     [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint8_t* resident(std::uint32_t address,std::uint32_t length,bool store=false) const noexcept {
+-        const std::uint32_t index=(address>>6)&127u,tag=address&(~63u|(length-1u));
+-        const auto& tags=store?cache_sets_[index].stores:cache_sets_[index].tags;
+-        std::uint32_t way=0u;
+-        if(tags[0]!=tag){if(tags[1]!=tag)return nullptr;way=1u;}
+-        cache_states_[index].recent=static_cast<std::uint8_t>(way);++cache_statistics_.hits;
+-        return cache_bytes_[index][way].data()+(address&63u);
++        const auto& line=resident_lines_[(address>>6)&127u];
++        if((store?line.store:line.load)!=(address&(~63u|(length-1u))))return nullptr;
++        return reinterpret_cast<std::uint8_t*>(line.bias+address);
+     }
+     // Checks the access range only on a miss: resident lines were range-checked when filled.
+     // Returns the bytes from `address` to the end of its line, which becomes dirty for a store.
+diff --git a/include/psprecomp/runtime.hpp b/include/psprecomp/runtime.hpp
+index 8e0771c..618315d 100644
+--- a/include/psprecomp/runtime.hpp
++++ b/include/psprecomp/runtime.hpp
+@@ -318,6 +318,12 @@ private:
+     // Same indexing, but null for import wrappers and every other non-unit
+     // entry, so chaining can reject them with one array probe.
+     std::vector<RecompiledFunction> direct_chainable_;
++    // Recently dispatched targets. The tables above span megabytes, so probing them per dispatch misses the host
++    // caches; a slot repeats their entries for one address until that address is registered again or code is detached.
++    struct DispatchTarget { std::uint32_t address{1u}; RecompiledFunction function{}, chainable{}; };  // 1: empty, never aligned
++    std::array<DispatchTarget, 1024> dispatch_targets_{};
++    // `address` must be word aligned.
++    [[nodiscard]] const DispatchTarget &dispatch_target(std::uint32_t address) noexcept;
+     // Dense fixed table for compile-time direct unit chaining. Keeping this in
+     // the Runtime object avoids vector indirections and repeated size loads on
+     // hot generated call edges. Larger corpora fall back to exact PC dispatch
+diff --git a/src/guest_memory.cpp b/src/guest_memory.cpp
+index e18abd7..77ec69d 100644
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -140,10 +140,12 @@ void GuestMemory::store_vram(std::uint32_t address, std::uint32_t value, unsigne
+     const auto first = canonical(address), width = vram_translation_width();
+     const auto offset = vram_offset(first, width);
+     const bool contiguous = length <= vram_run(first, width);
+-    std::uint32_t old = 0;
+-    if (write_watch_enabled_) for (unsigned i = 0; i < length; ++i)
+-        old |= std::uint32_t(vram_[contiguous ? offset + i : vram_offset(first + i, width)]) << (8u * i);
+-    log_write_watch(address, length, length == 2u ? "store16" : "store32", old, value);
++    if (write_watch_enabled_) {
++        std::uint32_t old = 0;
++        for (unsigned i = 0; i < length; ++i)
++            old |= std::uint32_t(vram_[contiguous ? offset + i : vram_offset(first + i, width)]) << (8u * i);
++        log_write_watch(address, length, length == 2u ? "store16" : "store32", old, value);
++    }
+     if (contiguous) {
+         if (length == 4u) write_le32(vram_.data() + offset, value);
+         else write_le16(vram_.data() + offset, static_cast<std::uint16_t>(value));
+@@ -185,12 +187,30 @@ std::vector<std::uint8_t> &GuestMemory::region_bytes(Region region) noexcept {
+ }
+ 
+ // Accesses the inline cache-hit path of AotFastView declines.
+-std::uint8_t GuestMemory::aot_load8_miss(std::uint32_t address) const { return aot_load8(address); }
+-std::uint16_t GuestMemory::aot_load16_miss(std::uint32_t address) const { return aot_load16(address); }
+-std::uint32_t GuestMemory::aot_load32_miss(std::uint32_t address) const { return aot_load32(address); }
+-void GuestMemory::aot_store8_miss(std::uint32_t address, std::uint8_t value) { aot_store8(address, value); }
+-void GuestMemory::aot_store16_miss(std::uint32_t address, std::uint16_t value) { aot_store16(address, value); }
+-void GuestMemory::aot_store32_miss(std::uint32_t address, std::uint32_t value) { aot_store32(address, value); }
++std::uint8_t GuestMemory::aot_load8_miss(std::uint32_t address) const {
++    if (const auto *bytes = other_way(address, 1u)) return *bytes;
++    return aot_load8(address);
++}
++std::uint16_t GuestMemory::aot_load16_miss(std::uint32_t address) const {
++    if (const auto *bytes = other_way(address, 2u)) return read_le16(bytes);
++    return aot_load16(address);
++}
++std::uint32_t GuestMemory::aot_load32_miss(std::uint32_t address) const {
++    if (const auto *bytes = other_way(address, 4u)) return read_le32(bytes);
++    return aot_load32(address);
++}
++void GuestMemory::aot_store8_miss(std::uint32_t address, std::uint8_t value) {
++    if (auto *bytes = other_way(address, 1u, true)) { *bytes = value; return; }
++    aot_store8(address, value);
++}
++void GuestMemory::aot_store16_miss(std::uint32_t address, std::uint16_t value) {
++    if (auto *bytes = other_way(address, 2u, true)) { write_le16(bytes, value); return; }
++    aot_store16(address, value);
++}
++void GuestMemory::aot_store32_miss(std::uint32_t address, std::uint32_t value) {
++    if (auto *bytes = other_way(address, 4u, true)) { write_le32(bytes, value); return; }
++    aot_store32(address, value);
++}
+ 
+ // The `_slow` bodies below are the original aot_* implementations, reached only
+ // when the inline main-RAM fast path in the header declines the access: EDRAM,
+@@ -381,12 +401,17 @@ const std::uint8_t *GuestMemory::raw_pointer(std::uint32_t address, std::size_t
+ 
+ std::uint8_t GuestMemory::load8(std::uint32_t address) const {
+     if(cached(address))return *cache_line(address,1u);
++    if(const auto offset=ram_offset_of(address);offset<=ram_limit8_)return ram_data_[offset];
+     const auto r = resolve(address, 1u);
+     return region_bytes(r.region)[r.offset];
+ }
+ std::uint16_t GuestMemory::load16(std::uint32_t address) const {
+-    if (!cached(address) && is_vram_window(canonical(address))) return static_cast<std::uint16_t>(load_vram(address, 2u));
+-    const bool use_cache=cached(address);const std::uint8_t* bytes=nullptr;
++    const bool use_cache=cached(address);
++    if(!use_cache){
++        if(const auto offset=ram_offset_of(address);offset<=ram_limit16_)return read_le16(ram_data_+offset);
++        if(is_vram_window(canonical(address)))return static_cast<std::uint16_t>(load_vram(address,2u));
++    }
++    const std::uint8_t* bytes=nullptr;
+     if(use_cache&&(address&63u)<=62u){
+         bytes=cache_line(address,2u);
+     }else if(!use_cache)bytes=raw_pointer(address,2);
+@@ -395,8 +420,12 @@ std::uint16_t GuestMemory::load16(std::uint32_t address) const {
+            static_cast<std::uint16_t>(static_cast<std::uint16_t>(load8(address + 1u)) << 8u);
+ }
+ std::uint32_t GuestMemory::load32(std::uint32_t address) const {
+-    if (!cached(address) && is_vram_window(canonical(address))) return static_cast<std::uint32_t>(load_vram(address, 4u));
+-    const bool use_cache=cached(address);const std::uint8_t* bytes=nullptr;
++    const bool use_cache=cached(address);
++    if(!use_cache){
++        if(const auto offset=ram_offset_of(address);offset<=ram_limit32_)return read_le32(ram_data_+offset);
++        if(is_vram_window(canonical(address)))return load_vram(address,4u);
++    }
++    const std::uint8_t* bytes=nullptr;
+     if(use_cache&&(address&63u)<=60u){
+         bytes=cache_line(address,4u);
+     }else if(!use_cache)bytes=raw_pointer(address,4);
+@@ -420,6 +449,8 @@ void GuestMemory::store8(std::uint32_t address, std::uint8_t value) {
+     check_write(address, 1u);
+     // Unwatched cached stores within one line update it in place, leaving the state cache_write would.
+     if(cached(address)&&!write_watch_enabled_){*cache_line(address,1u,true)=value;return;}
++    // Uncached main-RAM stores land in one host access; the write watch keeps the paths that report the old value.
++    if(const auto offset=ram_offset_of(address);!cached(address)&&!write_watch_enabled_&&offset<=ram_limit8_){ram_data_[offset]=value;return;}
+     const auto r = resolve(address, 1u);
+     if(cached(address)){if(write_watch_enabled_)log_write_watch(address,1,"store8",load8(address),value);const std::array<std::uint8_t,1> bytes{value};cache_write(address,bytes);return;}
+     auto &data = region_bytes(r.region);
+@@ -431,6 +462,7 @@ void GuestMemory::store16(std::uint32_t address, std::uint16_t value) {
+     check_write(address, 2u);
+     if(cached(address)&&!write_watch_enabled_&&(address&63u)<=62u){write_le16(cache_line(address,2u,true),value);return;}
+     if(cached(address)){(void)resolve(address,2);if(write_watch_enabled_)log_write_watch(address,2,"store16",load16(address),value);const std::array<std::uint8_t,2> bytes{static_cast<std::uint8_t>(value),static_cast<std::uint8_t>(value>>8)};cache_write(address,bytes);return;}
++    if(const auto offset=ram_offset_of(address);!write_watch_enabled_&&offset<=ram_limit16_){write_le16(ram_data_+offset,value);return;}
+     if (is_vram_window(canonical(address))) { store_vram(address, value, 2u); return; }
+     const std::uint16_t old = load16(address);
+     log_write_watch(address, 2u, "store16", old, value);
+@@ -445,6 +477,7 @@ void GuestMemory::store32(std::uint32_t address, std::uint32_t value) {
+     check_write(address, 4u);
+     if(cached(address)&&!write_watch_enabled_&&(address&63u)<=60u){write_le32(cache_line(address,4u,true),value);return;}
+     if(cached(address)){(void)resolve(address,4);if(write_watch_enabled_)log_write_watch(address,4,"store32",load32(address),value);const std::array<std::uint8_t,4> bytes{static_cast<std::uint8_t>(value),static_cast<std::uint8_t>(value>>8),static_cast<std::uint8_t>(value>>16),static_cast<std::uint8_t>(value>>24)};cache_write(address,bytes);return;}
++    if(const auto offset=ram_offset_of(address);!write_watch_enabled_&&offset<=ram_limit32_){write_le32(ram_data_+offset,value);return;}
+     if (is_vram_window(canonical(address))) { store_vram(address, value, 4u); return; }
+     const std::uint32_t old = load32(address);
+     log_write_watch(address, 4u, "store32", old, value);
+@@ -586,7 +619,10 @@ void GuestMemory::protect_executable(std::uint32_t address, std::size_t length)
+     if (!length) return;
+     protected_code_.push_back({first, static_cast<std::uint64_t>(first) + length, 0u});
+     order_protected_code();
+-    for (auto &set : cache_sets_) set.stores.fill(kInvalidTag);
++    for (std::uint32_t index = 0u; index < cache_sets_.size(); ++index) {
++        cache_sets_[index].stores.fill(kInvalidTag);
++        publish_line(index);
++    }
+     const std::size_t first_page = (first - kPhysicalBase) >> 12, last_page = (first - kPhysicalBase + length - 1u) >> 12;
+     for (std::size_t page = first_page ? first_page - 1u : 0u; page <= last_page; ++page) code_pages_[page] = 1u;
+ }
+@@ -614,11 +650,11 @@ void GuestMemory::writeback_line(std::uint32_t index,std::uint32_t way) const {
+             for(unsigned i=0;i<64;++i)physical[vram_offset(tag+i,width)]=bytes[i];
+         }else std::copy(bytes.begin(),bytes.end(),physical.begin()+region.offset);
+     }
+-    cache_states_[index].dirty[way]=false;set.stores[way]=kInvalidTag;++cache_statistics_.writebacks;
++    cache_states_[index].dirty[way]=false;set.stores[way]=kInvalidTag;publish_line(index);++cache_statistics_.writebacks;
+ }
+ void GuestMemory::invalidate_line(std::uint32_t index,std::uint32_t way) {
+     cache_sets_[index].tags[way]=cache_sets_[index].stores[way]=kInvalidTag;cache_states_[index].dirty[way]=false;
+-    ++cache_statistics_.invalidations;
++    publish_line(index);++cache_statistics_.invalidations;
+ }
+ std::uint8_t* GuestMemory::cache_line(std::uint32_t address,std::size_t length,bool store) const {
+     const auto tag=canonical(address)&~63u,index=(tag>>6)&127u;auto& set=cache_sets_[index];auto& state=cache_states_[index];
+@@ -647,6 +683,7 @@ std::uint8_t* GuestMemory::cache_line(std::uint32_t address,std::size_t length,b
+         state.dirty[way]=true;
+         if(set.stores[way]!=tag&&!write_watch_enabled_&&!overlaps_code(tag,64))set.stores[way]=tag;
+     }
++    publish_line(index);
+     return cache_bytes_[index][way].data()+(address&63u);
+ }
+ void GuestMemory::cache_write(std::uint32_t address,std::span<const std::uint8_t> bytes) {
+diff --git a/src/runtime.cpp b/src/runtime.cpp
+index 60e8db2..fb1a07a 100644
+--- a/src/runtime.cpp
++++ b/src/runtime.cpp
+@@ -245,11 +245,8 @@ bool Runtime::invoke_chained_call(AllegrexContext &ctx, GuestMemory::AotFastView
+         }
+     }
+     if (function == nullptr) {
+-        const std::uint32_t delta = memory_.canonical(ctx.pc) - direct_base_;
+-        if ((delta & 3u) != 0u) return false;
+-        const std::size_t index = static_cast<std::size_t>(delta) / 4u;
+-        if (index >= direct_chainable_.size()) return false;
+-        function = direct_chainable_[index];
++        if ((ctx.pc & 3u) != 0u) return false;
++        function = dispatch_target(ctx.pc).chainable;
+         if (function == nullptr) return false;
+     }
+ 
+@@ -437,6 +434,7 @@ void Runtime::attach_module(std::uint32_t base, std::uint32_t size, int (*instal
+ void Runtime::detach_module(std::uint32_t base, std::uint32_t size) {
+     if (installing_size_ || chain_depth_ || generated_unit_layout_valid_)
+         throw Error("Unsafe AOT detach");
++    dispatch_targets_.fill({});
+     for (auto it = functions_.begin(); it != functions_.end();) {
+         const auto pc = it->first;
+         if (pc - base >= size) { ++it; continue; }
+@@ -452,6 +450,7 @@ void Runtime::register_function(std::uint32_t address, RecompiledFunction functi
+         throw Error("AOT function outside its module");
+     if (!function) throw Error("Attempted to register a null recompiled function");
+     functions_[address] = FunctionEntry{function, std::move(name)};
++    dispatch_targets_[(address >> 2u) & (dispatch_targets_.size() - 1u)] = {};  // every alias of the address shares this slot
+     const std::uint32_t c = memory_.canonical(address);
+     if ((c & 3u) != 0u || c < GuestMemory::kPhysicalBase) return;
+ 
+@@ -513,6 +512,15 @@ Runtime::RecompiledFunction Runtime::lookup_function(std::uint32_t address) cons
+     return found != functions_.end() ? found->second.function : nullptr;
+ }
+ 
++const Runtime::DispatchTarget &Runtime::dispatch_target(std::uint32_t address) noexcept {
++    auto &slot = dispatch_targets_[(address >> 2u) & (dispatch_targets_.size() - 1u)];
++    if (slot.address != address) {
++        const std::size_t index = static_cast<std::size_t>(memory_.canonical(address) - direct_base_) / 4u;
++        slot = {address, lookup_function(address), index < direct_chainable_.size() ? direct_chainable_[index] : nullptr};
++    }
++    return slot;
++}
++
+ Runtime::RecompiledFunction Runtime::lookup_generated_unit(std::uint32_t address) const noexcept {
+     if (!generated_unit_layout_valid_ || generated_unit_span_ == 0u) return nullptr;
+     const std::uint32_t c = memory_.canonical(address);
+@@ -709,7 +717,8 @@ void Runtime::run(std::uint32_t entry, std::uint64_t max_dispatches) {
+             // a host/import override is poisoned at registration and falls
+             // back to exact per-PC dispatch automatically.
+             RecompiledFunction function = lookup_generated_unit(before);
+-            if (function == nullptr) function = lookup_function(before);
++            if (function == nullptr)
++                function = (before & 3u) == 0u ? dispatch_target(before).function : lookup_function(before);
+             if (function == nullptr) {
+                 stop("No recompiled function registered at " + hex32(before));
+                 break;

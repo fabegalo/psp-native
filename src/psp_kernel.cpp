@@ -128,7 +128,7 @@ Kernel::Kernel(psprecomp::Runtime& runtime,const psprecomp::Elf32Image& image,un
     memory.protect_executable(return_pc_,8);
     active=this;
     register_services();
-    psprecomp::set_runtime_starvation_hook(&dispatch_tick,64);
+    psprecomp::set_runtime_starvation_hook(&dispatch_tick,256);
 }
 std::string Kernel::format_guest(unsigned format_address,unsigned first) const {
     const auto format=memory.read_c_string(format_address,4096);std::ostringstream output;unsigned parameter=first;
