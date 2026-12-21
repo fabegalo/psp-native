@@ -355,7 +355,7 @@ unsigned Kernel::start_call(std::string name,unsigned entry,unsigned gp,unsigned
                             unsigned priority,unsigned stack_size,unsigned partition){
     const auto uid=new_thread(std::move(name),entry,priority,stack_size,0x80000000|0x1000,partition);
     if(uid>=0x80000000)throw psprecomp::Error("Cannot create firmware call thread "+psprecomp::hex32(uid));
-    auto& t=threads_.at(uid);t.gp=gp;start(uid,0,0);
+    auto& t=threads_.at(uid);t.gp=gp;t.host_call=true;start(uid,0,0);
     t.cpu.gpr[4]=a0;t.cpu.gpr[5]=a1;t.cpu.gpr[6]=a2;
     return uid;
 }
@@ -549,7 +549,12 @@ void Kernel::schedule(bool rotate) {
             current_=best->first;best->second.state=State::Running;machine.cpu()=best->second.cpu;
             best->second.scheduled_at=now();
             if(best->second.replace_context){psprecomp::set_runtime_thread_identity(-1,"callback-ready");best->second.replace_context=false;}
-            psprecomp::set_runtime_thread_identity(current_,best->second.name);return;
+            psprecomp::set_runtime_thread_identity(current_,best->second.name);
+            // Threads that exited with sceKernelExitDeleteThread no longer run on their stacks.
+            for(auto it=threads_.begin();it!=threads_.end();)
+                if(it->first!=current_&&it->second.state==State::Dead&&it->second.delete_on_exit){release(it->second.stack,it->second.stack_size);it=threads_.erase(it);}
+                else ++it;
+            return;
         }
         // A suspended thread is blocked, not finished: interrupts and devices may still resume it.
         if(std::none_of(threads_.begin(),threads_.end(),[](const auto& item){return item.second.state==State::Waiting||item.second.state==State::Suspended;})) {machine.stop("All PSP threads exited");return;}
@@ -842,7 +847,8 @@ void Kernel::register_services() {
         result(0);
     });
     tm(0xAA73C935,"sceKernelExitThread",[this]{exit_thread(static_cast<int>(arg(0)));});
-    tm(0x809CE29B,"sceKernelExitDeleteThread",[this]{exit_thread(static_cast<int>(arg(0)));});
+    tm(0x809CE29B,"sceKernelExitDeleteThread",[this]{
+        auto& t=threads_.at(current_);if(!t.host_call)t.delete_on_exit=true;exit_thread(static_cast<int>(arg(0)));});
     const auto thread_id=[this]{result(current_);};
     tm(0x293B45B8,"sceKernelGetThreadId",thread_id);
     bind("Kernel_Library",0x293B45B8,"sceKernelGetThreadId",thread_id);

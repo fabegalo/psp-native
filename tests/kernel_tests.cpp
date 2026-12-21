@@ -161,6 +161,21 @@ int main() {
             cpu.gpr[4]=0x7fff;runtime.invoke_import("ThreadManForUser",0x8FFDF9A2,cpu);require(cpu.gpr[2]==0x80020199);
             cpu.gpr[4]=cancel;runtime.invoke_import("ThreadManForUser",0x28B6489C,cpu);
         }
+        {   // sceKernelExitDeleteThread deletes the exiting thread once another runs: its UID is gone and
+            // its stack is free again (a firmware dialog creating short worker threads must not exhaust memory).
+            const auto main=psprecomp::runtime_thread_uid();
+            cpu.gpr[4]=data;cpu.gpr[5]=0x08804000;cpu.gpr[6]=16;cpu.gpr[7]=0x10000;cpu.gpr[8]=0;cpu.gpr[9]=0;
+            runtime.invoke_import("ThreadManForUser",0x446D8DE6,cpu);const auto worker=cpu.gpr[2];require(worker<0x80000000);
+            memory.store32(data,108);cpu.gpr[4]=worker;cpu.gpr[5]=data;runtime.invoke_import("ThreadManForUser",0x17C1684E,cpu);
+            require(cpu.gpr[2]==0);const auto stack=memory.load32(data+48);
+            cpu.gpr[4]=worker;cpu.gpr[5]=0;cpu.gpr[6]=0;runtime.invoke_import("ThreadManForUser",0xF475845D,cpu);
+            require(psprecomp::runtime_thread_uid()==worker);
+            cpu.gpr[4]=0;runtime.invoke_import("ThreadManForUser",0x809CE29B,cpu);
+            require(!runtime.stopped()&&psprecomp::runtime_thread_uid()==main);
+            memory.store32(data,108);cpu.gpr[4]=worker;cpu.gpr[5]=data;runtime.invoke_import("ThreadManForUser",0x17C1684E,cpu);
+            require(cpu.gpr[2]==0x80020198);
+            const auto again=kernel.allocate(0x10000,256,true);require(again==stack);kernel.release(again,0x10000);
+        }
         runtime.invoke_import("SysMemUserForUser",0xACBD88CA,cpu);
         const auto partition_size=cpu.gpr[2];
         require(!runtime.stopped()&&partition_size==memory.size()-0x800000u);

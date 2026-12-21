@@ -122,6 +122,8 @@ private:
         unsigned wait_id{}, count{}, mode{}, out{}, timeout{};
         std::uint64_t due{}, order{};
         bool callbacks{},suspended{};
+        // sceKernelExitDeleteThread: removed (stack released) once another thread runs.
+        bool delete_on_exit{},host_call{};
         int exit_status{};
         std::vector<CallbackFrame> returns;
         std::function<std::optional<unsigned>()> poll;
