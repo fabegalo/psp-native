@@ -24,7 +24,10 @@ The Windows preview is built from source. Install Visual Studio 2022 C++ Build T
 
 Requirements: Git, PowerShell 7, Python 3.10+, CMake 3.24+, Ninja and Visual Studio 2022
 or later C++ Build Tools with the Windows SDK; Qt 6.8 for the launcher. No toolchain is
-installed automatically. In an x64 developer shell:
+installed to build psp-native itself. The first game preparation downloads the pinned
+LLVM 23.1.7 compiler (about 900 MB, SHA-256 verified, 217 MB installed in the user's
+`tools` folder) and compiles prepared code with its `clang-cl` and `lld-link`; the
+Build Tools still supply the C++ library and Windows SDK. In an x64 developer shell:
 
 ```powershell
 ./scripts/bootstrap.ps1
@@ -66,8 +69,9 @@ format and `scripts/send-input.ps1`. It does not change original game logic.
 
 The launcher and `scripts/psp.py` default to automatic preparation (`--optimization auto`).
 They prefer a verified Release library, then a verified Diagnostic library. A new
-build uses Diagnostic (`/Od /Ob0`) with MSVC compiling up to 32 generated files per
-batch. Select Release (`/O2`) for a longer build that may run faster. Saved choices
+build uses Diagnostic (`/Od /Ob0`), compiling up to 32 generated files per batch.
+Select Release (`/O2`) for a longer build that may run faster. Preparation runs one
+compiler per logical CPU while free memory allows (`--jobs` overrides it). Saved choices
 are preserved. The receipt records the actual mode. A
 dependency-lock change requires a new preparation; existing libraries and receipts are
 preserved rather than relabeled. See the [approved architecture](docs/architecture.md#approved-decisions)

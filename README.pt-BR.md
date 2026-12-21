@@ -24,7 +24,11 @@ A prévia para Windows é compilada a partir do código. Instale as ferramentas 
 
 Requisitos: Git, PowerShell 7, Python 3.10+, CMake 3.24+, Ninja e Visual Studio 2022 ou
 posterior C++ Build Tools com Windows SDK; Qt 6.8 para o launcher. Nenhum toolchain é
-instalado automaticamente. Em um terminal de desenvolvimento x64:
+instalado para compilar o próprio psp-native. A primeira preparação de jogo baixa o
+compilador LLVM 23.1.7 fixado (cerca de 900 MB, SHA-256 verificado, 217 MB instalados na
+pasta `tools` do usuário) e compila o código preparado com seus `clang-cl` e `lld-link`;
+as Build Tools continuam fornecendo a biblioteca C++ e o Windows SDK. Em um terminal de
+desenvolvimento x64:
 
 ```powershell
 ./scripts/bootstrap.ps1
@@ -67,8 +71,9 @@ para o formato local e `scripts/send-input.ps1`. A lógica original do jogo é p
 O launcher e `scripts/psp.py` usam a preparação automática (`--optimization auto`) por
 padrão. Reutilizam uma biblioteca Release verificada ou, na ausência dela, uma
 biblioteca Diagnóstico verificada. A primeira compilação usa Diagnóstico (`/Od /Ob0`)
-com até 32 arquivos gerados por grupo no MSVC. Release (`/O2`) demora mais para
-preparar e pode rodar mais rápido. As preferências salvas são preservadas.
+com até 32 arquivos gerados por grupo. Release (`/O2`) demora mais para preparar e pode
+rodar mais rápido. A preparação usa um compilador por CPU lógica enquanto houver
+memória livre (`--jobs` substitui esse valor). As preferências salvas são preservadas.
 O recibo registra o modo efetivo. Alterar o
 lock de dependências exige nova preparação; bibliotecas e recibos anteriores são
 preservados, sem trocar sua identificação. Consulte a

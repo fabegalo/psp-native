@@ -151,7 +151,7 @@ jobs:
             "QT_PREFIX=$x64" >> $env:GITHUB_ENV
           }
 
-      # MSVC: the compiler a user's preparation uses (scripts/psp.py), with its CMake and Ninja.
+      # MSVC: the C++ library and SDK a user's preparation links (scripts/psp.py compiles with the pinned LLVM).
       - name: Enter the native C++ environment (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

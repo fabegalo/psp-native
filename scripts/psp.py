@@ -9,7 +9,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import struct
@@ -311,21 +311,131 @@ def import_content(path, *, umd_digest=None):
 # ------------------------------------------------------------------ native toolchain
 
 def require_tools():
+    # Windows preparation compiles with the pinned LLVM (llvm_toolchain); MSVC supplies the C++ library, CRT and SDK.
     missing = [name for name in ('cmake', 'ninja', 'cl') if not shutil.which(name)]
     if missing:
         raise ValueError('Missing preparation tools: ' + ', '.join(missing) +
                          ' (install the Microsoft C++ Build Tools; see Requirements in the README)')
+    if os.name == 'nt' and os.environ.get('VSCMD_ARG_TGT_ARCH', 'x64') != 'x64':
+        # Its LIB and INCLUDE paths are the C++ library and SDK that x64 prepared code links.
+        raise ValueError('The x64 Microsoft C++ environment is required (use the x64 developer environment)')
     return shutil.which('cmake')
 
 
+# Windows preparation uses x360-native's compiler: the official LLVM release pinned in release-tools.lock.json,
+# targeting x86_64-pc-windows-msvc. Only the driver, linker, librarian, intrinsic headers and builtins are kept.
+LLVM_FILES = ('bin/clang-cl.exe', 'bin/lld-link.exe', 'bin/llvm-lib.exe')
+
+
+def llvm_pin():
+    return json.loads((ROOT / 'release-tools.lock.json').read_text(encoding='utf-8'))['windows-x64']['llvm']
+
+
+def llvm_member(name, major):
+    """The installed path of an archive member that preparation needs, or None."""
+    parts = PurePosixPath(name).parts[1:]  # below clang+llvm-<version>-<target>/
+    if not parts or '..' in parts:
+        return None
+    relative = PurePosixPath(*parts)
+    text = relative.as_posix()
+    if text in LLVM_FILES:
+        return relative
+    if text.startswith(f'lib/clang/{major}/include/') or text == f'lib/clang/{major}/lib/windows/clang_rt.builtins-x86_64.lib':
+        return relative
+    return None
+
+
+def install_llvm(pin, target, archive=None):
+    """Download (unless given) and SHA-256 verify the pinned archive, then extract the needed files into target."""
+    import lzma
+    import tarfile
+    import urllib.request
+    major = pin['version'].split('.')[0]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=target.name + '.', suffix='.partial', dir=target.parent))
+    try:
+        if archive is None:
+            step(f"Downloading LLVM {pin['version']} for native preparation")
+            archive = staging / 'llvm.tar.xz'
+            digest = hashlib.sha256()
+            with urllib.request.urlopen(pin['url'], timeout=60) as response, archive.open('wb') as out:
+                while chunk := response.read(1 << 20):
+                    digest.update(chunk)
+                    out.write(chunk)
+            actual = digest.hexdigest()
+        else:
+            actual = sha_file(archive)
+        if actual != pin['sha256']:
+            raise ValueError(f"LLVM {pin['version']} archive SHA-256 mismatch")
+        step(f"Unpacking LLVM {pin['version']}")
+        root = staging / 'llvm'
+        with tarfile.open(archive, mode='r|xz') as stream:
+            for member in stream:
+                relative = llvm_member(member.name, major)
+                source = stream.extractfile(member) if relative is not None and member.isfile() else None
+                if source is None:
+                    continue
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open('wb') as out:
+                    shutil.copyfileobj(source, out, 1 << 20)
+        files = {name: sha_file(root / name) for name in LLVM_FILES if (root / name).is_file()}
+        if len(files) != len(LLVM_FILES) or not (root / f'lib/clang/{major}/include').is_dir():
+            raise ValueError(f"LLVM {pin['version']} archive lacks the preparation tools")
+        write_json(root / 'llvm.json', dict(version=pin['version'], archive_sha256=pin['sha256'], files=files))
+        os.replace(root, target)
+    except (OSError, lzma.LZMAError, tarfile.TarError) as error:
+        raise ValueError(f"Could not install LLVM {pin['version']}: {error}") from error
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def llvm_toolchain(install=True):
+    """The pinned LLVM bin folder, installed into the user's tools folder on first use (Windows only)."""
+    pin = llvm_pin()
+    if 'PSP_NATIVE_LLVM_DIR' in os.environ:
+        # An explicit LLVM folder (for example x360-native's) must hold the pinned release.
+        folder = Path(os.environ['PSP_NATIVE_LLVM_DIR']) / 'bin'
+        banner = subprocess.run([folder / 'clang-cl.exe', '--version'], capture_output=True, text=True,
+                                errors='replace').stdout if (folder / 'clang-cl.exe').is_file() else ''
+        if f"clang version {pin['version']} " not in banner or not (folder / 'lld-link.exe').is_file():
+            raise ValueError(f"PSP_NATIVE_LLVM_DIR must hold LLVM {pin['version']}")
+        return folder
+    target = user_data() / 'tools' / f"llvm-{pin['version']}-x64"
+    manifest = target / 'llvm.json'
+    for attempt in range(2):
+        try:
+            record = read_json(manifest) if manifest.is_file() else None
+            if (isinstance(record, dict) and record.get('archive_sha256') == pin['sha256'] and
+                    all(sha_file(target / name) == record['files'].get(name) for name in LLVM_FILES)):
+                return target / 'bin'
+        except (OSError, ValueError, KeyError, AttributeError):
+            pass
+        if attempt or not install:
+            break
+        if target.exists():
+            shutil.rmtree(target)  # an incomplete or altered install of this pinned version
+        install_llvm(pin, target)
+    raise ValueError(f"LLVM {pin['version']} is not installed; run a preparation online once")
+
+
+def compiler_args():
+    """CMake compiler settings for preparation: clang-cl and lld-link from the pinned LLVM on Windows."""
+    if os.name != 'nt':
+        return []
+    bin_dir = llvm_toolchain()
+    return ['-DCMAKE_CXX_COMPILER=' + (bin_dir / 'clang-cl.exe').as_posix(),
+            '-DCMAKE_LINKER=' + (bin_dir / 'lld-link.exe').as_posix(),
+            '-DCMAKE_AR=' + (bin_dir / 'llvm-lib.exe').as_posix()]
+
+
 def compiler_identity():
-    cl = shutil.which('cl')
-    banner = subprocess.run([cl], capture_output=True, text=True, errors='replace').stderr
-    # The banner may be localized; its version number and target name are not.
-    version = re.search(r'\d+\.\d+\.\d+', banner)
-    if not version or not re.search(r'\bx64\b', banner) or re.search(r'\b(x86|ARM64)\b', banner):
-        raise ValueError('The x64 Microsoft C++ compiler is required (use the x64 developer environment)')
-    return dict(path=str(Path(cl).resolve()), version=version[0], sdk=os.environ.get('WindowsSDKVersion', '').strip('\\'))
+    clang = llvm_toolchain() / 'clang-cl.exe'
+    banner = subprocess.run([clang, '--version'], capture_output=True, text=True, errors='replace').stdout
+    version = re.search(r'clang version (\d+\.\d+\.\d+)', banner)
+    if not version or 'x86_64-pc-windows-msvc' not in banner:
+        raise ValueError('The pinned x64 LLVM compiler is required')
+    return dict(path=str(clang.resolve()), version=version[1], sdk=os.environ.get('WindowsSDKVersion', '').strip('\\'))
 
 
 def configure(cmake, aot='', reuse=False, optimization='release', source_module_sha=''):
@@ -335,12 +445,41 @@ def configure(cmake, aot='', reuse=False, optimization='release', source_module_
         if 'CMAKE_GENERATOR:INTERNAL=Ninja' not in cache.read_text(encoding='utf-8', errors='replace'):
             raise ValueError(f'{BUILD} was configured by another generator; choose an empty build folder')
     else:
-        args += ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_COMPILER=cl', '-DPSP_NATIVE_LAUNCHER=OFF']
+        args += ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DPSP_NATIVE_LAUNCHER=OFF']
+    # Passed on every run: a folder configured with another compiler is reconfigured from scratch by CMake.
+    args += compiler_args()
     args += ['-DPSP_NATIVE_SHARED_AOT=OFF', '-DPSP_NATIVE_PRX_DIRS=',
              '-DPSP_NATIVE_VULKAN=' + ('ON' if os.environ.get('PSP_NATIVE_VULKAN') == '1' else 'OFF'),
              '-DPSP_NATIVE_AOT_DIR=' + (Path(aot).as_posix() if aot else ''), '-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=' + ('ON' if reuse else 'OFF'),
              '-DPSP_NATIVE_AOT_OPTIMIZATION=' + optimization, '-DPSP_NATIVE_SOURCE_MODULE_SHA256=' + source_module_sha]
     run(args)
+
+
+def available_memory():
+    """Free physical memory in bytes, or None when the host does not report it."""
+    try:
+        if os.name == 'nt':
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [('length', ctypes.c_uint32), ('load', ctypes.c_uint32)] + \
+                           [(name, ctypes.c_uint64) for name in ('total', 'available', 'total_page', 'available_page',
+                                                                 'total_virtual', 'available_virtual', 'extended')]
+            status = Status(length=ctypes.sizeof(Status))
+            return status.available if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else None
+        return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def default_jobs(cpus=None, memory=None):
+    """Compiler processes for a preparation: one per logical CPU while free memory allows 1.5 GiB each after
+    leaving 2 GiB to the OS and UI (the budget x360-native uses). Without a memory reading, half the CPUs up to 4."""
+    cpus = cpus or os.cpu_count() or 2
+    if memory is None:
+        return max(1, min(4, cpus // 2))
+    budget = max(0, memory - (2 << 30)) // (3 << 29)
+    return max(1, min(cpus, 64, budget))
 
 
 def build(cmake, jobs, *targets):
@@ -1014,7 +1153,7 @@ def prepare_prxs(args):
     if not checking:
         if os.name == 'nt':
             require_tools()
-            config += ['-DCMAKE_CXX_COMPILER=cl']
+            config += compiler_args()
         run(config + ['-DPSP_NATIVE_PRX_DIRS='])
         build(cmake, args.jobs, 'psp_recomp', 'psp-aot-check')
     generator = BUILD / 'external/psprecomp' / ('psp_recomp' + EXE)
@@ -1254,7 +1393,8 @@ def main():
     parser.add_argument('--optimization', choices=['auto', 'release', 'diagnostic'], default='auto',
                         help='auto prefers verified Release code and uses diagnostic AOT for a cold build')
     parser.add_argument('--load-base', type=lambda v: int(v, 0), default=DEFAULT_LOAD_BASE)
-    parser.add_argument('--jobs', type=int, default=max(1, min(4, (os.cpu_count() or 2) // 2)), help='parallel compiler processes')
+    parser.add_argument('--jobs', type=int, default=None,
+                        help='parallel compiler processes (default: one per logical CPU within free memory)')
     parser.add_argument('--model', choices=list(MODELS), default='psp-1000')
     parser.add_argument('--ge', choices=['thread', 'sync'], default='thread', help='GE beside the guest (A6) or synchronous (diagnosis)')
     parser.add_argument('--lanes', default='auto', help='software raster lanes 1-8, or auto')
@@ -1289,6 +1429,8 @@ def main():
     minimum = 0x08000000 if args.command in ('prepare-prx', 'check-prx') else 0x08800000
     if base & 3 or not minimum <= base < 0x0A000000:
         raise ValueError('Invalid user-module load base')
+    if args.jobs is None:
+        args.jobs = default_jobs(memory=available_memory())
     if (not 1 <= args.jobs <= 64 or args.volume is not None and not 0 <= args.volume <= 100
             or args.scale is not None and not 1 <= args.scale <= 4
             or args.seconds is not None and not 0 <= args.seconds <= 3600):

@@ -407,7 +407,7 @@ library, firmware slots, saves, model and session settings, controls, diagnostic
 updates. It drives one CLI, `scripts/psp.py` (`identify`, `import`, `prepare`, `play`),
 and never parses, translates or executes PSP code itself; the original XMB is not
 recreated. `prepare` runs identification, module extraction, analysis, AOT and native
-compilation with Ninja and the user's x64 MSVC into a private build tree, reuses a
+compilation with Ninja and the pinned LLVM `clang-cl` into a private build tree, reuses a
 receipt-verified library and session binary whose inputs are unchanged, and never
 compiles inside a session. Session options reach the one machine as
 `PSP_NATIVE_*` variables (GE thread or synchronous, raster lanes and reads, scale,
@@ -447,6 +447,23 @@ and every prepared module build with `/fp:strict` on MSVC. Receipts record
 `fp_model: strict`; a library prepared under another model is never reused. The PSP
 runtime outside the core keeps the default model. The alternative was requiring the
 v143 (Visual Studio 2022) toolset for preparations.
+
+### Preparation compiler and precompiled header
+
+Chosen by the maintainer on 2026-12-21. Windows preparation compiles with the LLVM
+23.1.7 release that x360-native pins (`clang-cl`, `lld-link`, `llvm-lib`), pinned by
+SHA-256 in `release-tools.lock.json`. The first preparation downloads it into the user's
+`tools` folder, keeping only those tools, the intrinsic headers and the builtins
+(217 MB), and checks them against a manifest before each use. The x64 Build Tools still
+supply the C++ library, CRT and SDK, with the same `/fp:strict` options. MSVC spent 14 s
+on a 4 KiB Release unit of GTA, 3.2 s of it parsing headers; clang-cl compiled it in
+7.4 s. A precompiled header of the runtime and standard headers, built once per
+configuration and reused by every PRX target, removes the header parsing; each module's
+identity is defined only in its generated entry file, so all units match it. The
+compiler's ID and version are part of each PRX identity, so libraries prepared with MSVC
+are rebuilt once. Preparation also runs one compiler per logical CPU while free memory
+leaves 1.5 GiB per job after 2 GiB, as x360-native does. The alternatives were keeping
+MSVC with a precompiled header only, or more jobs only.
 
 ## Current implementation and remaining boundary
 
@@ -507,7 +524,7 @@ and calls (in s0-s8, which the Allegrex ABI preserves) through a bounded path wa
 PAF registers handlers that way after intervening calls.
 The legacy `prepare.ps1` uses `/O2` by default. Automatic preparation in the launcher
 and Python CLI prefers verified Release output, then verified Diagnostic output.
-Cold automatic builds use Diagnostic (`/Od /Ob0` on MSVC, 32 generated files per
+Cold automatic builds use Diagnostic (`/Od /Ob0`, 32 generated files per
 unity batch). Both modes retain strict FP and distinct receipts. Completed preparation transactions are preserved.
 Independent PRX images (`prepare-prx`, the firmware set and a LoadExec game module) use
 the same two modes: Release translates 4 KiB units and compiles them with `/O2 /Ob2`
@@ -617,7 +634,7 @@ unit functions (warning C4883), so earlier `/O2` libraries still ran unoptimized
 code: guest register accesses stayed `std::array::operator[]` calls, and 198 of the
 199 unit functions reserved 157 KB of stack at the median (229 KB at most). At 4 KiB
 the optimizer runs and the largest frames sampled stay under 1 KB; `/w14883` keeps
-any unit it would still skip visible in the preparation log.
+any unit it would still skip visible in an MSVC build log.
 Emitted statements, entry maps and exact cross-unit transfers are unchanged; more
 fixed edges cross units through the existing chaining and dispatch paths. Completed
 offline libraries can be linked in a clean Release build

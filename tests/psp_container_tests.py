@@ -126,6 +126,62 @@ class Containers(unittest.TestCase):
             direct.assert_not_called()
             standalone.assert_not_called()
 
+    def test_llvm_install_keeps_only_verified_preparation_tools(self):
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            top = 'clang+llvm-23.1.7-x86_64-pc-windows-msvc/'
+            members = {'bin/clang-cl.exe': b'clang', 'bin/lld-link.exe': b'lld', 'bin/llvm-lib.exe': b'lib',
+                       'bin/clang-tidy.exe': b'unused', 'lib/clang/23/include/stdint.h': b'header',
+                       'lib/clang/23/lib/windows/clang_rt.builtins-x86_64.lib': b'builtins',
+                       'lib/clang/23/lib/windows/clang_rt.asan-x86_64.lib': b'unused', '../escape.exe': b'no'}
+            archive = tmp / 'llvm.tar.xz'
+            with tarfile.open(archive, 'w:xz') as out:
+                for name, data in members.items():
+                    info = tarfile.TarInfo(top + name)
+                    info.size = len(data)
+                    out.addfile(info, io.BytesIO(data))
+            pin = dict(version='23.1.7', url='https://invalid.example/llvm.tar.xz', sha256=psp.sha_file(archive))
+            user = tmp / 'user'
+            target = user / 'tools/llvm-23.1.7-x64'
+            with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                psp.install_llvm(dict(pin, sha256='0' * 64), target, archive)
+            self.assertFalse(target.exists())
+            psp.install_llvm(pin, target, archive)
+            installed = sorted(p.relative_to(target).as_posix() for p in target.rglob('*') if p.is_file())
+            self.assertEqual(installed, ['bin/clang-cl.exe', 'bin/lld-link.exe', 'bin/llvm-lib.exe',
+                                         'lib/clang/23/include/stdint.h',
+                                         'lib/clang/23/lib/windows/clang_rt.builtins-x86_64.lib', 'llvm.json'])
+            self.assertEqual(list(tmp.glob('*.partial')) + list(user.glob('tools/*.partial')), [])
+            env = {k: v for k, v in os.environ.items() if k != 'PSP_NATIVE_LLVM_DIR'}
+            with patch.object(psp, 'user_data', return_value=user), patch.object(psp, 'llvm_pin', return_value=pin), \
+                    patch.dict(os.environ, env, clear=True):
+                self.assertEqual(psp.llvm_toolchain(), target / 'bin')
+                (target / 'bin/lld-link.exe').write_bytes(b'altered')
+                with self.assertRaisesRegex(ValueError, 'not installed'):
+                    psp.llvm_toolchain(install=False)
+                real_install = psp.install_llvm
+                with patch.object(psp, 'install_llvm', side_effect=lambda p, t: real_install(p, t, archive)) as install:
+                    self.assertEqual(psp.llvm_toolchain(), target / 'bin')
+                    install.assert_called_once()
+                self.assertEqual((target / 'bin/lld-link.exe').read_bytes(), b'lld')
+                # An explicit folder must hold the pinned release.
+                with patch.dict(os.environ, PSP_NATIVE_LLVM_DIR=str(tmp / 'missing')):
+                    with self.assertRaisesRegex(ValueError, 'must hold LLVM 23.1.7'):
+                        psp.llvm_toolchain()
+
+    def test_default_jobs_follow_cpus_within_free_memory(self):
+        gib = 1 << 30
+        self.assertEqual(psp.default_jobs(16, 25 * gib), 15)   # (25 - 2) / 1.5 GiB
+        self.assertEqual(psp.default_jobs(16, 40 * gib), 16)   # one per logical CPU
+        self.assertEqual(psp.default_jobs(8, 5 * gib), 2)      # memory bounds the workers
+        self.assertEqual(psp.default_jobs(16, gib), 1)         # at least one
+        self.assertEqual(psp.default_jobs(128, 512 * gib), 64)  # the --jobs limit
+        self.assertEqual(psp.default_jobs(16, None), 4)        # no memory reading: the former default
+        self.assertEqual(psp.default_jobs(2, None), 1)
+        memory = psp.available_memory()
+        self.assertTrue(memory is None or memory > 0)
+
     def test_direct_session_defaults(self):
         with patch.object(sys, 'argv', ['psp.py', 'play', 'homebrew.elf']), \
                 patch.object(psp, 'play', side_effect=psp.session_environment), \
@@ -257,6 +313,7 @@ class Containers(unittest.TestCase):
                         if psp.read_json(r)['identity']['optimization'] == mode]
             with patch.object(psp, 'LOCAL', root), patch.object(psp, 'BUILD', root), \
                     patch.object(psp.shutil, 'which', return_value='tool'), patch.object(psp, 'require_tools'), \
+                    patch.object(psp, 'compiler_args', return_value=['-DCMAKE_CXX_COMPILER=clang-cl']), \
                     patch.object(psp, 'run', side_effect=fake_run), patch.object(psp, 'build', side_effect=fake_build):
                 for mode, unit in (('diagnostic', '0x4000'), ('release', '0x1000')):
                     calls.clear()
