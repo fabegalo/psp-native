@@ -248,6 +248,25 @@ void finish_callback(bool threaded){
     require(entered()&&runtime.cpu().gpr[4]==0x1234&&runtime.cpu().gpr[5]==0x77);
     require(call(0x03444EB4,{queued,1})==0&&call(0xB287BD61,{1})==0&&ge.completed_lists==1);
 }
+// The guest prepares its next frame while a published list still draws, and may write over commands that list calls
+// near its end (LEGO Batman's camera matrix): the list keeps the ones published with it. Commands behind a stall
+// address are read once the stall moves.
+void published_commands(){
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
+    auto& memory=runtime.memory();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,true,1);
+    auto call=[&](unsigned nid,std::initializer_list<unsigned> args){auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;unsigned i=4;for(auto value:args)cpu.gpr[i++]=value;runtime.invoke_import("sceGe_user",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];};
+    constexpr unsigned list=0x08900000,subroutine=0x08980000,ambient=0x5c;
+    auto publish=[&](unsigned value){memory.store32(subroutine,(ambient<<24)|value);memory.store32(subroutine+4,11u<<24);};
+    unsigned cursor=list;auto command=[&](unsigned op,unsigned value){memory.store32(cursor,(op<<24)|value);cursor+=4;};
+    // The synchronous GE returns to the guest after 4096 commands, with the call still ahead.
+    command(0x10,0x080000);for(unsigned i=0;i<6000;++i)command(0,0);
+    command(10,subroutine&0xffffff);const auto stall=cursor;command(10,subroutine&0xffffff);command(15,0);command(12,0);
+    publish(0x111111);const auto id=call(0xAB49E76A,{list,stall,UINT32_MAX,0});ge.pump();
+    require(ge.commands>=4096&&ge.commands<6000);publish(0x222222);ge.pump();
+    require(call(0x03444EB4,{id,1})==3&&call(0xDC93CFEF,{ambient})==0x111111);
+    publish(0x333333);require(call(0xE0D68148,{id,0})==0);ge.pump();
+    require(call(0x03444EB4,{id,1})==0&&call(0xDC93CFEF,{ambient})==0x333333);
+}
 // Passes that sample their own target buffer's memory (a 512x512 texture over the 512-wide framebuffer they draw
 // into): one reading rows it does not write runs on the lanes; one reading the rows it writes stays serial. In the
 // same rows, a pass beside its source's columns runs on the lanes; one whose source columns meet its own stays serial.
@@ -532,7 +551,7 @@ void abandoned_work(){
 int main(){try{
     const auto reference=render(false,1),direct=render(true,1),parallel=render(true,4);require(reference.vram==direct.vram&&reference.vram==parallel.vram&&reference.ram==direct.ram&&reference.ram==parallel.ram&&reference.counts==direct.counts&&reference.counts==parallel.counts);
     for(const auto& threaded:{render(false,1,true),render(true,4,true)})require(threaded.vram==reference.vram&&threaded.ram==reference.ram&&threaded.counts==reference.counts);
-    finish_callback(false);finish_callback(true);
+    finish_callback(false);finish_callback(true);published_commands();
     for(const unsigned lanes:{2u,8u}){const auto result=render(true,lanes,true);require(result.vram==reference.vram&&result.ram==reference.ram&&result.counts==reference.counts);}
     pspnative::RasterWorkers workers(4);bool failed=false;try{workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){if(first)throw std::runtime_error("worker failure");counts.inputs+=last-first;});}catch(const std::runtime_error&){failed=true;}require(failed);
     require(workers.run(0,32,nullptr,[](void*,int first,int last,pspnative::RasterCounters& counts){counts.inputs+=last-first;}).inputs==32);

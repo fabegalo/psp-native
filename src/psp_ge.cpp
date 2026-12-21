@@ -36,6 +36,8 @@ struct GeServices::Capture {
         return word;
     }
     bool active{};ReplayState state;std::vector<std::uint8_t> vram;std::array<std::uint64_t,6> counters{};
+    // The word the recorded list executed `ahead` commands from now, which decides where a replay's list goes next.
+    unsigned recorded(std::size_t ahead,unsigned word)const{return next+ahead<expected.size()?expected[next+ahead].word:word;}
 };
 void skin(const float* bones,const float* weights,unsigned count,const std::array<float,3>& position,const std::array<float,3>& normal,
     std::array<float,3>& skinned_position,std::array<float,3>& skinned_normal){
@@ -67,7 +69,38 @@ void skin(const float* bones,const float* weights,unsigned count,const std::arra
     }
 #endif
 }
-unsigned GeServices::relative(unsigned value) const {return (((registers_[0x10]&0x000f0000)<<8)+(value&0x00ffffff)+offset_)&0x0fffffffu;}
+unsigned GeServices::relative(unsigned base,unsigned value,unsigned offset) {return (((base&0x000f0000)<<8)+(value&0x00ffffff)+offset)&0x0fffffffu;}
+unsigned GeServices::relative(unsigned value) const {return relative(registers_[0x10],value,offset_);}
+void GeServices::latch(const List& list,unsigned stall) {
+    latched_.clear();latched_next_=0;
+    auto& memory=kernel_.memory;
+    const auto in_vram=[](unsigned address){return (address&0x1f800000u)==0x04000000u;};
+    auto pc=list.pc,offset=offset_;auto stack=list.stack;auto registers=registers_;
+    std::array<std::uint8_t,256> bytes;unsigned first=0,size=0;
+    while(latched_.size()<max_latched_commands&&(!stall||pc!=stall)&&!(pc&3)&&!in_vram(pc)) {
+        if(pc-first>=size){
+            size=memory.contains(pc,unsigned(bytes.size()))?unsigned(bytes.size()):memory.contains(pc,4)?4u:0u;
+            if(!size)return;  // execution reports the fetch
+            first=pc;hazard(first,size);memory.device_copy_out(first,std::span(bytes).first(size));
+        }
+        unsigned word;std::memcpy(&word,bytes.data()+(pc-first),4);
+        const auto executed=capture_?capture_->recorded(latched_.size(),word):word;
+        latched_.push_back({pc,word});
+        const auto op=executed>>24,value=executed&0x00ffffffu;pc+=4;registers[op]=value;
+        switch(op) {
+        // The GE may write main memory, and with it the commands that follow: those are read once it has.
+        case 4:case 5:case 6:if(!in_vram(framebuffer(registers[0x9c],registers[0x9d]))||!in_vram(framebuffer(registers[0x9e],registers[0x9f])))return;break;
+        case 0xea:if(!in_vram(framebuffer(registers[0xb4],registers[0xb5])))return;break;
+        case 8:pc=relative(registers[0x10],value,offset)&~3u;break;
+        case 10:if(stack.size()<2){stack.emplace_back(pc,offset);pc=relative(registers[0x10],value,offset)&~3u;}break;
+        case 11:if(stack.empty())return;pc=stack.back().first;offset=stack.back().second;stack.pop_back();break;
+        case 12:case 14:return;
+        case 0x13:offset=value<<8;break;
+        case 0x14:offset=pc-4;break;
+        default:break;
+        }
+    }
+}
 unsigned GeServices::framebuffer(unsigned pointer,unsigned width) const {const auto address=(pointer&0x00fffff0)|((width&0x00ff0000)<<8);return address<0x00200000?address|0x04000000:address;}
 unsigned GeServices::depthbuffer(unsigned pointer,unsigned width,unsigned format) const {
     const auto address=framebuffer(pointer,width);
@@ -229,7 +262,7 @@ void GeServices::restore(const ReplayState& s,const std::vector<ReplayCommand>& 
     if(capture_){capture_->expected=trace;capture_->next=0;capture_->changes=0;}
     registers_=s.registers;matrices_=s.matrices;palette_=s.palette;palette_dirty_bytes_=unsigned(palette_.size());decoded_palette_format_=UINT32_MAX;
     vertex_address_=s.vertex_address;index_address_=s.index_address;offset_=0;carry_.u=s.carry_u;carry_.v=s.carry_v;carry_.normal=s.carry_normal;
-    zero_normal_sign_=s.zero_normal_sign;vertex_layout_={};kernel_.memory.set_vram_translation_width(s.translation_width);
+    latched_.clear();latched_next_=0;zero_normal_sign_=s.zero_normal_sign;vertex_layout_={};kernel_.memory.set_vram_translation_width(s.translation_width);
 }
 GeServices::~GeServices() {
     if(!thread_.joinable())return;
@@ -302,8 +335,6 @@ template<bool Observe> bool GeServices::execute_commands(unsigned budget) {
     // lists_ never erases entries, so the front list's node stays valid until this thread pops it from the queue
     // (the guest only inserts behind the front).
     List* front=nullptr;
-    const std::uint8_t* fetch_bytes=nullptr;unsigned fetch_first=0,fetch_size=0;  // live or copied command bytes of this call
-    std::uint64_t fetch_writes=0;  // ge_writes_ when a checked run was copied
     unsigned count=0;
     // The GE thread is a device: a runtime stop between guest runs (module loads, finished host calls) does not end
     // its queued work; only shutdown does. The synchronous pump runs on the guest thread and yields to the stop.
@@ -313,31 +344,17 @@ template<bool Observe> bool GeServices::execute_commands(unsigned budget) {
         if(threaded_&&count==budget){count=0;pace_raster();}
         if(!front){std::lock_guard lock(mutex_);if(queue_.empty())break;front=&lists_.at(queue_.front());}
         auto& list=*front;
-        if(list.paused.load(std::memory_order_relaxed)){std::lock_guard lock(mutex_);if(list.paused){list.status=4;break;}}
+        if(list.paused.load(std::memory_order_relaxed)){std::lock_guard lock(mutex_);if(list.paused){latched_.clear();latched_next_=0;list.status=4;break;}}
         if(!list.started){offset_=0;list.started=true;if(capture_)capture_start(list.pc);}
         // Acquire: the guest wrote the commands below a new stall address before publishing it.
         const auto stall=list.stall.load(std::memory_order_acquire);
         if(stall&&list.pc==stall){list.status=3;++stall_breaks;break;}
         list.status=2;const auto address=list.pc;unsigned word{};
-        if(address-fetch_first>=fetch_size||fetch_size-(address-fetch_first)<4){
-            // Direct reads resolve the commands up to the stall (at most 64 KiB, 4 KiB without one) once; unresolvable runs
-            // keep per-word fetches.
-            const auto span=!stall?0x1000u:stall>address?std::min(stall-address,0x10000u):4u;
-            fetch_first=address;fetch_size=0;fetch_bytes=(address&3)?nullptr:reads_.pointer(address,span);if(fetch_bytes)fetch_size=span;
-        }
-        if(fetch_size&&reads_.direct()){const auto* p=fetch_bytes+(address-fetch_first);hazard_bytes(p,4);std::memcpy(&word,p,4);}
-        else if(hazard(address,4);fetch_size&&fetch_writes==ge_writes_)std::memcpy(&word,fetch_bytes+(address-fetch_first),4);
+        if(latched_next_==latched_.size())latch(list,stall);
+        if(latched_next_<latched_.size()&&latched_[latched_next_].pc==address)word=latched_[latched_next_++].word;
         else{
-            // Checked mode copies the published commands ahead (up to the stall, at most 256 bytes) with one device read,
-            // after this word's hazard: the values the per-word reads would return now. Any later GE write point (a
-            // primitive, a transfer, landed rows) and any jump leave the copy, so self-produced commands are read again.
-            const auto span=!stall?0x100u:stall>address?std::min(stall-address,0x100u):0u;
-            fetch_first=address;fetch_size=0;
-            if(!reads_.direct()&&!(address&3)&&span>=4&&kernel_.memory.contains(address,span)){
-                command_snapshot_.resize(span);kernel_.memory.device_copy_out(address,command_snapshot_);
-                fetch_bytes=command_snapshot_.data();fetch_size=span;fetch_writes=ge_writes_;std::memcpy(&word,fetch_bytes,4);
-            }
-            else try{word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
+            hazard(address,4);
+            try{word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
         }
         if constexpr(Observe)word=capture_->observe(address,word);
         recent_commands_[recent_count_++%16]={address,word};const auto op=word>>24,value=word&0x00ffffff;list.pc+=4;++commands;
@@ -501,7 +518,6 @@ GeServices::Vertex GeServices::vertex(const DrawContext& c,Carry& carry,unsigned
     return v;
 }
 void GeServices::primitive(unsigned value) {
-    ++ge_writes_;
     prepare_raster_memory();
     ++draws;const auto count=value&0xffff,type=(value>>16)&7;
     if(!(registers_[0xd3]&1)) {
@@ -555,7 +571,6 @@ void GeServices::primitive(unsigned value) {
     ++clears;
 }
 void GeServices::transfer(unsigned value) {
-    ++ge_writes_;
     const unsigned bytes=(value&1)?4:2,width=(registers_[0xee]&1023)+1,height=((registers_[0xee]>>10)&1023)+1;
     const auto source=framebuffer(registers_[0xb2],registers_[0xb3]),destination=framebuffer(registers_[0xb4],registers_[0xb5]);
     const auto source_width=registers_[0xb3]&0x7ff,destination_width=registers_[0xb5]&0x7ff;

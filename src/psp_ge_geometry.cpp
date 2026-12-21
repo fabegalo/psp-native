@@ -404,7 +404,6 @@ void GeServices::patch_mesh(const std::vector<Vertex>& grid,unsigned columns,uns
 }
 // Cubic tensor-product Bezier patches share a control row/column every three points.
 void GeServices::bezier(unsigned value) {
-    ++ge_writes_;
     const unsigned width=value&255,height=(value>>8)&255;
     if(width<4||height<4||(width-1)%3||(height-1)%3)
         unsupported("Unsupported GE Bezier size "+psprecomp::hex32(value));
@@ -417,7 +416,6 @@ void GeServices::bezier(unsigned value) {
 }
 // Command 0x06: u/v counts in bits 0-15, u/v edge types in bits 16-19.
 void GeServices::spline(unsigned value) {
-    ++ge_writes_;
     const unsigned width=value&255,height=(value>>8)&255;
     if(width<4||height<4)unsupported("Unsupported GE spline size "+psprecomp::hex32(value));
     check_patch("spline");

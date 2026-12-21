@@ -410,7 +410,10 @@ only after every pixel it wrote has landed. Command, vertex, index, texture and 
 reads use the uncached device path, so guest data reaches the GE as on hardware:
 after the guest writes it back from the emulated data cache. Completion time now
 depends on host speed, like the PSP's own asynchronous GE; the synchronous pump
-remains for tests and same-binary comparisons. Alternatives were overlapping only
+remains for tests and same-binary comparisons. Command words published before a list's
+stall address are read once, in execution order, when the GE reaches them: a game may
+rewrite a called matrix subroutine for its next frame while the host GE is still drawing,
+which the faster PSP GE has already passed. Alternatives were overlapping only
 lane rasterization with the guest (smaller gain; needs write tracking of textures
 and CLUT) and keeping the synchronous contract (about 23–25 fps estimated).
 

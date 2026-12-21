@@ -273,6 +273,7 @@ private:
     unsigned relative(unsigned value) const;
     void prepare_raster_memory();
     // Clear mode overrides the regular depth and texture enables.
+    static unsigned relative(unsigned base,unsigned value,unsigned offset);
     bool uses_depth()const{return (registers_[0xd3]&1)?(registers_[0xd3]&0x400):(registers_[0x23]&1);}
     bool uses_texture()const{return !(registers_[0xd3]&1)&&(registers_[0x1e]&1);}
     struct Span;
@@ -330,10 +331,14 @@ private:
     // A draw's vertex or index run, hazard-checked at its place in the list: live bytes in direct mode, otherwise one
     // device copy taken now (the values the per-word device reads would return here). Null above the copy limit.
     std::vector<std::uint8_t> vertex_snapshot_,index_snapshot_;
-    // Counts the points where this GE may have written memory (a primitive, a transfer, landed rows); a checked
-    // command run copied before one of them is read again.
-    std::uint64_t ge_writes_{};
-    std::vector<std::uint8_t> command_snapshot_;
+    // The front list's published commands in execution order, read ahead of the drawing. The PSP's GE is through a
+    // list's commands long before this one has rasterized them, and games rely on that: LEGO Batman writes the next
+    // frame's camera over the matrix a running list calls near its end. latch() follows jumps, calls and returns up
+    // to the stall, END or SIGNAL, and stops before commands in VRAM and after a draw or transfer into main memory,
+    // which the GE itself may write; execution then reads on from there.
+    static constexpr std::size_t max_latched_commands=256u*1024u;  // also ends the walk of a list that waits in a loop
+    std::vector<ReplayCommand> latched_;std::size_t latched_next_{};
+    void latch(const List& list,unsigned stall);
     const std::uint8_t* checked_run(std::vector<std::uint8_t>& snapshot,unsigned address,unsigned size){
         if(const auto* live=reads_.pointer(address,size)){hazard(address,size);return live;}
         if(size>0x10000)return nullptr;

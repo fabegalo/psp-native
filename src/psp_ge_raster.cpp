@@ -203,7 +203,6 @@ void GeServices::start_raster(){
 }
 void GeServices::land_running(){
     if(running_.empty())return;
-    ++ge_writes_;
     RasterCounters counts;
     try{counts=workers_->finish();}catch(...){running_.clear();batch_.clear();deferred_pending_=deferred_used_;throw;}  // a throwing job leaves no stale batch
     finish_geometry(running_arena_);
@@ -222,7 +221,6 @@ void GeServices::pace_raster(){
 }
 void GeServices::flush_raster(){
     land_running();
-    ++ge_writes_;
     if(!batch_.empty()){
         auto jobs=std::move(batch_);batch_.clear();  // a throwing job leaves no stale batch
         RasterCounters counts{};
