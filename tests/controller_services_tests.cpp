@@ -110,6 +110,11 @@ int main() {
             check_buffer(0,0x04000000,256,1);check_buffer(1,0x04088000,256,1);
             std::this_thread::sleep_for(std::chrono::milliseconds(25));display.pump();
             check_buffer(0,0x04088000,256,1);
+            // Before display_01g is started nothing reaches the window; once it is (a boot module in mode 0) the
+            // application's framebuffer is presented without sceDisplaySetMode, as a game's opening movie expects.
+            require(display.presentations==0);
+            display.boot_mode();std::this_thread::sleep_for(std::chrono::milliseconds(25));display.pump();
+            require(display.presentations==1);
             require(set_buffer(0,256,1,0)==0&&set_buffer(0x04000000,256,3,0)==0x80000107);
             check_buffer(0,0,256,1);
             require(set_buffer(0x44000000,256,1,0)==0);check_buffer(1,0x44000000,256,1);

@@ -105,6 +105,8 @@ int wmain(int argc, wchar_t** argv) {
         pspnative::GeServices ge(kernel,direct_raster_memory,raster_threads,ge_thread);
         std::cout<<"GE: software; raster memory="<<(direct_raster_memory?"validated live views":"checked")<<" requested CPU lanes="<<raster_threads<<" execution="<<(ge_thread?"thread":"sync")<<'\n';
         pspnative::DisplayServices display(kernel,window);
+        // A game always starts after the kernel boot, whose display_01g module is already in mode 0.
+        display.boot_mode();
         std::optional<pspnative::Content> disc;
         std::unique_ptr<pspnative::StorageServices> storage;
         if(argc==3) {

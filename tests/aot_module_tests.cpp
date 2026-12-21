@@ -259,6 +259,8 @@ int main(int argc,char** argv){
             HostWindow& window=*host_window;
             ControllerServices controller(kernel,window);
             DisplayServices display(kernel,window);
+            // The reboot reloads display_01g as a boot module in mode 0: a game's movies show before it sets a mode.
+            display.boot_mode();
             const auto options=ge_options();
             GeServices ge(kernel,options.direct,options.lanes,options.threaded);
             AotModules modules(kernel);
