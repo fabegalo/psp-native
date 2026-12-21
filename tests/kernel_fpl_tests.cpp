@@ -3,6 +3,7 @@
 #include <iostream>
 #include <source_location>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 pspnative::Kernel* kernel;
@@ -59,6 +60,20 @@ void basics() {
     require(call(runtime,0xED1410E0,{id})==0);
     require(call(runtime,0x623AE665,{id,data+32})==0x8002019d);
     require(owner.allocate(24)==a);
+    // A thread option names its stack partition like an FPL: the locked volatile partition is
+    // used even when the user partition cannot hold the stack (a game owning its memory).
+    memory.store32(data+40,8);memory.store32(data+44,5);
+    require(call(runtime,0x446D8DE6,{data,0x08804000,32,0x10000,0,data+40})==0x800200d2);
+    owner.volatile_locked=true;
+    std::vector<unsigned> held;while(const auto b=owner.allocate(0x8000))held.push_back(b);require(!held.empty());
+    require(call(runtime,0x446D8DE6,{data,0x08804000,32,0x10000,0,0})==0x80020190);
+    const auto thread=call(runtime,0x446D8DE6,{data,0x08804000,32,0x10000,0,data+40});require(thread<0x80000000);
+    require(call(runtime,0x9FA03CD3,{thread})==0);
+    memory.store32(data+44,0);
+    require(call(runtime,0x446D8DE6,{data,0x08804000,32,0x10000,0,data+40})==0x80020190);
+    memory.store32(data+44,3);
+    require(call(runtime,0x446D8DE6,{data,0x08804000,32,0x10000,0,data+40})==0x800200d1);
+    for(const auto b:held)owner.release(b,0x8000);
     require(!runtime.stopped());
 }
 // A lower-priority worker releases or deletes a pool while the original caller waits.

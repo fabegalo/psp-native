@@ -781,7 +781,19 @@ void Kernel::register_services() {
             if(attributes&0x00800000u)attributes=(attributes&~0x00800000u)|0x80000000u;
             else attributes|=threads_.at(current_).attributes&0xf0000000u;
         }
-        result(new_thread(memory.read_c_string(arg(0),32),arg(1),arg(2),arg(3),attributes));
+        // SceKernelThreadOptParam{size,stackMpid}: a stack partition as for FPLs (0 is the user partition);
+        // the volatile partition only while it is locked, e.g. by the utility for its dialog modules.
+        unsigned part=2;
+        if(const auto option=arg(5)){
+            if(!memory.contains(option,4)){result(0x800200d3);return;}
+            if(memory.load32(option)>=8){
+                if(!memory.contains(option,8)){result(0x800200d3);return;}
+                part=memory.load32(option+4);if(!part)part=2;
+            }
+        }
+        const bool kernel_caller=memory.canonical(machine.cpu().pc)<0x08800000u;
+        if(part!=2&&!(part==5&&volatile_locked)&&!(part==1&&kernel_caller)){result(part==1||part==3||part==4?0x800200d1:illegal);return;}
+        result(new_thread(memory.read_c_string(arg(0),32),arg(1),arg(2),arg(3),attributes,part));
     });
     // threadman+0x152C0: runs entry(argument) on a fresh partition-1 stack and returns
     // its result. Kernel threads get the 0xFF stack fill unless NO_FILLSTACK, and the
