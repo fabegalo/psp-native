@@ -118,7 +118,10 @@ Kernel::Kernel(psprecomp::Runtime& runtime,const psprecomp::Elf32Image& image,un
     const auto info=image.find_module_info(memory,base);
     if(!info) throw psprecomp::Error("Module information is required");
     gp_=info->gp;
-    return_pc_=allocate(256,256,true);callback_return_pc_=return_pc_+4;
+    // The thread and callback return stubs are kernel code, as in the firmware: they take nothing from the game's
+    // partition, and their code guard (which also covers the page before them) stays off the stacks at its top,
+    // where every store would otherwise take the exact code-overlap check.
+    return_pc_=allocate_firmware(1,256,256,false);callback_return_pc_=return_pc_+4;
     if(!return_pc_) throw psprecomp::Error("No memory for thread return trampolines");
     machine.register_function(return_pc_,&trampoline,"kernel.thread_return");
     machine.register_function(callback_return_pc_,&trampoline,"kernel.callback_return");

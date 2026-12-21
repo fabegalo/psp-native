@@ -20,6 +20,8 @@ int main() {
         const auto local=cpu.gpr[26],args=cpu.gpr[5];
         require(local && cpu.gpr[4]==512 && (cpu.gpr[29]&15)==0);
         require(args==cpu.gpr[29]+64 && args+512==local);
+        // A thread returns into the kernel's own stub, which lies in the kernel partition rather than the game's.
+        require(cpu.gpr[31]>=0x08000000&&cpu.gpr[31]<0x08400000);
         require(memory.read_c_string(args,512)==arguments);
         runtime.invoke_import("ThreadManForUser",0x293B45B8,cpu);
         const auto thread_id=cpu.gpr[2];
