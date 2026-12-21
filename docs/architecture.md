@@ -696,9 +696,10 @@ range. A texture and a target that share rows of one buffer but not columns (a p
 beside its source) are compared as column ranges over rows of one stride, so such a pass
 also runs on the lanes. A job keeps the textures it reads as separate ranges, not one hull. Each kept
 triangle carries its packed row range, so a row chunk reads only the triangles that meet
-it. An 8888 draw in a live view without logic operations, dither or stopping blend and
-stencil operations uses one of four compiled fragment variants (blend and depth test on
-or off) instead of the general fragment stage; depth behind a translated eDRAM mirror is
+it. A draw in a live view without logic operations or stopping blend and
+stencil operations uses a compiled fragment variant for its color format, blend and depth
+test instead of the general fragment stage. When a failed depth test cannot change the stencil,
+rejected triangle pixels skip their color and texel; depth behind a translated eDRAM mirror is
 addressed with the translation width, which cannot change while lists execute. Triangle pixels weigh two
 attributes per SSE2 double operation (weights, z and q, u and v, colors) from vertex values widened once per
 triangle, in the scalar order and rounding; bilinear 4-bit indexed and 16-bit texels are read from the live view

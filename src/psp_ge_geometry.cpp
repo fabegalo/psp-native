@@ -463,13 +463,16 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
     const bool gouraud=!clear&&(registers_[0x50]&1),secondary_color=lighting&&(registers_[0x5e]&1);
     const float near_z=float(registers_[0xd6]&0xffff),far_z=float(registers_[0xd7]&0xffff);
     const unsigned filter=registers_[0xc6],multiplier=textured&&(registers_[0xc9]&0x10000)?2:1;
-    const bool lod=textured&&((registers_[0xc2]&0x70000)||(registers_[0xc8]&0xff0003));
-    const bool derivatives=textured&&(lod||((filter^(filter>>8))&1));
+    // A constant level that is not positive always magnifies level 0. Only level mode 0 depends on the texel step.
+    const bool magnified=magnifies(registers_[0xc8]);
+    const bool lod=textured&&!magnified&&((registers_[0xc2]&0x70000)||(registers_[0xc8]&0xff0003));
+    const bool derivatives=textured&&!magnified&&(lod?!(registers_[0xc8]&3):((filter^(filter>>8))&1)!=0);
     const std::pair<float,float> behind_q{float((1u<<(registers_[0xb8]&15))-1),float((1u<<((registers_[0xb8]>>8)&15))-1)};
     // Rasterizes triangles [first_triangle, last_triangle) of `arena` (clamped to the ones it holds when the job runs).
     auto body=[&](const std::vector<RasterTriangle>* arena,const std::vector<std::uint32_t>* arena_rows,std::size_t first_triangle,std::size_t last_triangle){
         return [=,this,fragments=fragment_state(),textures=texture_state()](int first,int last,RasterCounters& counts){
         const auto pixel=fragment_function(fragments);
+        const bool early=fragments.hides&&!(textured&&(textures.invalid||textures.function>4||textures.level_mode==3));
         const auto end=std::min(last_triangle,arena->size());
         const auto* rows=arena_rows->data();
         for(auto index=first_triangle;index<end;++index){
@@ -523,6 +526,8 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
                     const auto z=float(w0*a.z+w1*b.z+w2*c.z);
 #endif
                     if(!through&&(z<near_z||z>far_z))continue;
+                    // Rejected pixels skip their color and texel; only draws whose texture state can fail report it first.
+                    if(early&&hidden(fragments,x,y,z)){++counts.inputs;continue;}
 #if defined(_M_X64) || defined(__x86_64__)
                     unsigned color=flat;
                     if(gouraud){
@@ -545,16 +550,16 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
 #else
                         const auto [u,v]=uv(w0,w1,w2);
 #endif
-                        bool linear=(filter&1)!=0;
-                        // Derivatives cannot change the sampler when min/mag filters agree and no level is chosen.
+                        // Without derivatives or a level the magnifying filter applies, or both filters agree.
                         if(derivatives){
                             const auto [ux,vx]=uv(w0+ux0,w1+ux1,w2+ux2);
                             const auto [uy,vy]=uv(w0+uy0,w1+uy1,w2+uy2);
                             const float step=std::max(std::max(std::max(std::abs(ux-u),std::abs(vx-v)),std::abs(uy-u)),std::abs(vy-v));
-                            if(lod){const double invw=w0*a.invw+w1*b.invw+w2*c.invw;color=shade_lod(textures,color,u,v,step,invw>0?float(1/invw):1.0f);}
+                            if(lod)color=shade_lod(textures,color,u,v,step,1.0f);
                             else color=shade(textures,color,u,v,((filter>>(step>1?0:8))&1)!=0);
                         }
-                        else color=shade(textures,color,u,v,linear);
+                        else if(lod){const double invw=w0*a.invw+w1*b.invw+w2*c.invw;color=shade_lod(textures,color,u,v,0.0f,invw>0?float(1/invw):1.0f);}
+                        else color=shade(textures,color,u,v,((filter>>8)&1)!=0);
                     }
                     if(secondary_color) {
                         unsigned result=color&0xff000000;

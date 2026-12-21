@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <emmintrin.h>
 #endif
@@ -23,6 +24,10 @@ PSP_NATIVE_FORCEINLINE int blend_factor(unsigned kind,unsigned other,unsigned so
     case 6:return int(2*source_alpha);case 7:return 255-int(2*source_alpha);case 8:return int(2*destination_alpha);case 9:return 255-int(2*destination_alpha);
     default:return int(fixed);}
 }
+// Dither matrix entries are signed four-bit values. The tables hold their positive and negative parts in each RGB byte.
+PSP_NATIVE_FORCEINLINE constexpr int signed_dither(unsigned entry){return entry&8?int(entry)-16:int(entry);}
+constexpr auto dither_raise=[]{std::array<unsigned,16> t{};for(unsigned i=0;i<16;++i)t[i]=signed_dither(i)>0?unsigned(signed_dither(i))*0x010101u:0;return t;}();
+constexpr auto dither_lower=[]{std::array<unsigned,16> t{};for(unsigned i=0;i<16;++i)t[i]=signed_dither(i)<0?unsigned(-signed_dither(i))*0x010101u:0;return t;}();
 PSP_NATIVE_FORCEINLINE unsigned pack(unsigned color,unsigned format) {
     if(format==3)return color;
     const auto r=color&255,g=(color>>8)&255,b=(color>>16)&255,a=color>>24;
@@ -53,25 +58,43 @@ GeServices::FragmentState GeServices::fragment_state() const {
         s.depth_test=s.depth_write=(clear&0x400)!=0;s.depth_fn=1;
         s.write_mask=((clear&0x100)?0:s.rgb_bits)|((clear&0x200)?0:s.stencil_max<<s.stencil_shift);
     }
-    for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x){int dither=(registers_[0xe2+y]>>(x*4))&15;if(dither&8)dither-=16;s.dither_offsets[y*4+x]=dither;}
+    for(unsigned y=0;y<4;++y)s.dither_rows[y]=registers_[0xe2+y];
     // Depth through a translated mirror (prepare_raster_memory keeps the view inside one 2 MiB image): its translation
     // width cannot change while lists execute (translation_mutex_), so the eDRAM byte of each depth word is computed here.
     if(!s.depth&&depth_memory_.size&&direct_memory_){
         s.edram=kernel_.memory.raw_pointer(0x44000000u,0x200000u);s.translation=kernel_.memory.vram_translation_width();
     }
+    // A fragment that fails the depth test leaves no trace when neither the depth nor the stencil failure changes the stencil.
+    s.hides=s.depth_test&&s.depth_fn!=1&&s.width&&s.depth_width&&(!s.stencil_test||(!(s.stencil_ops&0x700)&&(!(s.stencil_ops&7)||(s.stencil_test_register&7)==1)));
+#ifdef PSP_NATIVE_VULKAN
+    if(compute_)s.hides=false;  // the compute shader counts every colored input
+#endif
     const auto valid=[](unsigned op){return (op&7)<=5;};
     const bool stencil_ops=!s.stencil_test||(valid(s.stencil_ops)&&valid(s.stencil_ops>>8)&&valid(s.stencil_ops>>16));
-    s.fast=s.format==3&&s.color&&s.width&&!s.logic&&!s.dither&&(!s.blend||((s.blend_register>>8)&7)<=5)&&stencil_ops
+    s.fast=s.color&&s.width&&!s.logic&&(!s.blend||((s.blend_register>>8)&7)<=5)&&stencil_ops
         &&(!s.depth_test||(s.depth_width&&(s.depth||s.edram)));
     return s;
 }
+// Whether the depth test rejects this pixel. The caller has checked `hides`; a nonfinite z is left to the fragment's own error.
+bool GeServices::hidden(const FragmentState& s,int x,int y,float z)const{
+    if(!finite(z))return false;
+    const auto offset=(y*s.depth_width+x)*2;std::uint16_t stored;
+    if(s.depth)std::memcpy(&stored,s.depth+offset,2);
+    else if(s.edram)std::memcpy(&stored,s.edram+edram_offset(s.depth_base+offset,s.translation),2);
+    else stored=kernel_.memory.device_load16(s.depth_base+offset);
+    return !compare(s.depth_fn,static_cast<unsigned>(std::min(std::max(z,0.0f),65535.0f)),stored);
+}
 GeServices::Fragment GeServices::fragment_function(const FragmentState& s){
     if(!s.fast)return &GeServices::fragment;
-    if(s.blend)return s.depth_test?&GeServices::fragment32<true,true>:&GeServices::fragment32<true,false>;
-    return s.depth_test?&GeServices::fragment32<false,true>:&GeServices::fragment32<false,false>;
+    switch(s.format){case 0:return fragment_variant<0>(s);case 1:return fragment_variant<1>(s);case 2:return fragment_variant<2>(s);default:return fragment_variant<3>(s);}
 }
-template<bool Blend,bool DepthTest>
-void GeServices::fragment32(const FragmentState& s,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog){
+template<unsigned Format>
+GeServices::Fragment GeServices::fragment_variant(const FragmentState& s){
+    if(s.blend)return s.depth_test?&GeServices::fragment_live<Format,true,true>:&GeServices::fragment_live<Format,true,false>;
+    return s.depth_test?&GeServices::fragment_live<Format,false,true>:&GeServices::fragment_live<Format,false,false>;
+}
+template<unsigned Format,bool Blend,bool DepthTest>
+void GeServices::fragment_live(const FragmentState& s,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog){
     ++counts.inputs;if(color&0xffffff)++counts.colored_inputs;
     if(s.color_test){
         const auto a=color&s.color_mask;
@@ -81,17 +104,21 @@ void GeServices::fragment32(const FragmentState& s,RasterCounters& counts,int x,
     if(s.alpha_test&&!compare(alpha_test,alpha&((alpha_test>>16)&255),(alpha_test>>8)&((alpha_test>>16)&255)))return;
     if(!finite(z))throw psprecomp::Error("Invalid GE fragment framebuffer/depth");
     const auto pixel=y*s.width+x;
-    std::uint8_t* const live=s.color+std::size_t(pixel)*4;
-    std::uint32_t old;std::memcpy(&old,live,4);
-    // 8888 keeps its eight stencil bits in the alpha byte.
-    const unsigned stencil=old>>24,protect=s.stencil_protected;
-    const auto updated=[stencil,protect,&s](unsigned operation){
+    using Word=std::conditional_t<Format==3,std::uint32_t,std::uint16_t>;
+    std::uint8_t* const live=s.color+std::size_t(pixel)*sizeof(Word);
+    const auto store=[live](unsigned value){const auto word=Word(value);std::memcpy(live,&word,sizeof word);};
+    Word stored_color;std::memcpy(&stored_color,live,sizeof stored_color);const unsigned old=stored_color;
+    // The stencil lives in the alpha bits: 5650 has none, 5551 one, 4444 four and 8888 eight.
+    constexpr unsigned stencil_bits=Format==3?8:Format==2?4:Format==1?1:0,stencil_shift=Format==3?24:Format==2?12:Format==1?15:16;
+    constexpr unsigned stencil_max=(1u<<stencil_bits)-1,color_bits=~(stencil_max<<stencil_shift);
+    const unsigned stencil=(old>>stencil_shift)&stencil_max,protect=s.stencil_protected;
+    const auto updated=[=,&s](unsigned operation){
         unsigned next=stencil;
-        switch(operation&7){case 0:break;case 1:next=0;break;case 2:next=s.stencil_ref;break;case 3:next=stencil^255u;break;case 4:next=std::min(stencil+1,255u);break;default:next=stencil?stencil-1:0;break;}
-        return ((next&~protect)|(stencil&protect))&255u;
+        switch(operation&7){case 0:break;case 1:next=0;break;case 2:next=s.stencil_ref;break;case 3:next=stencil^stencil_max;break;case 4:next=std::min(stencil+1,stencil_max);break;default:next=stencil?stencil-1:0;break;}
+        return ((next&~protect)|(stencil&protect))&stencil_max;
     };
     if(s.stencil_test&&!compare(s.stencil_test_register,s.stencil_ref&s.stencil_mask,stencil&s.stencil_mask)){
-        const std::uint32_t word=(old&0x00ffffffu)|(updated(s.stencil_ops)<<24);std::memcpy(live,&word,4);return;
+        store((old&color_bits)|(updated(s.stencil_ops)<<stencil_shift));return;
     }
     const auto depth=static_cast<unsigned>(std::min(std::max(z,0.0f),65535.0f));
     std::uint8_t* depth_live=nullptr;
@@ -100,7 +127,7 @@ void GeServices::fragment32(const FragmentState& s,RasterCounters& counts,int x,
         depth_live=s.depth?s.depth+std::size_t(depth_pixel)*2:s.edram+edram_offset(s.depth_base+depth_pixel*2,s.translation);
         std::uint16_t stored;std::memcpy(&stored,depth_live,2);
         if(!compare(s.depth_fn,depth,stored)){
-            if(s.stencil_test){const std::uint32_t word=(old&0x00ffffffu)|(updated(s.stencil_ops>>8)<<24);std::memcpy(live,&word,4);}
+            if(s.stencil_test)store((old&color_bits)|(updated(s.stencil_ops>>8)<<stencil_shift));
             return;
         }
     }
@@ -109,15 +136,16 @@ void GeServices::fragment32(const FragmentState& s,RasterCounters& counts,int x,
         for(unsigned shift=0;shift<24;shift+=8)mixed|=((((color>>shift)&255)*fog+((s.fog_color>>shift)&255)*(255-fog))/255)<<shift;
         color=mixed;
     }
-    unsigned packed=color;
+    unsigned output=color;
     if constexpr(Blend){
-        const auto blend=s.blend_register,operation=(blend>>8)&7,destination_alpha=old>>24;
+        const auto destination=rgba_from_pixel(old,Format);
+        const auto blend=s.blend_register,operation=(blend>>8)&7,destination_alpha=destination>>24;
 #if defined(_M_X64) || defined(__x86_64__)
         // fragment()'s per-channel terms in 32-bit lanes: (2c+1) has a zero high half, so madd multiplies the low
         // halves as signed 16-bit values ((2f+1) lies in [-1019,1021]) exactly; >>10 is the same arithmetic shift.
         const auto zero=_mm_setzero_si128();
         auto widen=[&](unsigned value){return _mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(int(value)),zero),zero);};
-        const auto source=widen(color),target=widen(old);
+        const auto source=widen(color),target=widen(destination);
         auto factor=[&](unsigned kind,__m128i other,unsigned fixed)->__m128i{
             switch(kind){case 0:return other;case 1:return _mm_sub_epi32(_mm_set1_epi32(255),other);
             case 2:return _mm_set1_epi32(int(alpha));case 3:return _mm_set1_epi32(255-int(alpha));case 4:return _mm_set1_epi32(int(destination_alpha));case 5:return _mm_set1_epi32(255-int(destination_alpha));
@@ -131,30 +159,36 @@ void GeServices::fragment32(const FragmentState& s,RasterCounters& counts,int x,
         switch(operation){case 0:value=_mm_add_epi32(weighted_s,weighted_d);break;case 1:value=_mm_sub_epi32(weighted_s,weighted_d);break;case 2:value=_mm_sub_epi32(weighted_d,weighted_s);break;
         case 3:value=_mm_min_epi16(source,target);break;case 4:value=_mm_max_epi16(source,target);break;default:value=_mm_sub_epi16(_mm_max_epi16(source,target),_mm_min_epi16(source,target));break;}
         const auto words=_mm_packs_epi32(value,zero);
-        packed=(unsigned(_mm_cvtsi128_si32(_mm_packus_epi16(words,zero)))&0xffffffu)|(alpha<<24);
+        output=(unsigned(_mm_cvtsi128_si32(_mm_packus_epi16(words,zero)))&0xffffffu)|(alpha<<24);
 #else
         auto term=[](int c,int f){return ((2*c+1)*(2*f+1))>>10;};
-        packed=alpha<<24;
+        output=alpha<<24;
         for(unsigned shift=0;shift<24;shift+=8){
-            const int source=(color>>shift)&255,target=(old>>shift)&255;
+            const int source=(color>>shift)&255,target=(destination>>shift)&255;
             const auto sf=blend_factor(blend&15,target,alpha,destination_alpha,(s.fixed_source>>shift)&255);
             const auto df=blend_factor((blend>>4)&15,source,alpha,destination_alpha,(s.fixed_destination>>shift)&255);
             const int weighted_s=term(source,sf),weighted_d=term(target,df);
             const int value=operation==0?(weighted_s+weighted_d):operation==1?(weighted_s-weighted_d):operation==2?(weighted_d-weighted_s):operation==3?std::min(source,target):operation==4?std::max(source,target):std::abs(source-target);
-            packed|=static_cast<unsigned>(std::min(std::max(value,0),255))<<shift;
+            output|=static_cast<unsigned>(std::min(std::max(value,0),255))<<shift;
         }
 #endif
     }
+    if constexpr(Format!=3)if(s.dither){
+        const unsigned offset=(s.dither_rows[y&3]>>((x&3)*4))&15;
+#if defined(_M_X64) || defined(__x86_64__)
+        // One of the two offsets is zero, so the saturating steps clamp exactly as fragment()'s signed addition.
+        output=unsigned(_mm_cvtsi128_si32(_mm_subs_epu8(_mm_adds_epu8(_mm_cvtsi32_si128(int(output)),_mm_cvtsi32_si128(int(dither_raise[offset]))),_mm_cvtsi32_si128(int(dither_lower[offset])))));
+#else
+        unsigned adjusted=output&0xff000000;for(unsigned shift=0;shift<24;shift+=8)adjusted|=unsigned(std::min(std::max(int((output>>shift)&255)+signed_dither(offset),0),255))<<shift;output=adjusted;
+#endif
+    }
+    unsigned packed=pack(output,Format);
     packed=(packed&~s.write_mask)|(old&s.write_mask);
-    if(s.stencil_test)packed=(packed&0x00ffffffu)|(updated(s.stencil_ops>>16)<<24);
-    std::memcpy(live,&packed,4);
+    if(s.stencil_test)packed=(packed&color_bits)|(updated(s.stencil_ops>>16)<<stencil_shift);
+    store(packed);
     if constexpr(DepthTest){if(s.depth_write){const auto half=std::uint16_t(depth);std::memcpy(depth_live,&half,2);}}
-    ++counts.pixels;if(packed&0xffffffu)++counts.colored_pixels;
+    ++counts.pixels;if(packed&s.rgb_bits)++counts.colored_pixels;
 }
-template void GeServices::fragment32<false,false>(const FragmentState&,RasterCounters&,int,int,float,unsigned,unsigned);
-template void GeServices::fragment32<false,true>(const FragmentState&,RasterCounters&,int,int,float,unsigned,unsigned);
-template void GeServices::fragment32<true,false>(const FragmentState&,RasterCounters&,int,int,float,unsigned,unsigned);
-template void GeServices::fragment32<true,true>(const FragmentState&,RasterCounters&,int,int,float,unsigned,unsigned);
 void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog) {
     ++counts.inputs;if(color&0xffffff)++counts.colored_inputs;
     if(s.color_test) {
@@ -217,7 +251,7 @@ void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,in
         }
     }
     if(s.dither) {
-        const int dither=s.dither_offsets[(y&3)*4+(x&3)];
+        const int dither=signed_dither((s.dither_rows[y&3]>>((x&3)*4))&15);
         unsigned adjusted=output&0xff000000;for(unsigned shift=0;shift<24;shift+=8)adjusted|=unsigned(std::min(std::max(int((output>>shift)&255)+dither,0),255))<<shift;output=adjusted;
     }
     unsigned packed=pack(output,format);

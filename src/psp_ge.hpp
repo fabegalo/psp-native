@@ -42,6 +42,8 @@ PSP_NATIVE_FORCEINLINE std::pair<int,unsigned> bilinear_split(float coordinate){
     const float s=coordinate-0.5f;const int scaled=floor_int(s*16),texel=scaled>>4;
     return {texel,unsigned(s>=0?scaled&15:std::min(std::max(floor_int((s-texel)*16),0),15))};
 }
+// Whether a texture level register (0xc8) fixes the level at zero or below: level mode 1 with no positive offset.
+PSP_NATIVE_FORCEINLINE bool magnifies(unsigned level){return (level&3)==1&&std::int8_t(level>>16)<=0;}
 // Byte of the 2 MiB eDRAM image that a VRAM window address (any of its four mirrors) reaches with translation width
 // `width`: GuestMemory's bit routing, compared with device reads for every mirror, width and offset in ge_edram_tests.
 PSP_NATIVE_FORCEINLINE std::uint32_t edram_offset(std::uint32_t address,std::uint32_t width){
@@ -76,7 +78,7 @@ public:
     std::string queue_summary();
     std::uint64_t commands{},clears{},draws{};
     std::uint64_t pixels{},colored_pixels{};
-    std::uint64_t triangles{},culled_triangles{},fragment_inputs{},colored_inputs{};
+    std::uint64_t triangles{},culled_triangles{},fragment_inputs{},colored_inputs{};  // colored inputs exclude triangle pixels the depth test rejected before shading
     std::uint64_t deferred_draws{};  // draws whose geometry the raster lanes computed
     std::uint64_t parallel_jobs{},parallel_pixels{},completed_lists{},pump_nanoseconds{},pumps{},stall_breaks{};
 #ifdef PSP_NATIVE_VULKAN
@@ -87,7 +89,7 @@ public:
     bool busy()const{if(threaded_||queue_.empty())return false;const auto& list=lists_.at(queue_.front());return !list.paused&&!(list.stall&&list.pc==list.stall);}
     void toggle_parallel(){parallel_enabled_=!parallel_enabled_;}
     unsigned raster_lanes() const {return workers_?workers_->lanes():1;}
-    // GE state as a list starts, for local list captures (PSP_NATIVE_GE_CAPTURE=directory|first list|count) that
+    // GE state as a list starts, for local list captures (PSP_NATIVE_GE_CAPTURE=directory|first list|count[|draws]) that
     // tests/ge_replay.cpp replays; captures hold game data and stay local diagnostics, never in Git or releases.
     struct ReplayState {
         std::array<unsigned,256> registers{};std::array<float,148> matrices{};std::array<std::uint8_t,1024> palette{};
@@ -151,13 +153,14 @@ private:
         std::uint8_t* color{};std::uint8_t* depth{};  // live views covering every pixel of the primitive, or null
         // A depth view through a translated eDRAM mirror: the image and the translation width, fixed while lists execute.
         std::uint8_t* edram{};unsigned translation{};
-        // 8888 color in a live view without logic operations or operations that stop rendering: fragment32 applies.
+        // Color in a live view without logic operations or operations that stop rendering: fragment_live applies.
         bool fast{};
         bool color_test{},alpha_test{},stencil_test{},depth_test{},depth_write{},blend{},dither{},logic{};
         unsigned color_fn{},color_ref{},color_mask{},alpha_test_register{};
         unsigned stencil_bits{},stencil_shift{},stencil_max{},stencil_ref{},stencil_mask{},stencil_protected{},stencil_test_register{},stencil_ops{};
         unsigned depth_fn{},fog_color{},blend_register{},fixed_source{},fixed_destination{},logic_op{},write_mask{},rgb_bits{};
-        std::array<int,16> dither_offsets{};
+        bool hides{};  // a fragment the depth test rejects changes nothing, so it needs no color (hidden())
+        std::array<unsigned,4> dither_rows{};
     };
     struct TextureState {
         bool invalid{},swizzle{},clamp_u{},clamp_v{},rgba{};
@@ -270,10 +273,10 @@ private:
     // Adds the computed draws' triangle counters and returns their row hull and raster work; marks them done.
     Bounds finish_geometry(unsigned arena);
     float zero_normal_sign_{1};
+    static unsigned relative(unsigned base,unsigned value,unsigned offset);
     unsigned relative(unsigned value) const;
     void prepare_raster_memory();
     // Clear mode overrides the regular depth and texture enables.
-    static unsigned relative(unsigned base,unsigned value,unsigned offset);
     bool uses_depth()const{return (registers_[0xd3]&1)?(registers_[0xd3]&0x400):(registers_[0x23]&1);}
     bool uses_texture()const{return !(registers_[0xd3]&1)&&(registers_[0x1e]&1);}
     struct Span;
@@ -429,10 +432,12 @@ private:
     TextureState texture_state() const;
     void fragment(const FragmentState& state,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog=255);
     // fragment() for states marked fast, with the same tests, arithmetic, writes and counters.
-    template<bool Blend,bool DepthTest>void fragment32(const FragmentState& state,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog);
+    template<unsigned Format,bool Blend,bool DepthTest>void fragment_live(const FragmentState& state,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog);
     using Fragment=void(GeServices::*)(const FragmentState&,RasterCounters&,int,int,float,unsigned,unsigned);
-    // The fragment function for a state: fragment32's variant when it is fast, otherwise fragment().
+    // The fragment function for a state: fragment_live's variant when it is fast, otherwise fragment().
     static Fragment fragment_function(const FragmentState& state);
+    bool hidden(const FragmentState& state,int x,int y,float z)const;
+    template<unsigned Format>static Fragment fragment_variant(const FragmentState& state);
     unsigned texture(const TextureState& state,float u,float v,bool linear) const;
     PSP_NATIVE_FORCEINLINE unsigned texel(const TextureState& state,unsigned row,unsigned x) const;
     unsigned shade(const TextureState& state,unsigned color,float u,float v,bool linear) const;

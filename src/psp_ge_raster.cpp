@@ -446,8 +446,9 @@ void GeServices::rectangles(unsigned count) {
         // With a single level both mip samples are level zero; with mip levels, a level mode or a bias shade_lod chooses.
         auto filter=(registers_[0xc6]>>(step>1?0:8))&7;
         if(step>1&&(filter&4)&&!(registers_[0xc2]&0x70000))filter&=1;
-        const bool lod=textured&&textures.lod;
+        bool lod=textured&&textures.lod;
         if(textured&&((!lod&&filter>1)||(registers_[0xc6]&6)==2||((registers_[0xc6]>>8)&7)>1))throw psprecomp::Error("GE rectangle texture filter is undefined");
+        if(lod&&magnifies(registers_[0xc8])){lod=false;filter=(registers_[0xc6]>>8)&7;}
         // u depends only on the column and v only on the row: evaluate each expression once, unchanged.
         // Batched sprites keep their columns here until the batch rasterizes; jobs index it through a captured pointer.
         static thread_local std::array<std::vector<float>,2> column_arenas;auto& column_arena=column_arenas[arena_];if(batch_.empty())column_arena.clear();

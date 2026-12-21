@@ -16,6 +16,7 @@
 
 namespace pspnative {
 struct GeServices::Capture {
+    std::uint64_t minimum_draws{},draws_before{};
     std::string directory;std::uint64_t first{},count{};
     std::vector<ReplayCommand> trace,expected;
     std::size_t next{},changes{};
@@ -35,9 +36,9 @@ struct GeServices::Capture {
         }
         return word;
     }
-    bool active{};ReplayState state;std::vector<std::uint8_t> vram;std::array<std::uint64_t,6> counters{};
     // The word the recorded list executed `ahead` commands from now, which decides where a replay's list goes next.
     unsigned recorded(std::size_t ahead,unsigned word)const{return next+ahead<expected.size()?expected[next+ahead].word:word;}
+    bool active{};ReplayState state;std::vector<std::uint8_t> vram;std::array<std::uint64_t,6> counters{};
 };
 void skin(const float* bones,const float* weights,unsigned count,const std::array<float,3>& position,const std::array<float,3>& normal,
     std::array<float,3>& skinned_position,std::array<float,3>& skinned_normal){
@@ -228,13 +229,17 @@ GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads
     }
     if(const char* v=std::getenv("PSP_NATIVE_GE_CAPTURE")){
         const std::string setting=v;const auto a=setting.find('|'),b=setting.find('|',a==std::string::npos?a:a+1);
-        if(a==std::string::npos||b==std::string::npos)throw psprecomp::Error("PSP_NATIVE_GE_CAPTURE must be directory|first list|count");
+        if(a==std::string::npos||b==std::string::npos)throw psprecomp::Error("PSP_NATIVE_GE_CAPTURE must be directory|first list|count[|draws]");
         capture_=std::make_unique<Capture>();capture_->directory=setting.substr(0,a);capture_->first=std::stoull(setting.substr(a+1,b-a-1));capture_->count=std::stoull(setting.substr(b+1));
+        if(const auto d=setting.find('|',b+1);d!=std::string::npos)capture_->minimum_draws=std::stoull(setting.substr(d+1));
     }
     if(threaded_)thread_=std::thread([this]{run();});
 }
 void GeServices::capture_start(unsigned pc){
-    auto& c=*capture_;if(completed_lists<c.first||completed_lists>=c.first+c.count)return;
+    auto& c=*capture_;const auto last=draws-c.draws_before;c.draws_before=draws;
+    // With a draw threshold, the range starts at the first list that follows one with at least that many draws.
+    if(c.minimum_draws&&completed_lists>=c.first&&last>=c.minimum_draws){c.first=completed_lists;c.minimum_draws=0;}
+    if(c.minimum_draws||completed_lists<c.first||completed_lists>=c.first+c.count)return;
     auto& s=c.state;s.registers=registers_;s.matrices=matrices_;s.palette=palette_;s.vertex_address=vertex_address_;s.index_address=index_address_;s.pc=pc;
     s.translation_width=kernel_.memory.vram_translation_width();s.carry_u=carry_.u;s.carry_v=carry_.v;s.carry_normal=carry_.normal;s.zero_normal_sign=zero_normal_sign_;
     c.trace.clear();c.vram=kernel_.memory.vram_bytes();c.counters={commands,draws,triangles,pixels,colored_pixels,fragment_inputs};c.active=true;
@@ -550,6 +555,9 @@ void GeServices::primitive(unsigned value) {
         // Rows are independent fills of the current target: the lanes take them in primitive order like any draw, so
         // a clear no longer drains the queued draws. The views are this draw's, as later draws may move them.
         auto* const color_bytes=color_memory_.bytes;auto* const depth_bytes=depth_memory_.bytes;
+        // A translated depth mirror keeps its translation width while lists execute, as in fragment_state.
+        auto* const edram=!depth_bytes&&depth_memory_.size&&direct_memory_?kernel_.memory.raw_pointer(0x44000000u,0x200000u):nullptr;
+        const auto translation=kernel_.memory.vram_translation_width();
         raster_rows(y0,y1,x0,x1,[=,this](int first,int last,RasterCounters&){
         for(int y=first;y<last;++y)for(int x=x0;x<x1;++x){
             const auto pixel=y*width+x;const auto address=color_base+pixel*bytes;
@@ -563,6 +571,7 @@ void GeServices::primitive(unsigned value) {
             if(clear_depth){
                 const auto depth_pixel=y*depth_width+x;
                 if(auto* p=depth_bytes?depth_bytes+std::size_t(depth_pixel)*2:nullptr){p[0]=std::uint8_t(depth_value);p[1]=std::uint8_t(depth_value>>8);}
+                else if(edram)std::memcpy(edram+edram_offset(depth_base+depth_pixel*2,translation),&depth_value,2);
                 else write16(depth_base+depth_pixel*2,depth_value);
             }
         }
