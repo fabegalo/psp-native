@@ -9,6 +9,7 @@
 #include <source_location>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 void require(bool value,const std::source_location where=std::source_location::current()) {
     if(!value)throw std::runtime_error("Controller service regression at line "+std::to_string(where.line()));
@@ -36,6 +37,21 @@ int main() {
             sample.special=0x10000;
             require(!home.sample(0,sample)&&sample.special==0x10000); // keyboard HOME remains pressed
         }
+        // The window repaint clears only the bars: they and the image tile the client area exactly,
+        // so no black is ever painted under the image (it flashed through the desktop compositor).
+        for(const auto [width,height]:{std::pair{960,544},{480,272},{1920,1080},{800,800},{1001,333},{1,1},{0,0},{3000,200}}){
+            const auto image=pspnative::letterbox(width,height);
+            require(image.left>=0&&image.top>=0&&image.right<=width&&image.bottom<=height);
+            require((image.right-image.left)*272/480==image.bottom-image.top);
+            long long area=(long long)(image.right-image.left)*(image.bottom-image.top);
+            for(const auto& bar:pspnative::letterbox_bars(width,height)){
+                require(bar.left<=bar.right&&bar.top<=bar.bottom);
+                area+=(long long)(bar.right-bar.left)*(bar.bottom-bar.top);
+                require(bar.right<=image.left||bar.left>=image.right||bar.bottom<=image.top||bar.top>=image.bottom);
+            }
+            require(area==(long long)width*height);
+        }
+        require(pspnative::letterbox(960,544).left==0&&pspnative::letterbox(960,544).right==960);
         std::filesystem::create_directory(root);_putenv_s("PSP_NATIVE_INPUT_FILE",file.string().c_str());
         {
             psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());

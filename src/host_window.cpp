@@ -21,6 +21,16 @@ bool XInputHome::sample(unsigned buttons,ControllerState& state) {
     phase_=Phase::held;
     return pressed;
 }
+Area letterbox(int width,int height) {
+    const int draw_width=std::max(0,std::min(width,height*480/272)),draw_height=draw_width*272/480;
+    const int left=(width-draw_width)/2,top=(height-draw_height)/2;
+    return {left,top,left+draw_width,top+draw_height};
+}
+std::array<Area,4> letterbox_bars(int width,int height) {
+    const auto image=letterbox(width,height);
+    return {Area{0,0,width,image.top},Area{0,image.bottom,width,height},
+            Area{0,image.top,image.left,image.bottom},Area{image.right,image.top,width,image.bottom}};
+}
 struct HostWindow::State {
     HWND window{};HostKeyboard keyboard;XInputHome pad_home;KeyMap keymap;unsigned scale{2};bool home{},close{},raster_toggle{};
     std::optional<HostAutomation> automation;
@@ -40,13 +50,17 @@ struct HostWindow::State {
         case WM_ERASEBKGND:return 1;
         case WM_PAINT: {
             PAINTSTRUCT paint{};HDC dc=BeginPaint(window,&paint);RECT area{};GetClientRect(window,&area);
-            FillRect(dc,&area,reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
             const int width=area.right,height=area.bottom;
-            const int draw_width=std::min(width,height*480/272),draw_height=draw_width*272/480;
+            const auto image=letterbox(width,height);
+            // Only the bars outside the image are cleared: the desktop compositor can show a
+            // window between two GDI calls, and black under the image would flash on screen.
+            const auto black=reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+            for(const auto& bar:letterbox_bars(width,height))
+                if(bar.right>bar.left&&bar.bottom>bar.top){const RECT r{bar.left,bar.top,bar.right,bar.bottom};FillRect(dc,&r,black);}
             BITMAPINFO bitmap{};bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bitmap.bmiHeader.biWidth=480;bitmap.bmiHeader.biHeight=-272;
             bitmap.bmiHeader.biPlanes=1;bitmap.bmiHeader.biBitCount=32;bitmap.bmiHeader.biCompression=BI_RGB;
             SetStretchBltMode(dc,COLORONCOLOR);
-            StretchDIBits(dc,(width-draw_width)/2,(height-draw_height)/2,draw_width,draw_height,0,0,480,272,self->pixels.data(),&bitmap,DIB_RGB_COLORS,SRCCOPY);
+            StretchDIBits(dc,image.left,image.top,image.right-image.left,image.bottom-image.top,0,0,480,272,self->pixels.data(),&bitmap,DIB_RGB_COLORS,SRCCOPY);
             EndPaint(window,&paint);return 0;
         }
         }

@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -16,6 +17,10 @@ private:
     enum class Phase {ready,held,wait_release};
     Phase phase_{Phase::ready};
 };
+// The 480x272 image scaled to fit a client area, centred, and the black bars around it.
+struct Area {int left{},top{},right{},bottom{};};
+Area letterbox(int width,int height);
+std::array<Area,4> letterbox_bars(int width,int height);
 class HostWindow {
 public:
     HostWindow();
