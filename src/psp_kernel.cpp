@@ -109,6 +109,7 @@ std::array<std::uint8_t,20> sha1(std::span<const std::uint8_t> data){
 Kernel::Kernel(psprecomp::Runtime& runtime,const psprecomp::Elf32Image& image,unsigned base)
     : machine(runtime),memory(runtime.memory()) {
     if(active) throw psprecomp::Error("Only one console kernel may own the session");
+    trace_all_hle=std::getenv("PSP_NATIVE_TRACE_ALL_HLE")!=nullptr;
     free_[0x08800000]=user_partition_size(memory);
     for(std::size_t i=0;i<image.segments().size();++i) {
         const auto& segment=image.segments()[i];
@@ -206,8 +207,7 @@ void Kernel::bind(std::string library,unsigned nid,std::string name,std::functio
     machine.register_hle(std::move(library),nid,[this,label,cost,slot,function=std::move(function)](auto&,auto& cpu) {
         ++hle_calls[slot];
         if(traced_.size()<256 && traced_.insert(label).second) std::cout << "HLE " << label << '\n';
-        // Diagnostic: PSP_NATIVE_TRACE_ALL_HLE logs every call with its first arguments, caller and result.
-        static const bool trace_all=std::getenv("PSP_NATIVE_TRACE_ALL_HLE");
+        const bool trace_all=trace_all_hle;
         if(trace_all)std::cout<<"CALL "<<label<<" a0="<<psprecomp::hex32(cpu.gpr[4])<<" a1="<<psprecomp::hex32(cpu.gpr[5])<<" ra="<<psprecomp::hex32(cpu.gpr[31])<<'\n';
         const auto token=psprecomp::capture_runtime_execution_context();const auto pc=cpu.pc;
         {CostScope scope(cost);const auto caller=calling_hle_;calling_hle_=unsigned(slot);function();calling_hle_=caller;}

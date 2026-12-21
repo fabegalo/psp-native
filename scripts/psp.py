@@ -704,12 +704,21 @@ def session_ending(lines):
 
 def authenticated_reader(env):
     """Use one explicitly registered, pinned reader across console profiles."""
+    registered_tool(env, 'PSP_NATIVE_PGD', 'pgd-reader', 'pgd', 'pgd-reader.exe')
+
+
+def savedata_reference(env):
+    """The registered, pinned local reference for chnnlsv's savedata KIRK commands (A16)."""
+    registered_tool(env, 'PSP_NATIVE_SAVEDATA', 'savedata-kirk', 'savedata', 'savedata-kirk.exe')
+
+
+def registered_tool(env, variable, registration_name, prefix, executable):
     # Never discover executables in the library, firmware, saves or PSP_NATIVE_DATA_DIR.
     # An explicit override owns the entire pair, including an incomplete configuration.
-    if 'PSP_NATIVE_PGD_TOOL' in env or 'PSP_NATIVE_PGD_SHA256' in env:
+    if variable + '_TOOL' in env or variable + '_SHA256' in env:
         return
     tools = user_data() / 'tools'
-    registration = tools / 'pgd-reader.json'
+    registration = tools / (registration_name + '.json')
     try:
         if (not tools.is_absolute() or not registration.is_file() or registration.stat().st_size > 4096
                 or registration.resolve() != registration):
@@ -718,17 +727,17 @@ def authenticated_reader(env):
         if not isinstance(config, dict):
             return
         folder, pin = config.get('folder'), config.get('sha256')
-        if not isinstance(folder, str) or not re.fullmatch(r'pgd-[a-zA-Z0-9_-]{1,64}', folder):
+        if not isinstance(folder, str) or not re.fullmatch(prefix + r'-[a-zA-Z0-9_-]{1,64}', folder):
             return
         if not isinstance(pin, str) or not re.fullmatch('[0-9a-f]{64}', pin):
             return
-        reader = tools / folder / 'pgd-reader.exe'
+        reader = tools / folder / executable
         if not reader.is_file() or reader.resolve() != reader or sha_file(reader) != pin:
             return
     except (OSError, ValueError, RuntimeError):
         return  # Optional adapter. The host still refuses reads without authentication.
     # The host checks the pinned file again at the time of each authenticated read.
-    env.update(PSP_NATIVE_PGD_TOOL=str(reader), PSP_NATIVE_PGD_SHA256=pin)
+    env.update({variable + '_TOOL': str(reader), variable + '_SHA256': pin})
 
 
 def session_environment(args):
@@ -737,6 +746,7 @@ def session_environment(args):
                PSP_NATIVE_RASTER_MEMORY=args.raster_memory)
     if os.name == 'nt':
         authenticated_reader(env)
+        savedata_reference(env)
     # Existing VSH automation can supply these settings through the environment.
     if args.seconds is not None:
         env['PSP_NATIVE_VSH_SECONDS' if args.start_vsh else 'PSP_NATIVE_SESSION_SECONDS'] = str(args.seconds)
@@ -863,6 +873,20 @@ VSH_661_01G = (
     (0x08900000, 'vsh/module/vshmain.prx'), (0x09F4C000, 'vsh/module/opening_plugin.prx'),
     (0x09FD0000, 'kd/mpeg_vsh.prx'), (0x09F5BE00, 'vsh/module/sysconf_plugin.prx'),
     (0x08800400, 'vsh/module/impose_plugin.prx'), (0x08805000, 'vsh/module/game_plugin.prx'),
+)
+
+
+# Modules the original utility.prx loads itself during a game's savedata request (A12/A16). It locks the
+# volatile partition (0x08400000, 4 MiB), where the firmware's allocations are 256-byte blocks: the automatic
+# dialog, or PAF followed by its two work pools (0x230000 and 0x30000 bytes) and then, in request order, the
+# dialog modules, all placed low; the dialog's thread stacks come from the top. Any overlap stops the session.
+GAME_SAVEDATA_661_01G = (
+    (0x08400000, 'vsh/module/savedata_auto_dialog.prx'),
+    (0x08400000, 'vsh/module/pafmini.prx'),
+    (0x08762C00, 'vsh/module/common_gui.prx'),
+    (0x08769F00, 'vsh/module/common_util.prx'),
+    (0x0876E200, 'vsh/module/dialogmain.prx'),
+    (0x08778400, 'vsh/module/savedata_utility.prx'),
 )
 
 
@@ -1138,6 +1162,9 @@ def prepare_prxs(args):
         raise ValueError('Duplicate PRX mapping')
     # The game is a separate boot (LoadExec), so its user-partition base never coexists with the VSH images.
     game = umd_game(args.umd, prepare=not checking) if args.umd else None
+    # A game started from the XMB also gets the firmware its savedata requests load, at the game boot's bases.
+    savedata = [(base, args.vsh_flash / path) for base, path in GAME_SAVEDATA_661_01G] if game and args.vsh_set else []
+    sources += savedata
     if game:
         sources.append((GAME_LOAD_BASE, game[0]))
     for base, source in sources:
@@ -1209,6 +1236,15 @@ def prepare_prxs(args):
             raise ValueError('Unverified game module before mapping')
         game_env = dict(PSP_NATIVE_VSH_GAME='|'.join([str(source), str(artifact[0]), identity['source'], artifact[1],
                                                       identity['base'], game[1]]))
+        firmware = []
+        for source, identity in requests[len(requests) - len(savedata):]:
+            artifact = candidates.get(prx_cache(identity)) or verified_prx(identity)
+            if not artifact or sha_file(source) != identity['source']:
+                raise ValueError('Unverified savedata firmware before mapping')
+            firmware.append('|'.join([str(source), str(artifact[0]), identity['source'], artifact[1], identity['base']]))
+        del requests[len(requests) - len(savedata):]
+        if firmware:
+            game_env['PSP_NATIVE_VSH_SAVEDATA'] = ';'.join(firmware)
     if args.start_vsh:
         # Boot images end with vshmain (btcnf VSH order); later --prx images are
         # plugins that the original firmware loads itself through ModuleMgr.
@@ -1269,6 +1305,7 @@ def prepare_prxs(args):
         env = session_environment(args)
         # A previous session must never supply the new drive or its executable.
         env.pop('PSP_NATIVE_VSH_GAME', None)
+        env.pop('PSP_NATIVE_VSH_SAVEDATA', None)
         env.pop('PSP_NATIVE_VSH_UMD', None)
         env.update(game_env)
         if getattr(args, 'vsh_flash', None) and (index := vsh_index(args.vsh_flash)):

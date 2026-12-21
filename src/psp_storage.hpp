@@ -20,6 +20,10 @@ public:
     static RegionPairs disc_region_pairs(Content& disc);
     // Devctl 0x208810/0x208811: whether LoadExec may boot from the device (loadexec+0x21E0).
     std::int64_t boot_permission(const std::string& device,unsigned command) const;
+    // The original utility.prx's sceUtilitySavedata InitStart/GetStatus/Update/Shutdown and its gp. Once set,
+    // every savedata request runs there (dialog, slot selection and chnnlsv protection) instead of the HLE.
+    struct SavedataFirmware {unsigned init{},status{},update{},shutdown{},gp{};};
+    void forward_savedata(SavedataFirmware firmware){savedata_firmware_=firmware;}
     // sceKernelLoadModuleByID: a UMD file's bytes from the descriptor's position to its end (at most 64 KiB).
     std::optional<std::vector<std::uint8_t>> disc_module(unsigned fd);
     std::uint64_t read_bytes{};
@@ -57,6 +61,9 @@ private:
     unsigned fat_codepage_{};
     unsigned next_fd_{3};
     unsigned savedata_status_{},savedata_request_{},savedata_size_{},savedata_mode_{};
+    std::optional<SavedataFirmware> savedata_firmware_;
+    // Runs the original export with the caller's arguments; its result returns to the caller's ra.
+    bool forward(unsigned SavedataFirmware::*entry);
     unsigned update_savedata();
     int default_async_priority_{-1};std::uint64_t io_order_{};
     std::map<unsigned,File> files_;

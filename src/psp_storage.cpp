@@ -349,15 +349,31 @@ StorageServices::RegionPairs StorageServices::disc_region_pairs(Content& disc){
     return pairs;
 }
 
+bool StorageServices::forward(unsigned SavedataFirmware::*entry){
+    if(!savedata_firmware_)return false;
+    auto& cpu=kernel_.machine.cpu();
+    const auto a0=cpu.gpr[4],a1=cpu.gpr[5],a2=cpu.gpr[6];
+    // Diagnostic: trace the firmware's dialog modes (not the silent automatic and size requests).
+    if(entry==&SavedataFirmware::init&&std::getenv("PSP_NATIVE_TRACE_SAVEDATA")&&kernel_.memory.contains(a0,52)){
+        const auto mode=kernel_.memory.load32(a0+48);
+        if(mode!=0&&mode!=1&&mode!=8)kernel_.trace_all_hle=true;
+    }
+    cpu.pc=cpu.gpr[31];
+    kernel_.invoke((*savedata_firmware_).*entry,a0,a1,a2,[this](unsigned value){kernel_.result(value);});
+    kernel_.machine.cpu().gpr[28]=savedata_firmware_->gp;
+    return true;
+}
 StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem::path memory_stick):kernel_(kernel),content_(content),memory_stick_(std::move(memory_stick)) {
     std::filesystem::create_directories(memory_stick_);
     kernel.device_permission=[this](const std::string& device,unsigned command){return boot_permission(device,command);};
     kernel.bind("sceUtility",0x8874DBE0,"sceUtilitySavedataGetStatus",[this]{
+        if(forward(&SavedataFirmware::status))return;
         kernel_.result(savedata_status_);
         if(savedata_status_==1)savedata_status_=2;
         else if(savedata_status_==4){savedata_status_=0;savedata_request_=0;}
     });
     kernel.bind("sceUtility",0x50C4CD57,"sceUtilitySavedataInitStart",[this]{
+        if(forward(&SavedataFirmware::init))return;
         if(savedata_status_){kernel_.result(0x80110001);return;}
         const auto request=kernel_.arg(0);
         auto& memory=kernel_.memory;
@@ -370,6 +386,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         savedata_request_=request;savedata_status_=1;kernel_.result(0);
     });
     kernel.bind("sceUtility",0xD4B95FFB,"sceUtilitySavedataUpdate",[this]{
+        if(forward(&SavedataFirmware::update))return;
         if(savedata_status_!=2){kernel_.result(0x80110001);return;}
         const auto result=update_savedata();
         if(std::getenv("PSP_NATIVE_TRACE_SAVEDATA"))
@@ -378,6 +395,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         kernel_.memory.store32(savedata_request_+28,result);savedata_status_=3;kernel_.result(0);
     });
     kernel.bind("sceUtility",0x9790B33C,"sceUtilitySavedataShutdownStart",[this]{
+        if(forward(&SavedataFirmware::shutdown))return;
         if(savedata_status_!=3){kernel_.result(0x80110001);return;}
         savedata_status_=4;kernel_.result(0);
     });

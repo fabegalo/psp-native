@@ -362,6 +362,21 @@ arguments and returns the response in place on exit zero. No reference binary,
 keys or third-party implementation are distributed. This does not establish
 physical PSP compatibility or authorize use with personal saves.
 
+On 2026-12-21 the maintainer extended this to game sessions. A game's savedata
+dialog modes run the original utility, dialog, PAF and chnnlsv code by AOT in
+the game's own PSP. The chnnlsv commands 4/7 and 5/8 go to the same kind of
+separate local, hash-pinned reference executable, built on the user's machine
+and registered in the user tools folder (`tools/savedata-kirk.json`: folder and
+SHA-256). It is never distributed and keeps no keys outside its own build. Only
+the key slots chnnlsv 6.61 passes are accepted. Without the reference, the HLE
+keeps refusing the firmware dialog modes. Saves written this way are not
+certified to load on a physical PSP. The game boot loads `utility.prx` before
+impose, as game-mode pspbtcnf does; the utility locks the volatile partition
+and loads the automatic dialog, or PAF, its two work pools and then the dialog
+modules low in request order, with the dialog's thread stacks from the top.
+`prepare-prx --vsh-set --umd` prepares those modules at the matching bases.
+GTA: Vice City Stories saved and loaded its game this way after a restart.
+
 ### A13: shared kernel startup services
 
 On 2026-12-13 the maintainer authorized extending shared kernel HLE for

@@ -70,6 +70,9 @@ public:
     std::function<std::int64_t(const std::string&,unsigned)> device_permission;
     bool interrupts_enabled{true};
     bool volatile_locked{};
+    // Diagnostic: log every HLE call with its first arguments, caller and result (PSP_NATIVE_TRACE_ALL_HLE,
+    // or a firmware savedata request under PSP_NATIVE_TRACE_SAVEDATA).
+    bool trace_all_hle{};
     bool dispatch_enabled() const {return dispatch_enabled_;}
     std::uint64_t ticks{};
     std::vector<std::string> hle_names;std::vector<std::uint64_t> hle_calls;  // per bound import, in bind order

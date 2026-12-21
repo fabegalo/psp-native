@@ -55,7 +55,10 @@ GeOptions ge_options(){
     if(const auto* text=std::getenv("PSP_NATIVE_GE_EXECUTION"))options.threaded=std::string_view(text)!="sync";
     return options;
 }
-// Only for the disposable, keyless version-1 roundtrip. No game entry runs.
+// chnnlsv's savedata KIRK commands, passed to the registered local reference (A16): the disposable roundtrip
+// and, since 2026-12-21, game sessions. Only the key slots chnnlsv 6.61 itself passes are accepted: its
+// header and PARAM.SFO MAC encryption (4: 0x3-0x5, 0xC-0xE, 0x10-0x12), their decryption (7: 0x4, 0xE, 0x12),
+// the save data keystreams (7: 0x53, 0x57, 0x64) and the console-fuse key (5/8: 0x100).
 void reference_request(pspnative::Kernel& kernel){
     const auto out=kernel.arg(0),capacity=kernel.arg(1),in=kernel.arg(2);
     const auto length=kernel.arg(3),cmd=kernel.arg(4);
@@ -66,8 +69,10 @@ void reference_request(pspnative::Kernel& kernel){
     std::cout<<"Reference KIRK "<<cmd<<" slot="<<slot<<" bytes="<<size
              <<" input="<<length<<" output="<<capacity<<std::endl;
     const bool encrypt=cmd==4||cmd==5;
-    const bool allowed=(cmd==4&&(slot==3||slot==4||slot==5))||
-        (cmd==7&&(slot==4||slot==83))||((cmd==5||cmd==8)&&slot==256);
+    const bool allowed=(cmd==4&&(slot==0x3||slot==0x4||slot==0x5||slot==0xC||slot==0xD||slot==0xE||
+                                 slot==0x10||slot==0x11||slot==0x12))||
+        (cmd==7&&(slot==0x4||slot==0xE||slot==0x12||slot==0x53||slot==0x57||slot==0x64))||
+        ((cmd==5||cmd==8)&&slot==0x100);
     require(allowed&&size==length-20&&size%16==0&&mem.load32(in)==(encrypt?4:5)&&
             (capacity==length||(!encrypt&&capacity==size)),"Unexpected KIRK reference header");
     const auto written=encrypt?length:size;
@@ -243,14 +248,15 @@ int main(int argc,char** argv){
                 }
                 devices.load_idstorage(std::move(leaves));
             }else if(const char* region=std::getenv("PSP_NATIVE_CONSOLE_REGION"))devices.configure_region(region);
-            services.bind_disc([&](std::string_view path)->std::string{
+            const std::function<std::string(std::string_view)> disc_digest=[&](std::string_view path)->std::string{
                 const auto* prx=drive->find_entry(path);
                 if(!prx||prx->directory)return {};
                 if(prx->size>64*1024)throw psprecomp::Error("Unsupported disc PRX size");
                 std::vector<std::uint8_t> bytes(prx->size);
                 if(drive->read_entry(*prx,0,bytes)!=bytes.size())throw psprecomp::Error("Short PRX read");
                 return digest(bytes);
-            });
+            };
+            services.bind_disc(disc_digest);
             services.bind_disc_descriptors([&](unsigned fd)->std::string{
                 const auto bytes=storage.disc_module(fd);
                 return bytes?digest(*bytes):std::string{};
@@ -268,8 +274,39 @@ int main(int argc,char** argv){
             // Game-mode pspbtcnf entries (mode bit 0x2) with original code here: the registry and the impose
             // driver, which owns the HOME screen (flash0:/kd/resource/impose.rsc). They start before the game.
             const auto bound=bind_firmware_aliases(kernel,flash,"_01g");
+            // A12/A16: with a registered savedata reference the game's savedata requests run the original utility
+            // (game-mode pspbtcnf loads it before impose), which loads chnnlsv, PAF and the dialog itself; the
+            // game's other sceUtility imports stay on HLE. Without it the HLE refuses the firmware dialogs explicitly.
+            const auto* savedata_tool=_wgetenv(L"PSP_NATIVE_SAVEDATA_TOOL");
+            const bool savedata_firmware=savedata_tool&&*savedata_tool;
+            std::vector<const char*> game_mode{"registry.prx"};
+            if(savedata_firmware)game_mode.push_back("utility.prx");
+            game_mode.push_back("impose_01g.prx");
+            if(savedata_firmware){
+                modules.main_hle_libraries.insert("sceUtility");
+                std::map<std::string,AotArtifact> files;
+                for(const auto& a:initial_artifacts){
+                    const auto path=std::filesystem::canonical(a.image).lexically_relative(flash);
+                    require(!path.empty()&&*path.begin()!="..","Firmware module outside flash0");
+                    files.emplace("flash0:/"+path.generic_string(),a);
+                }
+                // scripts/psp.py: the modules utility loads in a game, at the game boot's bases, as
+                // image|library|source hash|library hash|base entries separated by ';'. They replace the VSH placements.
+                if(const char* spec=std::getenv("PSP_NATIVE_VSH_SAVEDATA"))for(std::string_view rest=spec;!rest.empty();){
+                    const auto end=rest.find(';');const auto item=rest.substr(0,end);
+                    std::vector<std::string> f;
+                    for(std::string_view part=item;;){const auto bar=part.find('|');f.emplace_back(part.substr(0,bar));if(bar==part.npos)break;part.remove_prefix(bar+1);}
+                    require(f.size()==5,"Invalid PSP_NATIVE_VSH_SAVEDATA");
+                    const AotArtifact a{f[0],f[1],f[2],f[3],static_cast<unsigned>(std::stoul(f[4],nullptr,0))};
+                    const auto path=std::filesystem::canonical(a.image).lexically_relative(flash);
+                    require(!path.empty()&&*path.begin()!="..","Savedata firmware outside flash0");
+                    files.insert_or_assign("flash0:/"+path.generic_string(),a);
+                    rest=end==rest.npos?std::string_view{}:rest.substr(end+1);
+                }
+                modules.bind_firmware(services,devices,std::move(files),disc_digest,[&kernel]{reference_request(kernel);});
+            }
             std::vector<unsigned> firmware;
-            for(const auto* name:{"registry.prx","impose_01g.prx"}){
+            for(const auto* name:game_mode){
                 const auto found=std::find_if(initial_artifacts.begin(),initial_artifacts.end(),[&](const AotArtifact& a){return a.image.filename()==name;});
                 require(found!=initial_artifacts.end(),"Game-mode firmware module missing from the prepared set");
                 firmware.push_back(modules.load(*found));
@@ -364,6 +401,13 @@ int main(int argc,char** argv){
                 do{runtime.run(runtime.cpu().pc,UINT64_MAX);}while(modules.service_request());
                 if(runtime.stop_reason()=="Host requested close")return 0;
                 require(kernel.collect_call(uid).has_value(),"Game-mode init callback failed");
+            }
+            if(savedata_firmware){
+                StorageServices::SavedataFirmware original{modules.resolve("sceUtility",0x50C4CD57),modules.resolve("sceUtility",0x8874DBE0),
+                    modules.resolve("sceUtility",0xD4B95FFB),modules.resolve("sceUtility",0x9790B33C),modules.global_pointer(firmware[1])};
+                require(original.init&&original.status&&original.update&&original.shutdown,"Incomplete original savedata exports");
+                storage.forward_savedata(original);
+                std::cout<<"Savedata: original utility at "<<psprecomp::hex32(original.init)<<std::endl;
             }
             kernel.pump=game_pump;
             kernel.boot(modules.entry(main),arguments);

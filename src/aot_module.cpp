@@ -342,7 +342,16 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
         const auto path=kernel.memory.read_c_string(kernel.arg(0),1024);
         const auto option=kernel.arg(2);
         auto it=firmware.find(path);
-        if(it==firmware.end())throw Error("No verified offline PRX for "+path);
+        if(it==firmware.end()){
+            // Name the requested partition and placement so an offline base can be chosen.
+            std::string request=" (";
+            if(kernel.memory.contains(option,20))
+                request+="partition "+std::to_string(kernel.memory.load32(option+4))+", "+(kernel.memory.load8(option+16)?"high":"low")+" placement; ";
+            request+="free user blocks:";
+            for(const auto& [start,bytes]:kernel.free_)request+=" "+psprecomp::hex32(start)+"+"+psprecomp::hex32(bytes);
+            request+=")";
+            throw Error("No verified offline PRX for "+path+request);
+        }
         const auto& artifact=it->second;
         const auto part=partition(artifact.base);
         if(kernel.arg(1)||!kernel.memory.contains(option,20)||kernel.memory.load32(option)!=20||
@@ -525,6 +534,7 @@ unsigned AotModules::resolve(std::string_view library,unsigned nid) const{
 unsigned AotModules::link(){
     std::map<unsigned,unsigned> targets;
     for(const auto& [id,image]:images)for(const auto& imp:image.imports){
+        if(image.main&&main_hle_libraries.contains(imp.library))continue;
         const auto address=resolve(imp.library,imp.nid);
         if(!address)continue; // The generated stub invokes shared HLE or stops on the missing NID.
         if(!kernel.machine.has_function(address))throw Error("Untranslated PRX export "+imp.library+" "+psprecomp::hex32(imp.nid));

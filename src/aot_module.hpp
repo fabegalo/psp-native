@@ -36,6 +36,9 @@ public:
     void unload(unsigned handle);
     unsigned resolve(std::string_view library,unsigned nid) const;
     unsigned link();
+    // Libraries whose imports by the main module stay on shared HLE even when a loaded PRX exports them:
+    // a game keeps the HLE sceUtility while the original utility.prx serves only what HLE forwards to it.
+    std::set<std::string> main_hle_libraries;
     void bind_firmware(UtilityModules& services,DeviceServices& devices,std::map<std::string,AotArtifact> files,
                        std::function<std::string(std::string_view)> disc_digest={},
                        std::function<void()> savedata_probe={});

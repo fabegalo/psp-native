@@ -72,6 +72,33 @@ class Containers(unittest.TestCase):
                 psp.authenticated_reader(env)
                 self.assertEqual(env, {})
 
+    def test_savedata_reference_registration_is_separate_and_pinned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            user = Path(tmp).resolve() / 'user'
+            tools = user / 'tools'
+            tool = tools / 'savedata-test/savedata-kirk.exe'
+            tool.parent.mkdir(parents=True)
+            tool.write_bytes(b'non-executable fixture')
+            pin = psp.sha_file(tool)
+            with patch.object(psp, 'user_data', return_value=user), patch.object(psp, 'LOCAL', user / 'profile'):
+                env = {}
+                # The PGD registration names neither this folder nor this executable.
+                psp.write_json(tools / 'pgd-reader.json', dict(folder='savedata-test', sha256=pin))
+                psp.authenticated_reader(env)
+                psp.savedata_reference(env)
+                self.assertEqual(env, {})
+                for folder in ('pgd-test', '../savedata-test', 'savedata-missing'):
+                    psp.write_json(tools / 'savedata-kirk.json', dict(folder=folder, sha256=pin))
+                    psp.savedata_reference(env)
+                    self.assertEqual(env, {})
+                psp.write_json(tools / 'savedata-kirk.json', dict(folder='savedata-test', sha256=pin))
+                psp.savedata_reference(env)
+                self.assertEqual(env, dict(PSP_NATIVE_SAVEDATA_TOOL=str(tool), PSP_NATIVE_SAVEDATA_SHA256=pin))
+                tool.write_bytes(b'changed')
+                env.clear()
+                psp.savedata_reference(env)
+                self.assertEqual(env, {})
+
     def test_decryption_tool_registration_is_local_and_pinned(self):
         with tempfile.TemporaryDirectory() as tmp:
             user = Path(tmp).resolve() / 'user'
