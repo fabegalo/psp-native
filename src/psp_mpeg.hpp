@@ -17,7 +17,8 @@ private:
     struct Stream {unsigned type{},channel{},consumed{};std::deque<Queued> units;AvcAssembler avc;PsmfAudioAssembler atrac;};
     struct Context {
         // expected_packets counts from stream_base, the ring position where the current stream's packets begin.
-        unsigned address{},size{},ring{},stride{},pixel_format{3},parsed{},expected_packets{},stream_base{},audio_bytes{},audio_channels{};
+        // released: the ring position when the last stream was unregistered; packets before it belong to that stream.
+        unsigned address{},size{},ring{},stride{},pixel_format{3},parsed{},expected_packets{},stream_base{},released{},audio_bytes{},audio_channels{};
         bool eof{},flushed{},drained{};
         std::map<unsigned,Stream> streams;std::map<unsigned,unsigned> es;
         MpegDemux demux;std::unique_ptr<H264Decoder> video;std::deque<VideoFrame> pictures;

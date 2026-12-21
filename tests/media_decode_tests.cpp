@@ -97,7 +97,7 @@ void atrac_halfway(std::vector<std::uint8_t> riff){
 namespace {
 struct MovieProbe {
     pspnative::Kernel* kernel{};std::span<const std::uint8_t> source;unsigned offset{},end{},video{},audio{},callbacks{},wraps{},destination{},offered{},return_pc{},steps{};
-    unsigned video_frames{},audio_frames{};bool initialized{},returned{},colored{},nonzero{};
+    unsigned video_frames{},audio_frames{},start{};bool initialized{},returned{},colored{},nonzero{},restarted{};
 };
 MovieProbe* movie_probe;
 constexpr unsigned movie_entry=0x08804000,movie_callback=0x08804010,movie_callback_resume=0x08804020;
@@ -118,7 +118,7 @@ void movie_step(psprecomp::Runtime& runtime,psprecomp::AllegrexContext& cpu){
         p.initialized=true;require(movie_call(0x2A2B3DE0,{0x300},"sceUtility")==0&&movie_call(0x2A2B3DE0,{0x303},"sceUtility")==0,"MPEG probe modules failed");require(movie_call(0x682A619B,{})==0,"MPEG probe initialization failed");
         cpu.gpr[28]=0x12345678;require(movie_call(0x37295ED8,{movie_ring,128,movie_data,128*2152,movie_callback,123})==0,"MPEG ring construction failed");cpu.gpr[28]=0x08804100;
         require(movie_call(0xD8C5F121,{movie_handle,movie_context,65536,movie_ring,512,0,0})==0,"MPEG context failed");memory.copy_in(movie_header,p.source.first(2048));require(movie_call(0x21FF80E4,{movie_handle,movie_header,movie_info})==0,"MPEG stream offset failed");
-        p.offset=memory.load32(movie_info);p.end=p.offset+be32(p.source,12);require(p.end<=p.source.size(),"MPEG fixture truncated");p.video=movie_call(0x42560F23,{movie_handle,0,0});p.audio=movie_call(0x42560F23,{movie_handle,1,0});
+        p.offset=p.start=memory.load32(movie_info);p.end=p.offset+be32(p.source,12);require(p.end<=p.source.size(),"MPEG fixture truncated");p.video=movie_call(0x42560F23,{movie_handle,0,0});p.audio=movie_call(0x42560F23,{movie_handle,1,0});
         const auto es=movie_call(0xA780CF7E,{movie_handle});require(es&&movie_call(0x167AFD9E,{movie_handle,es,movie_video_au})==0&&movie_call(0x167AFD9E,{movie_handle,movie_audio_es,movie_audio_au})==0,"MPEG ES initialization failed");memory.store32(movie_info,movie_picture);cpu.gpr[16]=0xdeadbeef;
     }
     if(p.returned){require(cpu.gpr[16]==0xdeadbeef&&cpu.gpr[28]==0x08804100,"MPEG callback failed to restore caller");p.returned=false;}
@@ -127,6 +127,16 @@ void movie_step(psprecomp::Runtime& runtime,psprecomp::AllegrexContext& cpu){
     if(!result){consumed=true;require(movie_call(0x0E3C2E9D,{movie_handle,movie_video_au,512,movie_info,movie_info+4})==0,"MPEG AVC decoding failed");if(memory.load32(movie_info+4)){++p.video_frames;for(unsigned y=0;y<272&&!p.colored;++y)for(unsigned x=0;x<480;++x)if(memory.device_load32(movie_picture+(y*512+x)*4)&0xffffff){p.colored=true;break;}}}
     result=movie_call(0xE1CE83A7,{movie_handle,p.audio,movie_audio_au,movie_info+8});require(result==0||result==0x80618001,"MPEG audio AU failed");
     if(!result){consumed=true;require(movie_call(0x800C44DF,{movie_handle,movie_audio_au,movie_pcm,p.audio_frames?0u:1u})==0,"MPEG ATRAC decoding failed");++p.audio_frames;for(unsigned i=0;i<2048&&!p.nonzero;++i)if(memory.device_load32(movie_pcm+i*4))p.nonzero=true;}
+    if(p.video_frames>=32&&p.audio_frames>=32&&p.colored&&p.nonzero&&!p.restarted){
+        // A skipped movie: the game stops decoding, unregisters both streams and registers the next movie on the
+        // same context without flushing. The stopped movie's unread packets are dropped, so the whole ring is
+        // free and the next stream decodes from its own first packet.
+        require(movie_call(0x740FCCD1,{movie_handle,512,movie_info,movie_info+4})==0&&movie_call(0x591A4AA2,{movie_handle,p.video})==0&&movie_call(0x591A4AA2,{movie_handle,p.audio})==0,"MPEG stop failed");
+        require(movie_call(0xB5F6DC87,{movie_ring})<128,"MPEG skip probe left no unread packets");
+        p.video=movie_call(0x42560F23,{movie_handle,0,0});p.audio=movie_call(0x42560F23,{movie_handle,1,0});
+        require(movie_call(0xB5F6DC87,{movie_ring})==128,"Stopped MPEG stream kept its unread packets");
+        p.restarted=true;p.offset=p.start;p.video_frames=p.audio_frames=0;p.colored=p.nonzero=false;cpu.pc=movie_entry;return;
+    }
     if(p.video_frames>=32&&p.audio_frames>=32&&p.colored&&p.nonzero){require(p.wraps&&p.callbacks>2,"MPEG probe did not wrap/refill");require(movie_call(0x740FCCD1,{movie_handle,512,movie_info,movie_info+4})==0&&movie_call(0x707B7629,{movie_handle})==0&&movie_call(0x606A4649,{movie_handle})==0&&movie_call(0x13407F13,{movie_ring})==0,"MPEG drain/cleanup failed");runtime.stop("original MPEG HLE probe completed");return;}
     const auto available=movie_call(0xB5F6DC87,{movie_ring});if(available&&p.offset<p.end){p.returned=true;movie_call(0xB240A59E,{movie_ring,127,available});return;}
     require(consumed,"MPEG exhausted packets before producing the required original output");cpu.pc=movie_entry;
@@ -134,7 +144,7 @@ void movie_step(psprecomp::Runtime& runtime,psprecomp::AllegrexContext& cpu){
 void mpeg_playback(const std::vector<std::uint8_t>& bytes){
     psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.memory().enable_data_cache();runtime.register_function(movie_entry,&movie_step,"movie_probe");runtime.register_function(movie_callback,&movie_fill,"refill");runtime.register_function(movie_callback_resume,&movie_filled,"refill_resume");
     pspnative::Kernel kernel(runtime,image,0x08804000);pspnative::UtilityModules modules(kernel);pspnative::MediaServices media(kernel,modules);pspnative::MpegServices mpeg(kernel,modules);MovieProbe probe;probe.kernel=&kernel;probe.source=bytes;movie_probe=&probe;kernel.boot(movie_entry,"test");runtime.run(runtime.cpu().pc,1000000);require(runtime.stop_reason()=="original MPEG HLE probe completed","Original MPEG HLE probe did not complete");
-    std::cout<<"Original MPEG HLE: "<<probe.video_frames<<" colored AVC frames, "<<probe.audio_frames<<" ATRAC frames with nonzero PCM, blocking native callbacks and ring wrap passed\n";movie_probe=nullptr;
+    std::cout<<"Original MPEG HLE: "<<probe.video_frames<<" colored AVC frames, "<<probe.audio_frames<<" ATRAC frames with nonzero PCM, blocking native callbacks, ring wrap and a skipped-movie restart passed\n";movie_probe=nullptr;
 }
 }
 int wmain(int argc,wchar_t** argv) {

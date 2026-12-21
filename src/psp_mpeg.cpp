@@ -155,16 +155,20 @@ MpegServices::MpegServices(Kernel& kernel,UtilityModules& modules):kernel_(kerne
         contexts_.erase(ctx->address);kernel_.result(0);
     });
     bind(0x42560F23,"sceMpegRegistStream",[this]{auto* ctx=context();if(!ctx)return;const auto type=kernel_.arg(1),channel=kernel_.arg(2);if(type>2||channel>15){kernel_.result(0x806101fe);return;}if(type==2)throw psprecomp::Error("MPEG PCM stream contract requires implementation");
-        // Registering again after a finished stream (all streams unregistered, every packet consumed) starts the
-        // next stream of the same context: a fresh demux and decoders counted from the current ring position.
+        // Registering again after a finished stream (all streams unregistered) starts the next stream of the same
+        // context: a fresh demux and decoders counted from the current ring position. A stream stopped early (a
+        // skipped intro movie) leaves its unread tail in the ring; those packets were put before its last stream
+        // was unregistered, have no owner and are dropped. Packets put after that are not supported here.
         if(ctx->streams.empty()&&(ctx->eof||ctx->drained)){
-            const auto& ring=rings_.at(ctx->ring);
-            if(ctx->parsed!=ring.written||ring.putting)throw psprecomp::Error("MPEG stream registered over unconsumed packets");
+            auto& ring=rings_.at(ctx->ring);
+            if(ring.putting)throw psprecomp::Error("MPEG stream registered during a ring refill");
+            if(ctx->parsed<ctx->released){ctx->parsed=ctx->released;release_packets(*ctx);}
+            if(ctx->parsed!=ring.written)throw psprecomp::Error("MPEG stream registered over packets put after the previous stream");
             ctx->stream_base=ring.written;ctx->demux={};ctx->eof=ctx->flushed=ctx->drained=false;
             ctx->video.reset();ctx->audio.reset();ctx->pictures.clear();
         }
         const auto id=stream_id_++;auto& stream=ctx->streams[id];stream.type=type;stream.channel=channel;stream.consumed=rings_.at(ctx->ring).read;kernel_.result(id);});
-    bind(0x591A4AA2,"sceMpegUnRegistStream",[this]{auto* ctx=context();if(!ctx)return;const auto removed=ctx->streams.erase(kernel_.arg(1));release_packets(*ctx);kernel_.result(removed?0:0x80610103);});
+    bind(0x591A4AA2,"sceMpegUnRegistStream",[this]{auto* ctx=context();if(!ctx)return;const auto removed=ctx->streams.erase(kernel_.arg(1));if(removed&&ctx->streams.empty())ctx->released=rings_.at(ctx->ring).written;release_packets(*ctx);kernel_.result(removed?0:0x80610103);});
     bind(0xA780CF7E,"sceMpegMallocAvcEsBuf",[this]{auto* ctx=context();if(!ctx)return;const auto address=kernel_.allocate(65536,64);if(address)ctx->es[address]=65536;kernel_.result(address);});
     bind(0xCEB870B1,"sceMpegFreeAvcEsBuf",[this]{auto* ctx=context();if(!ctx)return;auto it=ctx->es.find(kernel_.arg(1));if(it==ctx->es.end()){kernel_.result(0x80610103);return;}kernel_.release(it->first,it->second);ctx->es.erase(it);kernel_.result(0);});
     bind(0xF8DCB679,"sceMpegQueryAtracEsSize",[this]{if(!context())return;kernel_.memory.store32(kernel_.arg(1),2112);kernel_.memory.store32(kernel_.arg(2),8192);kernel_.result(0);});
