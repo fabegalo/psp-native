@@ -43,9 +43,13 @@ The XMB, timed runs and input scripts stay offline. Sign out to disable.
 `scripts/psp.py` (`identify`, `import`, `prepare`, `play`) is the same automation the
 launcher drives; preparations use their own Ninja build under `.local/build`. Put local games
 in `content/games`, homebrew in `content/homebrew` and firmware in `content/firmware`; these
-folders are ignored. The importer accepts files, not directory trees; encrypted/compressed
-boot entries require the optional tool above, and PSAR firmware extraction remains
-unsupported. `python scripts/psp.py --help` lists
+folders are ignored. The importer accepts files, not directory trees. A protected
+EBOOT.BIN needs your own copy of the separate [pspdecrypt 1.0](https://github.com/John-K/pspdecrypt)
+Windows executable (GPLv3, not included): place it as
+`%LOCALAPPDATA%\psp-native\tools\pspdecrypt-1.0\pspdecrypt.exe` and register it in
+`tools\pspdecrypt.json` as `{"folder": "pspdecrypt-1.0", "sha256": "<its SHA-256>"}`.
+The launcher and the CLI accept only the pinned build; `PSP_NATIVE_DECRYPT_TOOL` overrides
+the registration. PSAR firmware extraction remains unsupported. `python scripts/psp.py --help` lists
 session options (`--seconds` limits a measured run; `--ge sync`, `--lanes`, `--captures`).
 `scripts/package.py` stages a release package outside the source tree and
 `scripts/verify_package.py` checks one; see [release process](docs/testing.md#release-packages).

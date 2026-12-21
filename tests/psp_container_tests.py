@@ -72,6 +72,35 @@ class Containers(unittest.TestCase):
                 psp.authenticated_reader(env)
                 self.assertEqual(env, {})
 
+    def test_decryption_tool_registration_is_local_and_pinned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            user = Path(tmp).resolve() / 'user'
+            tools = user / 'tools'
+            tool = tools / 'pspdecrypt-test/pspdecrypt.exe'
+            tool.parent.mkdir(parents=True)
+            tool.write_bytes(b'non-executable fixture')
+            pin = psp.sha_file(tool)
+            config = tools / 'pspdecrypt.json'
+            with patch.object(psp, 'user_data', return_value=user), patch.object(psp, 'DECRYPT_TOOL_SHA256', pin), \
+                    patch.object(psp.os, 'name', 'nt'), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('PSP_NATIVE_DECRYPT_TOOL', None)
+                self.assertIsNone(psp.decryption_tool())
+                for folder in ('../pspdecrypt-test', str(tool.parent), 'pspdecrypt-test/..', 'pspdecrypt-missing', 'pgd-test'):
+                    psp.write_json(config, dict(folder=folder, sha256=pin))
+                    self.assertIsNone(psp.decryption_tool())
+                psp.write_json(config, dict(folder=tool.parent.name, sha256='0' * 64))
+                self.assertIsNone(psp.decryption_tool())
+                config.write_text('broken')
+                self.assertIsNone(psp.decryption_tool())
+                psp.write_json(config, dict(folder=tool.parent.name, sha256=pin))
+                self.assertEqual(psp.decryption_tool(), tool)
+                # An explicit host setting takes precedence, even when it is wrong.
+                with patch.dict(os.environ, PSP_NATIVE_DECRYPT_TOOL=str(Path(tmp) / 'missing.exe')):
+                    with self.assertRaisesRegex(ValueError, 'verified pspdecrypt'):
+                        psp.decryption_tool()
+                tool.write_bytes(b'changed')
+                self.assertIsNone(psp.decryption_tool())
+
     def test_iso_commands_share_vsh_and_never_fall_through_to_direct(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)), \
                 patch.object(psp, 'play') as direct, patch.object(psp, 'prepare') as standalone, \

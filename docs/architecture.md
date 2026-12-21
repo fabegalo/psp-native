@@ -107,7 +107,9 @@ shared runtime. Verify implementation licensing and the no-protection-bypass
 constraint before integration. This approval does not qualify gameplay, authorize
 committing keys or proprietary translations, or replace original firmware boot.
 The initial adapter invokes an explicitly configured, hash-verified standalone
-`pspdecrypt` 1.0 executable (GPLv3) offline. It is not linked or distributed with
+`pspdecrypt` 1.0 executable (GPLv3) offline. The configuration is `PSP_NATIVE_DECRYPT_TOOL`
+or, for the launcher and CLI alike, the user's `psp-native/tools/pspdecrypt.json` registration
+(a child folder and the pinned SHA-256, as for A14's reader). It is not linked or distributed with
 psp-native; no GPL implementation or key table is copied into the BSD sources.
 Catalog provenance binds encrypted-module, tool and output hashes; invalid headers,
 tool changes, failed preparation and non-MIPS output cannot replace a valid module.

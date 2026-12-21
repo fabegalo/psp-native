@@ -44,8 +44,12 @@ A XMB, os testes com tempo limitado e os comandos automatizados ficam offline. S
 launcher; as preparações usam uma build Ninja própria em `.local/build`. Coloque jogos em
 `content/games`, homebrews em `content/homebrew` e firmware em `content/firmware`; essas
 pastas são ignoradas pelo Git. O importador aceita arquivos, ainda não árvores de
-diretórios; entradas de boot criptografadas/comprimidas exigem a ferramenta opcional
-acima, e a extração PSAR de firmware continua sem suporte. `python scripts/psp.py --help` lista as opções da sessão (`--seconds`
+diretórios. Um EBOOT.BIN protegido exige sua própria cópia do executável separado
+[pspdecrypt 1.0](https://github.com/John-K/pspdecrypt) para Windows (GPLv3, não incluído):
+coloque-o em `%LOCALAPPDATA%\psp-native\tools\pspdecrypt-1.0\pspdecrypt.exe` e
+registre-o em `tools\pspdecrypt.json` como `{"folder": "pspdecrypt-1.0", "sha256": "<seu SHA-256>"}`.
+O launcher e a CLI aceitam apenas a versão fixada; `PSP_NATIVE_DECRYPT_TOOL` substitui o
+registro. A extração PSAR de firmware continua sem suporte. `python scripts/psp.py --help` lista as opções da sessão (`--seconds`
 limita uma execução medida; `--ge sync`, `--lanes`, `--captures`). `scripts/package.py`
 monta um pacote de release fora da árvore de código e `scripts/verify_package.py` o
 verifica; veja o [processo de release](docs/testing.md#release-packages).

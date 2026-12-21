@@ -139,10 +139,35 @@ def parse_sfo(data):
     return result
 
 
+def registered_decryption_tool():
+    """The user's explicit registration, shared by the launcher and the CLI (A7, like A14's reader)."""
+    # Never discover executables in the library, firmware, saves or PSP_NATIVE_DATA_DIR.
+    tools = user_data() / 'tools'
+    registration = tools / 'pspdecrypt.json'
+    try:
+        if (not tools.is_absolute() or not registration.is_file() or registration.stat().st_size > 4096
+                or registration.resolve() != registration):
+            return None
+        config = read_json(registration)
+        if not isinstance(config, dict):
+            return None
+        folder, pin = config.get('folder'), config.get('sha256')
+        if not isinstance(folder, str) or not re.fullmatch(r'pspdecrypt-[a-zA-Z0-9_.-]{1,64}', folder):
+            return None
+        tool = tools / folder / 'pspdecrypt.exe'
+        if (pin != DECRYPT_TOOL_SHA256 or not tool.is_file() or tool.resolve() != tool
+                or sha_file(tool) != DECRYPT_TOOL_SHA256):
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return tool
+
+
 def decryption_tool():
+    # An explicit override owns the choice, including a wrong path.
     chosen = os.environ.get('PSP_NATIVE_DECRYPT_TOOL')
     if not chosen:
-        return None
+        return registered_decryption_tool() if os.name == 'nt' else None
     tool = Path(chosen)
     if not tool.is_absolute() or not tool.is_file() or sha_file(tool) != DECRYPT_TOOL_SHA256:
         raise ValueError('PSP_NATIVE_DECRYPT_TOOL must name the verified pspdecrypt 1.0 Windows executable')
@@ -153,7 +178,7 @@ def unpack_psp(source, output):
     """Only a bounded boot module reaches the external offline tool, never an ISO or updater."""
     tool = decryption_tool()
     if tool is None:
-        raise ValueError('Encrypted boot module: set PSP_NATIVE_DECRYPT_TOOL to pspdecrypt 1.0 (see the README)')
+        raise ValueError('Encrypted boot module: register pspdecrypt 1.0 (see the README)')
     if not 0x150 <= source.stat().st_size <= MODULE_LIMIT:
         raise ValueError('Invalid PSP container size')
     with source.open('rb') as stream:
@@ -229,10 +254,10 @@ def import_content(path, *, umd_digest=None):
         raise ValueError('The UMD changed during identification')
     if record['container'] == 'iso9660' and record['status'] != 'ready':
         if record['reason'] == 'encrypted-executable':
-            raise ValueError('The UMD contains a protected EBOOT.BIN. An authorized preparation is required.')
+            raise ValueError('The UMD contains a protected EBOOT.BIN: register pspdecrypt 1.0 (see the README)')
         raise ValueError('The UMD has no supported EBOOT.BIN for the PSP menu')
     if record['status'] != 'ready':
-        raise ValueError({'encrypted-executable': 'Encrypted boot module: set PSP_NATIVE_DECRYPT_TOOL to pspdecrypt 1.0 (see the README)',
+        raise ValueError({'encrypted-executable': 'Encrypted boot module: register pspdecrypt 1.0 (see the README)',
                           'firmware-not-bootable': 'Firmware update packages cannot boot yet: the original XMB is not functional',
                           'no-boot-module': 'No plain ELF boot module was found'}[record['reason']])
     if umd_digest is not None:
