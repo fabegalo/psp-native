@@ -133,6 +133,9 @@ unsigned AotModules::load(const AotArtifact& a,bool main){
         image.entry=elf.entry()==0xffffffffu?0:elf.runtime_entry(a.base);
         image.name=info->name;
         image.gp=info->gp;
+        // A LoadExec game's kernel exists before its main module is mapped: the boot thread takes this gp,
+        // as the loader sets it from the relocated module information.
+        if(main)kernel.gp_=info->gp;
         image.attributes=info->attributes;
         image.exports=prx_functions(memory,*info);
         image.imports=elf.scan_imports(memory,*info);

@@ -20,6 +20,8 @@ public:
     static RegionPairs disc_region_pairs(Content& disc);
     // Devctl 0x208810/0x208811: whether LoadExec may boot from the device (loadexec+0x21E0).
     std::int64_t boot_permission(const std::string& device,unsigned command) const;
+    // sceKernelLoadModuleByID: a UMD file's bytes from the descriptor's position to its end (at most 64 KiB).
+    std::optional<std::vector<std::uint8_t>> disc_module(unsigned fd);
     std::uint64_t read_bytes{};
     std::string last_open;
     std::string opened;  // distinct paths opened since the last Perf line, '|'-separated, so markers within one second stay visible

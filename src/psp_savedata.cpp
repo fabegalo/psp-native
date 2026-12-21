@@ -114,6 +114,54 @@ unsigned StorageServices::update_savedata(){
     const bool save=mode==1||mode==5;
     const auto invalid=save?save_param:load_param;
     if(mem.load32(p)!=savedata_size_||mem.load32(p+48)!=mode)return invalid;
+    if(mode==8){
+        // SIZES: the stick's free space (+1488), an existing save's footprint (+1492) and what a save with this
+        // block would need (+1496), counted in the 32 KiB clusters the free-space devctl reports. Its errors
+        // follow the other modes' layout (access 5, broken 6, no data 7, parameter 8) in the 0x801103C0 group.
+        constexpr unsigned cluster=32768,sizes=0x801103c0;
+        if(savedata_size_<1500)throw psprecomp::Error("Savedata SIZES needs the 1500-byte parameter block");
+        const auto free_info=mem.load32(p+1488),data_info=mem.load32(p+1492),need_info=mem.load32(p+1496);
+        if((free_info&&!mem.contains(free_info,20))||(data_info&&!mem.contains(data_info,64))||(need_info&&!mem.contains(need_info,28)))
+            return sizes|8;
+        auto text=[&](unsigned at,std::uint64_t kb){
+            char s[8]{};
+            if(kb<10000)std::snprintf(s,sizeof s,"%u KB",unsigned(kb));
+            else if(kb/1024<10000)std::snprintf(s,sizeof s,"%u MB",unsigned(kb/1024));
+            else std::snprintf(s,sizeof s,"%u GB",unsigned(std::min<std::uint64_t>(kb>>20,9999)));
+            for(unsigned i=0;i<sizeof s;++i)mem.store8(at+i,std::uint8_t(s[i]));
+        };
+        auto clusters=[&](std::uint64_t bytes){return (bytes+cluster-1)/cluster;};
+        // usedClusters, usedSpaceKB/Str and the same in 32 KiB units, which these clusters already are.
+        auto used=[&](unsigned at,std::uint64_t count){
+            const auto kb=count*(cluster/1024);
+            mem.store32(at,unsigned(count));mem.store32(at+4,unsigned(kb));text(at+8,kb);
+            mem.store32(at+16,unsigned(kb));text(at+20,kb);
+        };
+        try{
+            if(free_info){
+                const auto space=fs::space(memory_stick_);
+                const auto count=std::min<std::uintmax_t>(space.available/cluster,INT32_MAX/(cluster/1024));
+                mem.store32(free_info,cluster);mem.store32(free_info+4,unsigned(count));
+                mem.store32(free_info+8,unsigned(count*(cluster/1024)));text(free_info+12,count*(cluster/1024));
+            }
+            if(need_info){
+                // The directory, PARAM.SFO, the data buffer and every attached media file.
+                std::uint64_t count=1+clusters(encode_sfo("",Bytes(1284)).size())+clusters(mem.load32(p+120));
+                for(unsigned i=1412;i<1476;i+=16)if(mem.load32(p+i))count+=clusters(mem.load32(p+i+8));
+                used(need_info,count);
+            }
+            if(data_info){
+                const auto game=mem.read_c_string(data_info,13),slot=mem.read_c_string(data_info+16,20);
+                if(!component(game)||(!slot.empty()&&!component(slot)))return sizes|8;
+                const auto directory=memory_stick_path("ms0:/PSP/SAVEDATA/"+game+slot);
+                if(!fs::is_directory(directory)){used(data_info+36,0);return sizes|7;}
+                std::uint64_t count=1;
+                for(const auto& entry:fs::directory_iterator(directory))if(entry.is_regular_file())count+=clusters(entry.file_size());
+                used(data_info+36,count);
+            }
+        }catch(const fs::filesystem_error&){return sizes|5;}
+        return 0;
+    }
     // No slot may be chosen without the original firmware dialog.
     if(mode==5){
         std::cerr<<"Savedata LISTSAVE: original firmware dialog unavailable, no slot written\n";

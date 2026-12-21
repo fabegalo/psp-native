@@ -119,6 +119,10 @@ int wmain(int argc, wchar_t** argv) {
                 if(disc->read_entry(*entry,0,bytes)!=bytes.size())throw psprecomp::Error("Short PRX read");
                 return pspnative::module_digest(bytes);
             });
+            modules.bind_disc_descriptors([&storage](unsigned fd)->std::string {
+                auto bytes=storage->disc_module(fd);
+                return bytes?pspnative::module_digest(*bytes):std::string{};
+            });
         }
         storage=std::make_unique<pspnative::StorageServices>(kernel,disc?&*disc:nullptr,memory_stick_root);
         bool captured=false;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(15);

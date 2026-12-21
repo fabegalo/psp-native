@@ -391,7 +391,7 @@ void Kernel::boot(unsigned entry,std::string_view arguments) {
     memory.copy_in(buffer,std::span(reinterpret_cast<const std::uint8_t*>(arguments.data()),arguments.size()));memory.store8(buffer+static_cast<unsigned>(arguments.size()),0);
     start(id,static_cast<unsigned>(arguments.size()+1),buffer);release(buffer,static_cast<unsigned>(arguments.size()+1));schedule();
 }
-void Kernel::wake(Thread& t,unsigned value) {t.state=State::Ready;t.wait=Wait::None;t.order=++order_;t.cpu.gpr[2]=value;if(t.timeout) memory.store32(t.timeout,t.due>now()?static_cast<unsigned>(t.due-now()):0);t.timeout=0;t.due=0;t.poll={};}
+void Kernel::wake(Thread& t,unsigned value) {t.state=t.suspended?State::Suspended:State::Ready;t.wait=Wait::None;t.order=++order_;t.cpu.gpr[2]=value;if(t.timeout) memory.store32(t.timeout,t.due>now()?static_cast<unsigned>(t.due-now()):0);t.timeout=0;t.due=0;t.poll={};}
 bool Kernel::event_match(Event& e,Thread& t) {
     const bool matched=(t.mode&1) ? (e.bits&t.count)!=0 : (e.bits&t.count)==t.count;
     if(!matched) return false;
@@ -551,7 +551,8 @@ void Kernel::schedule(bool rotate) {
             if(best->second.replace_context){psprecomp::set_runtime_thread_identity(-1,"callback-ready");best->second.replace_context=false;}
             psprecomp::set_runtime_thread_identity(current_,best->second.name);return;
         }
-        if(std::none_of(threads_.begin(),threads_.end(),[](const auto& item){return item.second.state==State::Waiting;})) {machine.stop("All PSP threads exited");return;}
+        // A suspended thread is blocked, not finished: interrupts and devices may still resume it.
+        if(std::none_of(threads_.begin(),threads_.end(),[](const auto& item){return item.second.state==State::Waiting||item.second.state==State::Suspended;})) {machine.stop("All PSP threads exited");return;}
         if(machine.stopped()) return;
         // No guest thread can execute while all are blocked; devices and timers remain live.
         // Queued host device work (GE commands) continues without yielding a host timer slice.
@@ -639,6 +640,7 @@ bool Kernel::interrupt(unsigned entry,unsigned a0,unsigned a1,unsigned gp,unsign
     return !machine.stopped();
 }
 void Kernel::waiting_callback(unsigned id,Thread& t) {
+    if(t.suspended)return;  // callbacks run only once the thread is dispatched again
     for(auto& [callback,cb]:callbacks_)if(cb.owner==id&&cb.count) {
         if(!machine.has_function(cb.entry)){machine.stop("Unprepared callback "+psprecomp::hex32(cb.entry));return;}
         WaitState wait{t.wait,t.wait_id,t.count,t.mode,t.out,t.timeout,t.due,t.callbacks,std::move(t.poll)};
@@ -823,7 +825,7 @@ void Kernel::register_services() {
         auto& t=it->second;
         if(t.state==State::Dormant||t.state==State::Dead){result(dormant);return;}
         if(!t.returns.empty())throw psprecomp::Error("Termination during a guest callback requires cancellation");
-        t.state=State::Dead;t.wait=Wait::None;t.poll={};t.due=0;t.timeout=0;t.callbacks=false;
+        t.state=State::Dead;t.wait=Wait::None;t.poll={};t.due=0;t.timeout=0;t.callbacks=t.suspended=false;
         t.exit_status=static_cast<int>(0x800201ac);
         result(0);
     });
@@ -1012,7 +1014,7 @@ void Kernel::register_services() {
         if(!memory.contains(out,size)){result(0x80000023);return;}
         info[0]=sizeof(info);std::memcpy(info.data()+1,t.name.data(),std::min<std::size_t>(31,t.name.size()));
         info[9]=t.attributes;
-        info[10]=t.state==State::Running?1:t.state==State::Ready?2:t.state==State::Waiting?4:16;
+        info[10]=t.state==State::Running?1:t.state==State::Ready?2:t.state==State::Waiting?(t.suspended?12:4):t.state==State::Suspended?8:16;
         info[11]=t.entry;info[12]=t.stack;info[13]=t.stack_size;info[14]=t.gp;
         info[15]=t.initial_priority;info[16]=t.priority;
         if(t.state==State::Waiting) {
@@ -1028,6 +1030,13 @@ void Kernel::register_services() {
         result(0);
     });
     tm(0x94AA61EE,"sceKernelGetThreadCurrentPriority",[this]{result(threads_.at(current_).priority);});
+    // Only the VFPU attribute (0x4000) of the calling thread can be cleared or set.
+    tm(0xEA748E31,"sceKernelChangeCurrentThreadAttr",[this]{
+        if(interrupt_thread_){result(0x80020064);return;}
+        const auto clear=arg(0),set=arg(1);
+        if((clear|set)&~0x4000u){result(0x8002006a);return;}
+        auto& t=threads_.at(current_);t.attributes=(t.attributes&~clear)|set;result(0);
+    });
     tm(0x71BC9871,"sceKernelChangeThreadPriority",[this]{const auto id=arg(0)?arg(0):current_;auto it=threads_.find(id);if(it==threads_.end()){result(bad_thread);return;}if(arg(1)<8||arg(1)>119){result(bad_priority);return;}it->second.priority=arg(1);result(0);});
     tm(0x3AD58B8C,"sceKernelSuspendDispatchThread",[this]{
         if(!interrupts_enabled){result(0x80000031);return;}
@@ -1046,17 +1055,46 @@ void Kernel::register_services() {
     auto sleep=[this](bool callbacks){auto& t=threads_.at(current_);if(t.wakeups){--t.wakeups;result(0);}else wait(Wait::Sleep,0,0,0,0,0,callbacks);};
     tm(0x9ACE131E,"sceKernelSleepThread",[sleep]{sleep(false);});
     tm(0x82826F70,"sceKernelSleepThreadCB",[sleep]{sleep(true);});
+    // threadman.prx: id 0 or the caller 0x80020197; READY becomes SUSPEND and WAIT becomes WAIT|SUSPEND;
+    // an already suspended thread 0x800201A3; DORMANT or DEAD 0x800201A2. Resume undoes exactly those two
+    // states and returns 0x800201A5 for any other.
+    const auto suspension=[this](bool suspend){
+        const auto id=arg(0);if(!id||id==current_){result(0x80020197);return;}
+        const auto it=threads_.find(id);if(it==threads_.end()){result(bad_thread);return;}
+        auto& t=it->second;
+        if(suspend){
+            if(t.suspended){result(0x800201a3);return;}
+            if(t.state==State::Dormant||t.state==State::Dead){result(dormant);return;}
+            if(t.state!=State::Ready&&t.state!=State::Waiting)throw psprecomp::Error("Suspension of a running non-current thread");
+            t.suspended=true;if(t.state==State::Ready)t.state=State::Suspended;
+        }else{
+            if(!t.suspended){result(0x800201a5);return;}
+            t.suspended=false;if(t.state==State::Suspended){t.state=State::Ready;t.order=++order_;}
+        }
+        result(0);
+    };
+    // threadman+0x17230/+0x1727C return the hardware profiler registers only in profiler modes 1/2, which its
+    // initialization selects from debug DIP switch 22; on a retail console both return NULL.
+    tm(0x64D4540E,"sceKernelReferThreadProfiler",[this]{result(0);});
+    tm(0x8218B4DD,"sceKernelReferGlobalProfiler",[this]{result(0);});
+    tm(0x9944F31F,"sceKernelSuspendThread",[suspension]{suspension(true);});
+    tm(0x75156E8F,"sceKernelResumeThread",[suspension]{suspension(false);});
     tm(0xD59EAD2F,"sceKernelWakeupThread",[this]{auto it=threads_.find(arg(0));if(it==threads_.end()){result(bad_thread);return;}if(it->second.wait==Wait::Sleep)wake(it->second,0);else ++it->second.wakeups;result(0);});
     tm(0x369ED59D,"sceKernelGetSystemTimeLow",[this]{result(static_cast<unsigned>(now()));});
     tm(0x82BC5777,"sceKernelGetSystemTimeWide",[this]{result(now());});
     tm(0xDB738F35,"sceKernelGetSystemTime",[this]{const auto time=now();memory.store32(arg(0),static_cast<unsigned>(time));memory.store32(arg(0)+4,static_cast<unsigned>(time>>32));result(0);});
+    // The 64-bit clock arrives in a0:a1; the outputs follow in a2/a3.
+    tm(0xE1619D7C,"sceKernelSysClock2USecWide",[this]{const auto time=std::uint64_t(arg(0))|(std::uint64_t(arg(1))<<32);if(arg(2))memory.store32(arg(2),static_cast<unsigned>(time/1000000));if(arg(3))memory.store32(arg(3),static_cast<unsigned>(time%1000000));result(0);});
     tm(0xBA6B92E2,"sceKernelSysClock2USec",[this]{const auto time=std::uint64_t(memory.load32(arg(0)))|(std::uint64_t(memory.load32(arg(0)+4))<<32);if(arg(1))memory.store32(arg(1),static_cast<unsigned>(time/1000000));if(arg(2))memory.store32(arg(2),static_cast<unsigned>(time%1000000));result(0);});
     tm(0xE81CAF8F,"sceKernelCreateCallback",[this]{memory.read_c_string(arg(0),32);const auto id=next_id_++;callbacks_[id]={current_,arg(1),arg(2),0,0};result(id);});
     tm(0xEDBA5844,"sceKernelDeleteCallback",[this]{const auto id=arg(0);if(!callbacks_.erase(id)){result(0x800201a1);return;}if(exit_callback==id)exit_callback=0;result(0);});
     tm(0x349D6D6C,"sceKernelCheckCallback",[this]{check_callbacks();});
     tm(0xD6DA4BA1,"sceKernelCreateSema",[this]{if(int(arg(2))<0||!arg(3)||arg(2)>arg(3)){result(illegal);return;}const auto id=next_id_++;semaphores_[id]={int(arg(2)),int(arg(3)),arg(1),int(arg(2))};result(id);});
     tm(0x3F53E640,"sceKernelSignalSema",[this]{auto it=semaphores_.find(arg(0));if(it==semaphores_.end()){result(bad_sema);return;}if(!arg(1)||std::uint64_t(it->second.count)+arg(1)>unsigned(it->second.maximum)){result(0x800201ae);return;}it->second.count+=arg(1);result(0);});
-    tm(0x4E3A1105,"sceKernelWaitSema",[this]{auto it=semaphores_.find(arg(0));if(it==semaphores_.end()){result(bad_sema);return;}if(!arg(1)||arg(1)>unsigned(it->second.maximum)){result(illegal);return;}if(it->second.count>=int(arg(1))){it->second.count-=arg(1);result(0);}else wait(Wait::Semaphore,arg(0),arg(1),0,0,arg(2),false);});
+    // The CB form also runs the waiting thread's callbacks.
+    auto wait_sema=[this](bool cb){auto it=semaphores_.find(arg(0));if(it==semaphores_.end()){result(bad_sema);return;}if(!arg(1)||arg(1)>unsigned(it->second.maximum)){result(illegal);return;}if(it->second.count>=int(arg(1))){it->second.count-=arg(1);result(0);}else wait(Wait::Semaphore,arg(0),arg(1),0,0,arg(2),cb);};
+    tm(0x4E3A1105,"sceKernelWaitSema",[wait_sema]{wait_sema(false);});
+    tm(0x6D212BAC,"sceKernelWaitSemaCB",[wait_sema]{wait_sema(true);});
     tm(0x58B1F937,"sceKernelPollSema",[this]{auto it=semaphores_.find(arg(0));if(it==semaphores_.end()){result(bad_sema);return;}if(it->second.count<int(arg(1))){result(0x800201ad);return;}it->second.count-=arg(1);result(0);});
     // Waiters return the cancel error; a negative count restores the creation count, one above the
     // maximum is illegal.

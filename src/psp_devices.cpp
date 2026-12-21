@@ -500,6 +500,34 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         return true;
     };
     auto load_tick=[this](unsigned address){return kernel_.memory.load32(address)|std::uint64_t(kernel_.memory.load32(address+4))<<32;};
+    // wlan+0x3C58 reports the physical WLAN switch (its state word equals 1 when on). psp-native has no wireless
+    // device, so the console's switch is off and games take their own "WLAN switch is off" path.
+    kernel.bind("sceWlanDrv",0xD7763699,"sceWlanGetSwitchState",[this]{kernel_.result(0);});
+    // sysmem+0xF754/+0xF794/+0xF7F0 forward to the handlers rtc registers (rtc+0x3C04/+0x3C24/+0x3B40) after
+    // rejecting kernel pointers from user mode (time returns 0, gettimeofday 1). clock is the low word of the
+    // current tick; time the UTC seconds since 1970; gettimeofday only the UTC time of day, tz zeroed.
+    kernel.bind("UtilsForUser",0x91E4F6A7,"sceKernelLibcClock",[this]{kernel_.result(static_cast<unsigned>(rtc_tick()));});
+    kernel.bind("UtilsForUser",0x27CC57F0,"sceKernelLibcTime",[this]{
+        const auto out=kernel_.arg(0);if(out&0x80000000){kernel_.result(0);return;}
+        if(out&&!kernel_.memory.contains(out,4))throw psprecomp::Error("sceKernelLibcTime pointer outside guest memory");
+        constexpr std::uint64_t unix_epoch=62135596800ull;  // seconds from 0001-01-01 to 1970-01-01
+        const auto seconds=static_cast<unsigned>(rtc_tick()/1000000-unix_epoch);
+        if(out)kernel_.memory.store32(out,seconds);
+        kernel_.result(seconds);
+    });
+    kernel.bind("UtilsForUser",0x71EC4271,"sceKernelLibcGettimeofday",[this]{
+        const auto tv=kernel_.arg(0),tz=kernel_.arg(1);if((tv|tz)&0x80000000){kernel_.result(1);return;}
+        if((tv&&!kernel_.memory.contains(tv,8))||(tz&&!kernel_.memory.contains(tz,8)))throw psprecomp::Error("sceKernelLibcGettimeofday pointer outside guest memory");
+        const auto tick=rtc_tick();
+        if(tv){kernel_.memory.store32(tv,static_cast<unsigned>(tick/1000000%86400));kernel_.memory.store32(tv+4,static_cast<unsigned>(tick%1000000));}
+        if(tz){kernel_.memory.store32(tz,0);kernel_.memory.store32(tz+4,0);}
+        kernel_.result(0);
+    });
+    // rtc+0x2968 compares the two ticks without checking the pointers: -1, 0 or 1 for first <, ==, > second.
+    kernel.bind("sceRtc",0x9ED0AE87,"sceRtcCompareTick",[this,load_tick]{
+        const auto first=load_tick(kernel_.arg(0)),second=load_tick(kernel_.arg(1));
+        kernel_.result(first<second?UINT32_MAX:first>second?1u:0u);
+    });
     // rtc+0x1D74: microseconds since 0001-01-01 into the proleptic Gregorian fields; every tick is accepted.
     kernel.bind("sceRtc",0x7ED29E40,"sceRtcSetTick",[this,rtc_pointers,load_tick]{
         const auto date=kernel_.arg(0),tick=kernel_.arg(1);
@@ -637,6 +665,12 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     kernel.bind("sceImpose",0x36AA6E91,"sceImposeSetLanguageMode",[this]{const auto language=kernel_.arg(0),buttons=kernel_.arg(1);if(language>11||buttons>1){kernel_.result(0x800200d2);return;}impose_language_=language;impose_buttons_=buttons;kernel_.result(0);});
     kernel.bind("sceImpose",0x24FD7BCF,"sceImposeGetLanguageMode",[this]{kernel_.memory.store32(kernel_.arg(0),impose_language_);kernel_.memory.store32(kernel_.arg(1),impose_buttons_);kernel_.result(0);});
     kernel.bind("sceUtility",0xA5DA2406,"sceUtilityGetSystemParamInt",[this]{const auto id=kernel_.arg(0),pointer=kernel_.arg(1);if(id<2||id>9||!kernel_.memory.contains(pointer,4)){kernel_.result(0x80110103);return;}kernel_.memory.store32(pointer,static_cast<unsigned>(system_parameters_[id]));kernel_.result(0);});
+    // sysmem+0x1DC0/+0x1DE0 forward to a debug GPIO handler (+0 GPI, +8 GPO with its mask at +0xC) and return 0
+    // while none is registered, as on retail consoles; no module of this generation registers one.
+    for(const auto* library:{"UtilsForUser","UtilsForKernel"}){
+        kernel.bind(library,0x37FB5C42,"sceKernelGetGPI",[this]{kernel_.result(0);});
+        kernel.bind(library,0x6AD345D7,"sceKernelSetGPO",[this]{kernel_.result(0);});
+    }
     kernel.bind("UtilsForUser",0x79D1C3FA,"sceKernelDcacheWritebackAll",[this]{kernel_.memory.dcache_all(true,false);kernel_.result(0);});
     kernel.bind("UtilsForUser",0xB435DEC5,"sceKernelDcacheWritebackInvalidateAll",[this]{kernel_.memory.dcache_all(true,true);kernel_.result(0);});
     auto cache=[this](bool writeback,bool invalidate){
@@ -710,7 +744,7 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     supply(0xBD681969,"scePowerGetBusClockFrequencyInt",[this]{return kernel_.bus_mhz;});
     supply(0xEA382A27,"scePowerGetPllClockFrequencyInt",[this]{return kernel_.pll_mhz;});
     auto power=[&](unsigned nid,const char* name,std::function<void()> function){
-        if(nid==0x3E0271D3||nid==0xA569E425||nid==0xEADB1BD7||nid==0x3AEE7261)
+        if(nid==0x3E0271D3||nid==0xA14F40B2||nid==0xA569E425||nid==0xEADB1BD7||nid==0x3AEE7261)
             kernel.bind("sceSuspendForKernel",nid,name,function);
         kernel.bind("sceSuspendForUser",nid,name,std::move(function));
     };
@@ -751,6 +785,15 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         if(kernel_.arg(0)){kernel_.result(0x800200d2);return;}
         const auto address=kernel_.arg(1),size=kernel_.arg(2);
         kernel_.wait_device([this,address,size]()->std::optional<unsigned>{if(kernel_.volatile_locked)return {};kernel_.volatile_locked=true;if(address)kernel_.memory.store32(address,0x08400000);if(size)kernel_.memory.store32(size,0x00400000);return 0;});
+    });
+    // The non-blocking form reports a held area instead of waiting for it.
+    power(0xA14F40B2,"sceKernelVolatileMemTryLock",[this]{
+        if(kernel_.arg(0)){kernel_.result(0x800200d2);return;}
+        if(kernel_.volatile_locked){kernel_.result(0x802b0200);return;}
+        kernel_.volatile_locked=true;
+        if(kernel_.arg(1))kernel_.memory.store32(kernel_.arg(1),0x08400000);
+        if(kernel_.arg(2))kernel_.memory.store32(kernel_.arg(2),0x00400000);
+        kernel_.result(0);
     });
     power(0xA569E425,"sceKernelVolatileMemUnlock",[this]{if(kernel_.arg(0)||!kernel_.volatile_locked){kernel_.result(0x800200d2);return;}kernel_.volatile_locked=false;kernel_.result(0);});
     auto umd=[&](unsigned nid,const char* name,std::function<void()> function){kernel.bind("sceUmdUser",nid,name,std::move(function));};

@@ -20,6 +20,15 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
         kernel.bind("sceDisplay_driver",nid,"sceDisplay_driver_unsupported",[this]{kernel_.result(0x80000004);});
     auto wait=[this](bool callbacks){++vblank_waits;const auto next=vblank_index(kernel_.now())+1;kernel_.wait_device([this,next]()->std::optional<unsigned>{return vcount_>=next?std::optional<unsigned>{0}:std::optional<unsigned>{};},callbacks);};
     bind(0x984C27E7,"sceDisplayWaitVblankStart",[wait]{wait(false);});bind(0x46F186C3,"sceDisplayWaitVblankStartCB",[wait]{wait(true);});
+    // display_01g+0x2554: the line of the 286-line frame counted from vblank start; +0x2798 reports vblank for
+    // lines below 14, and +0x2A74 (sceDisplayWaitVblank, its CB variant) returns 1 at once inside vblank,
+    // otherwise waits for the next vblank start like sceDisplayWaitVblankStart.
+    auto hcount=[this]{return static_cast<unsigned>(kernel_.now()*pixel_clock_mhz%frame_clocks/(frame_clocks/286));};
+    bind(0x773DD3A3,"sceDisplayGetCurrentHcount",[this,hcount]{kernel_.result(hcount());});
+    bind(0x4D4E10EC,"sceDisplayIsVblank",[this,hcount]{kernel_.result(hcount()<14?1:0);});
+    auto wait_vblank=[this,hcount,wait](bool callbacks){if(hcount()<14)kernel_.result(1);else wait(callbacks);};
+    bind(0x36CDFADE,"sceDisplayWaitVblank",[wait_vblank]{wait_vblank(false);});
+    bind(0x8EB9EC49,"sceDisplayWaitVblankCB",[wait_vblank]{wait_vblank(true);});
     bind(0x9C6EAAD7,"sceDisplayGetVcount",[this]{kernel_.result(static_cast<unsigned>(vblank_index(kernel_.now())));});
     bind(0xDBA6C4C4,"sceDisplayGetFramePerSec",[this]{
         kernel_.machine.cpu().fpr[0]=pixel_clock_mhz*1000000.0f/frame_clocks;

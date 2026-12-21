@@ -503,11 +503,32 @@ int main(int argc,char** argv) {
                 require(call("sceRtc_driver",0xDFF30673,{0,0,unsigned(-180),60})==0);
                 tick(stamp);require(call("sceRtc",0x34885E0D,{area+16,area+24})==0);
                 require((memory.load32(area+24)|std::uint64_t(memory.load32(area+28))<<32)==stamp-120ull*60000000);
+                require(call("sceWlanDrv",0xD7763699,{})==0);  // no wireless device: the switch is off
+                {   // Libc time: time_t of the current UTC tick, gettimeofday only the time of day, clock the tick's low word.
+                    require(call("sceRtc",0x3F7AD767,{area+32})==0);
+                    const auto before=memory.load32(area+32)|std::uint64_t(memory.load32(area+36))<<32;
+                    const auto seconds=call("UtilsForUser",0x27CC57F0,{area+40});
+                    require(memory.load32(area+40)==seconds&&seconds>=before/1000000-62135596800ull&&seconds<=before/1000000-62135596800ull+2);
+                    require(call("UtilsForUser",0x27CC57F0,{0})-seconds<=2&&call("UtilsForUser",0x27CC57F0,{0x88000000})==0);
+                    memory.store32(area+56,7);memory.store32(area+60,7);require(call("UtilsForUser",0x71EC4271,{area+44,area+56})==0);
+                    require(memory.load32(area+44)<86400&&memory.load32(area+48)<1000000&&memory.load32(area+56)==0&&memory.load32(area+60)==0);
+                    require((seconds-memory.load32(area+44))%86400<=2&&call("UtilsForUser",0x71EC4271,{0x88000000,0})==1);
+                    require(call("UtilsForUser",0x91E4F6A7,{})-unsigned(before)<10000000);
+                }
+                // sceRtcCompareTick orders the full 64-bit ticks: equal high words fall back to the low words.
+                tick(stamp);memory.store32(area+24,unsigned(stamp)+1);memory.store32(area+28,unsigned(stamp>>32));
+                require(call("sceRtc",0x9ED0AE87,{area+16,area+24})==UINT32_MAX&&call("sceRtc",0x9ED0AE87,{area+24,area+16})==1);
+                require(call("sceRtc",0x9ED0AE87,{area+16,area+16})==0);
+                memory.store32(area+24,0);memory.store32(area+28,unsigned(stamp>>32)+1);
+                require(call("sceRtc",0x9ED0AE87,{area+16,area+24})==UINT32_MAX&&call("sceRtc",0x9ED0AE87,{area+24,area+16})==1);
             }
             memory.store32(area,0x12345678);
             require(call("sceDmac",0x617F3FE6,{area+64,area,4})==0&&memory.load32(area+64)==0x12345678);
             require(call("sceSuspendForKernel",0x3E0271D3,{0,area,area+4})==0);
             require(memory.load32(area)==0x08400000&&memory.load32(area+4)==0x400000);
+            // Without a registered debug GPIO handler both calls return 0, as sysmem does on retail consoles.
+            require(call("UtilsForUser",0x6AD345D7,{0xFF})==0&&call("UtilsForUser",0x37FB5C42,{})==0);
+            require(call("sceSuspendForUser",0xA14F40B2,{0,area+48,area+52})==0x802b0200&&call("sceSuspendForUser",0xA14F40B2,{1,0,0})==0x800200d2);
             const auto pool=call("ThreadManForUser",0xC07BB470,{area+32,5,0,64,2,0});
             require(pool<0x80000000);
             require(call("ThreadManForUser",0x623AE665,{pool,area,0})==0);
@@ -517,6 +538,10 @@ int main(int argc,char** argv) {
             require(memory.load32(area+8)==5);
             require(call("ThreadManForUser",0xED1410E0,{pool})==0);
             require(call("SysMemUserForUser",0x2A3E5280,{address,area+8,area+12})==0x800200cb);
+            require(call("sceSuspendForUser",0xA569E425,{0})==0&&!kernel.volatile_locked);
+            memory.store32(area+48,0);memory.store32(area+52,0);
+            require(call("sceSuspendForUser",0xA14F40B2,{0,area+48,area+52})==0&&kernel.volatile_locked&&
+                    memory.load32(area+48)==0x08400000&&memory.load32(area+52)==0x400000);
             require(call("sceSuspendForUser",0xA569E425,{0})==0&&!kernel.volatile_locked);
             require(call("ThreadManForUser",0x19CFF145,{area,area+32,0x200,0,0})==0);
             require(memory.load32(area+16)&&memory.load32(area+8)==0x200);
@@ -572,6 +597,32 @@ int main(int argc,char** argv) {
         const auto again=open_prx();require(again!=uid&&again<0x80000000);
         require(call(mgr,0x50F0C1EC,{uid,0,0,0,0})==0x8002012e);
         require(call(mgr,0x2E0911AA,{again})==again);
+        {
+            // The pre-2.70 AV interface: index 0-7 is module 0x300|index with its own error codes. An older libmpeg
+            // container starts on the sceMpegbase of that full codec module, without a disc mpegbase.
+            auto av=[&](unsigned nid,unsigned index){return call("sceUtility",nid,{index});};
+            require(av(0xC629AF26,8)==0x80110F01&&av(0xF7D8D092,8)==0x80110F01&&av(0xF7D8D092,0)==0x80110F03);
+            const auto mpeg_path=kernel.allocate(64);
+            unsigned at=mpeg_path;for(char c:"disc0:/MPEG.PRX")memory.store8(at++,c);
+            modules.bind_disc([](std::string_view path)->std::string {
+                return path=="MPEG.PRX"?"3d26e57d6cf46f1d612755f4a65770a04dbed84b15cae8f841c7851df931fb81":"";
+            });
+            // A sector-addressed container loaded through its descriptor is the same disc module.
+            modules.bind_disc_descriptors([](unsigned fd)->std::string {
+                return fd==7?"3d26e57d6cf46f1d612755f4a65770a04dbed84b15cae8f841c7851df931fb81":"";
+            });
+            const auto by_fd=call(mgr,0xB7F46618,{7,0,0});
+            require(by_fd<0x80000000&&call(mgr,0x977DE386,{mpeg_path,0,0})==0x80020139&&call(mgr,0x2E0911AA,{by_fd})==by_fd);
+            const auto old_mpeg=call(mgr,0x977DE386,{mpeg_path,0,0});require(old_mpeg<0x80000000);
+            require(call(mgr,0x50F0C1EC,{old_mpeg,0,0,0,0})==0x8002012c);
+            require(av(0xC629AF26,0)==0&&modules.loaded(0x300)&&av(0xC629AF26,0)==0x80110F02&&load(0x300)==0x80111102);
+            const auto start_option=kernel.allocate(32);memory.zero(start_option,20);memory.store32(start_option,20);
+            require(call(mgr,0x50F0C1EC,{old_mpeg,0,0,0,start_option})==old_mpeg&&modules.loaded(0x303));
+            kernel.release(start_option,32);
+            require(call(mgr,0xD1FF982A,{old_mpeg,0,0,0,0})==0&&call(mgr,0x2E0911AA,{old_mpeg})==old_mpeg&&!modules.loaded(0x303));
+            require(av(0xF7D8D092,0)==0&&!modules.loaded(0x300));
+            kernel.release(mpeg_path,64);
+        }
         require(load(0x300)==0);require(load(0x300)==0x80111102);
         require(load(0x301)==0);require(load(0x302)==0);require(load(0x303)==0);
         {

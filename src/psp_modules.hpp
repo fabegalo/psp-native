@@ -15,6 +15,8 @@ public:
     explicit UtilityModules(Kernel& kernel);
     void bind_disc(std::function<std::string(std::string_view)> digest,
                    std::function<void(bool)> firmware_transition={},std::function<void()> firmware_unload={});
+    // sceKernelLoadModuleByID: the digest of the disc module an open descriptor holds, or empty for any other file.
+    void bind_disc_descriptors(std::function<std::string(unsigned)> digest);
     bool audio_codec() const {return audio_started_||(loaded(0x300)&&!video_only_);}
     void provide(unsigned id,std::string name,std::function<void()> load,std::function<void()> unload);
     bool loaded(unsigned id) const;
@@ -29,5 +31,8 @@ private:
     std::map<unsigned,Prx> prx_;
     bool audio_started_{},video_only_{},mpeg_base_{};
     unsigned transition(bool start);
+    void load_disc(const std::string& source,const std::string& hash);
+    void load_module(unsigned id,unsigned already_loaded);
+    void unload_module(unsigned id,unsigned not_loaded);
 };
 }

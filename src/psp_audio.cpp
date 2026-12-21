@@ -31,6 +31,7 @@ struct AudioServices::State {
     int vaudio_alc{},vaudio_effect{};
     bool vaudio_dirty{};
     static constexpr unsigned lead=2048;
+    AudioSrc src;
     void render(Kernel& kernel){
         AudioGrain grain;
         dma=false;
@@ -47,6 +48,11 @@ struct AudioServices::State {
                 if(l||r)++stats.nonzero;
                 if(capture)inputs[i].put(l,r);
             }
+        }
+        if(!src.buffers.empty()){
+            dma=true;auto before=grain.sum;
+            grain.add(src,[&](unsigned address){return static_cast<std::int16_t>(kernel.memory.device_load16(address));});
+            for(unsigned j=0;j<grain.sum.size();j+=2)if(grain.sum[j]!=before[j]||grain.sum[j+1]!=before[j+1])++stats.nonzero;
         }
         if(!dma){stats.empty+=grain.frames;return;}
         const bool capture=mix_tap.begin("mix");
@@ -223,6 +229,45 @@ AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_un
         if(index>=8){kernel_.result(0x80260003);return;}auto& channel=state_->channels[index];
         if(!channel.reserved){kernel_.result(0x80260008);return;}if(!channel.waiter.expired()){kernel_.result(0x80260002);return;}channel.reserved=false;kernel_.result(0);
     });
+    // sceAudioOutput2* (audio+0x1324/+0x1344/+0x1360) are the SRC channel at 44100 Hz stereo, the mixer rate:
+    // SRCChReserve(samples,44100,2), SRCOutputBlocking and SRCChRelease.
+    bind(0x01562BA3,"sceAudioOutput2Reserve",[this]{
+        std::unique_lock lock(state_->mutex);
+        if(const auto error=state_->src.reserve(kernel_.arg(0))){kernel_.result(error);return;}
+        lock.unlock();state_->open();kernel_.result(0);
+    });
+    bind(0x43196845,"sceAudioOutput2Release",[this]{std::lock_guard lock(state_->mutex);kernel_.result(state_->src.release());});
+    // audio+0x20EC: volume above 0xFFFFF is rejected; a NULL buffer returns 0; otherwise the buffer takes a free
+    // DMA slot, and the call returns the reserved sample count once a slot is free again.
+    bind(0x2D53F36E,"sceAudioOutput2OutputBlocking",[this]{
+        const auto volume=kernel_.arg(0),buffer=kernel_.arg(1);
+        if(volume>0xfffff){kernel_.result(0x8026000b);return;}
+        auto submit=[this,volume,buffer,queued=false,slot=std::shared_ptr<int>{}]() mutable -> std::optional<unsigned> {
+            std::lock_guard lock(state_->mutex);
+            if(!state_->error.empty())throw psprecomp::Error(state_->error);
+            auto& src=state_->src;
+            if(!queued){
+                if(!src.reserved)return 0x80260008;
+                if(!buffer)return 0;
+                if(src.full()){
+                    if(!slot&&!src.waiter.expired())return 0x80260002;
+                    if(!slot){slot=std::make_shared<int>();src.waiter=slot;}
+                    return {};
+                }
+                const auto bytes=src.samples*4;
+                if(buffer&0x80000000)return 0x80260004;
+                if((buffer&1)||!kernel_.memory.contains(buffer,bytes))throw psprecomp::Error("sceAudioOutput2 buffer outside guest memory");
+                kernel_.memory.dcache_range(buffer,bytes,true,false);
+                src.buffers.push_back({buffer,src.samples,volume});queued=true;
+                state_->stats.submitted+=src.samples;
+                if(!state_->dma){state_->epoch=std::max<std::uint64_t>(1,kernel_.now());state_->ticks=1;state_->render(kernel_);}
+            }
+            if(src.full()){if(!slot){slot=std::make_shared<int>();src.waiter=slot;}return {};}
+            return src.samples;
+        };
+        if(const auto result=submit())kernel_.result(*result);
+        else kernel_.wait_device(std::move(submit),false,state_->event,1u<<8);
+    });
     bind(0x136CAF51,"sceAudioOutputBlocking",[this]{output(false,true);});
     bind(0x8C1009B2,"sceAudioOutput",[this]{output(false,false);});
     bind(0x13F592BC,"sceAudioOutputPannedBlocking",[this]{output(true,true);});
@@ -280,7 +325,7 @@ void AudioServices::pump(){
     const auto queued=s.queue.size()/2+s.stats.sent;
     const auto limit=s.stats.device+State::lead;
     if(queued>=limit)return;
-    const auto count=AudioGrain::due(elapsed,s.ticks,static_cast<unsigned>(limit-queued),s.channels);
+    const auto count=AudioGrain::due(elapsed,s.ticks,static_cast<unsigned>(limit-queued),s.channels,s.src.front_frames());
     for(unsigned i=0;i<count;++i){
         s.render(kernel_);
         ++s.ticks;

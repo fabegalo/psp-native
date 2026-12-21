@@ -76,5 +76,22 @@ int main(){try{
             require(out.pcm(0)==30000&&out.pcm(127)==-30001,"Gap at block boundary");
         }
     }
-    std::cout<<"Channel DMA, rest lengths, release, contention and Q15 accumulation passed\n";return 0;
+    {   // SRC (sceAudioOutput2): audio.prx limits, two DMA slots, and buffers that end inside a 64-frame grain.
+        AudioSrc src;
+        require(src.release()==0x80260008&&src.reserve(16)==0x80000104&&src.reserve(4112)==0x80000104,"SRC reserve bounds");
+        require(src.reserve(100)==0&&src.reserve(100)==0x80268002&&src.samples==100,"SRC reserve twice");
+        src.buffers.push_back({0x1000,100,0x8000});
+        require(src.release()==0x80268002&&!src.full(),"SRC release while playing");
+        src.buffers.push_back({0x2000,100,0x10000});
+        require(src.full()&&AudioGrain::due(10000,1,2048,playing,src.front_frames())==2,"SRC DMA stops at the playing buffer");
+        // Left reads the buffer's frame index, right its negation: the second grain crosses into the next buffer.
+        auto read=[](unsigned a){const int frame=int((a&0xfff)/4);return static_cast<std::int16_t>((a&2)?-frame-1:frame+1);};
+        AudioGrain one,two;one.add(src,read);
+        require(one.sum[0]==1&&one.sum[1]==-1&&one.sum[126]==64&&src.front_frames()==36,"SRC unity volume and first grain");
+        two.add(src,read);
+        require(two.sum[70]==100&&two.sum[71]==-100&&two.sum[72]==2&&two.sum[73]==-2&&src.front_frames()==72,"SRC gap at buffer boundary or gain");
+        AudioGrain rest;rest.add(src,read);rest.add(src,read);
+        require(src.buffers.empty()&&src.release()==0&&!src.reserved,"SRC drain and release");
+    }
+    std::cout<<"Channel DMA, rest lengths, release, contention, SRC buffers and Q15 accumulation passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

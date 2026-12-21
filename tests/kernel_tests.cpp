@@ -37,6 +37,10 @@ int main() {
         cpu.gpr[4]=sema;cpu.gpr[5]=1;cpu.gpr[6]=0;
         runtime.invoke_import("ThreadManForUser",0x3F53E640,cpu);require(cpu.gpr[2]==0);
         runtime.invoke_import("ThreadManForKernel",0x4E3A1105,cpu);require(cpu.gpr[2]==0);
+        // sceKernelWaitSemaCB takes a signalled count like sceKernelWaitSema and checks the ID the same way.
+        cpu.gpr[4]=sema;cpu.gpr[5]=1;runtime.invoke_import("ThreadManForUser",0x3F53E640,cpu);require(cpu.gpr[2]==0);
+        cpu.gpr[6]=0;runtime.invoke_import("ThreadManForUser",0x6D212BAC,cpu);require(cpu.gpr[2]==0);
+        cpu.gpr[4]=0;runtime.invoke_import("ThreadManForUser",0x6D212BAC,cpu);require(cpu.gpr[2]==0x80020199);cpu.gpr[4]=sema;
         runtime.invoke_import("ThreadManForKernel",0x28B6489C,cpu);require(cpu.gpr[2]==0);
         require(memory.load32(local+4)==0 && memory.load32(local+192)==psprecomp::runtime_thread_uid());
         require(memory.load32(local+248)==UINT32_MAX && memory.load32(local+252)==UINT32_MAX);
@@ -87,6 +91,35 @@ int main() {
         runtime.invoke_import("ThreadManForUser",0x17C1684E,cpu);
         require(cpu.gpr[2]==0&&memory.load32(data)==104&&memory.load32(data+104)==0x12345678);
         require(memory.load32(data+40)==4&&memory.load32(data+68)==3&&memory.load32(data+72)==semaphore);
+        {   // sceKernelSysClock2USecWide: seconds and microseconds of a 64-bit clock passed in a0:a1.
+            const std::uint64_t clock=0x123456789ull;cpu.gpr[4]=unsigned(clock);cpu.gpr[5]=unsigned(clock>>32);cpu.gpr[6]=data;cpu.gpr[7]=data+4;
+            runtime.invoke_import("ThreadManForUser",0xE1619D7C,cpu);
+            require(cpu.gpr[2]==0&&memory.load32(data)==clock/1000000&&memory.load32(data+4)==clock%1000000);
+        }
+        {   // sceKernelChangeCurrentThreadAttr: only the calling thread's VFPU attribute changes.
+            auto change=[&](unsigned clear,unsigned set){cpu.gpr[4]=clear;cpu.gpr[5]=set;runtime.invoke_import("ThreadManForUser",0xEA748E31,cpu);return cpu.gpr[2];};
+            auto attributes=[&]{memory.store32(data,108);cpu.gpr[4]=0;cpu.gpr[5]=data;runtime.invoke_import("ThreadManForUser",0x17C1684E,cpu);require(cpu.gpr[2]==0);return memory.load32(data+36);};
+            const auto before=attributes();
+            require(change(0,0x80000000)==0x8002006a&&change(0x100,0)==0x8002006a&&attributes()==before);
+            require(change(0,0x4000)==0&&attributes()==(before|0x4000));
+            require(change(0x4000,0)==0&&attributes()==(before&~0x4000u));
+            require(change(0,before&0x4000)==0&&attributes()==before);
+        }
+        {   // Retail DIP switches leave the hardware profilers disabled: both references are NULL.
+            runtime.invoke_import("ThreadManForUser",0x64D4540E,cpu);require(cpu.gpr[2]==0);
+            runtime.invoke_import("ThreadManForUser",0x8218B4DD,cpu);require(cpu.gpr[2]==0);
+        }
+        {   // sceKernelSuspendThread/ResumeThread on the child waiting for the semaphore (threadman.prx states).
+            auto call=[&](unsigned nid,unsigned id){cpu.gpr[4]=id;runtime.invoke_import("ThreadManForUser",nid,cpu);return cpu.gpr[2];};
+            auto status=[&]{memory.store32(data,108);cpu.gpr[4]=child;cpu.gpr[5]=data;runtime.invoke_import("ThreadManForUser",0x17C1684E,cpu);require(cpu.gpr[2]==0);return memory.load32(data+40);};
+            require(call(0x9944F31F,0)==0x80020197&&call(0x9944F31F,psprecomp::runtime_thread_uid())==0x80020197);
+            require(call(0x9944F31F,0x7ffffff0)==0x80020198&&call(0x75156E8F,child)==0x800201a5);
+            require(call(0x9944F31F,child)==0&&status()==12&&call(0x9944F31F,child)==0x800201a3);
+            // The satisfied wait leaves the child suspended: it takes the count but is not dispatched.
+            cpu.gpr[4]=semaphore;cpu.gpr[5]=1;runtime.invoke_import("ThreadManForUser",0x3F53E640,cpu);
+            require(cpu.gpr[2]==0&&psprecomp::runtime_thread_uid()!=child&&status()==8);
+            require(call(0x75156E8F,child)==0&&psprecomp::runtime_thread_uid()==child);
+        }
         cpu.gpr[4]=semaphore;cpu.gpr[5]=1;
         runtime.invoke_import("ThreadManForUser",0x3F53E640,cpu);require(psprecomp::runtime_thread_uid()==child);
         kernel.working_directory()="disc0:/CHILD/";cpu.gpr[4]=0;cpu.gpr[5]=80;runtime.invoke_import("ThreadManForUser",0x71BC9871,cpu);

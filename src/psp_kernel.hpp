@@ -98,7 +98,8 @@ private:
     std::map<unsigned,unsigned> prx_targets_;
     std::map<std::pair<std::string,unsigned>,std::pair<std::string,std::function<void()>>> services_;
     static void prx_jump(psprecomp::Runtime&,psprecomp::AllegrexContext&);
-    enum class State { Dormant, Ready, Running, Waiting, Dead };
+    // Suspended is READY|SUSPEND; a suspended waiting thread stays Waiting with suspended set (WAIT|SUSPEND).
+    enum class State { Dormant, Ready, Running, Waiting, Dead, Suspended };
     enum class Wait { None=0, Sleep=1, Delay=2, Semaphore=3, Event=4, Mailbox=5, VarPool=6, FixedPool=7, ThreadEnd=9, Mutex=13, LwMutex=14, Device=-1 };
     struct WaitState {
         Wait type{};unsigned id{},count{},mode{},out{},timeout{};std::uint64_t due{};bool callbacks{};
@@ -120,7 +121,7 @@ private:
         std::uint64_t run_us{},scheduled_at{};
         unsigned wait_id{}, count{}, mode{}, out{}, timeout{};
         std::uint64_t due{}, order{};
-        bool callbacks{};
+        bool callbacks{},suspended{};
         int exit_status{};
         std::vector<CallbackFrame> returns;
         std::function<std::optional<unsigned>()> poll;

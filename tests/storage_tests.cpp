@@ -110,6 +110,10 @@ int main(){try{
         path("dir");const auto empty=call(0xB29DDF9C,{name});require(empty<0x80000000&&call(0xE3EB004C,{empty,data})==0&&call(0xEB092469,{empty})==0);
         path("disc0:/sce_lbn0x15_size0x10");const auto raw=call(0x109F50BC,{name,1,0});require(raw<0x80000000);
         require(call(0x6A638D83,{raw,data,32})==16&&m.load32(data)==0x03020100&&m.load8(data+15)==15);
+        // A disc read sleeps for the drive's transfer: 0x8800 bytes at 11 Mbit/s take 25321 us.
+        {path("disc0:/sce_lbn0x0_size0x8800");const auto sectors=call(0x109F50BC,{name,1,0});require(sectors<0x80000000);
+         const auto before=kernel.now();require(call(0x6A638D83,{sectors,data,0x8800})==0x8800&&kernel.now()-before>=25321);
+         require(m.load8(data+0x8000)==1&&m.load8(data+0x8001)==0x43&&m.load8(data+0x8005)==0x31&&call(0x810C4BC3,{sectors})==0);}
         require(call(0x63632449,{UINT32_MAX,0x04100001,data,16})==0x80020323);
         require(call(0x63632449,{raw,0x04100010,0,0})==16);
         require(call(0x63632449,{raw,0x04100001,data,16})==0);
@@ -293,6 +297,19 @@ int main(){try{
         {std::ofstream malformed(slot/"PARAM.SFO",std::ios::binary);malformed<<"truncated";}
         m.store32(result,123);require(utility(0)==0x80110306&&m.load32(result)==123);
         m.store32(data+76,0x2f2e2e);require(utility(1)==0x80110388);
+        {   // SIZES (mode 8): free space, the saved slot's footprint and a new save's requirement in 32 KiB clusters.
+            m.store32(data+76,0x3130);
+            const auto info=result+256;m.zero(info,128);
+            m.store32(data+1488,info);m.store32(data+1492,info+32);m.store32(data+1496,info+96);
+            m.store32(info+32,0x54534554);m.store32(info+48,0x3130);
+            require(utility(8)==0&&m.load32(info)==32768&&m.load32(info+8)==m.load32(info+4)*32);
+            // Directory, DATA and PARAM.SFO each take one cluster; a new save adds its 64-byte buffer instead.
+            require(m.load32(info+68)==3&&m.load32(info+72)==96&&m.read_c_string(info+76,8)=="96 KB"&&m.load32(info+84)==96);
+            require(m.load32(info+96)==3&&m.load32(info+100)==96);
+            m.store32(info+48,0x3230);require(utility(8)==0x801103c7&&m.load32(info+68)==0);
+            m.store32(data+1492,0x88000000);require(utility(8)==0x801103c8);
+            m.zero(data+1488,12);
+        }
     }
     {
         // Drive-side region pairs reconstructed from PARAM.SFO REGION (synthetic discs, no original data).

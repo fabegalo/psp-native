@@ -199,6 +199,19 @@ std::int64_t StorageServices::open(const std::string& original,unsigned flags,un
     if(!reserved&&files_.size()+directories_.size()>=1024)return std::int32_t(0x80010018);
     const auto fd=reserved?reserved:next_fd_++;auto& file=files_[fd];file.source=std::move(source);file.position=0;if(!reserved)file.priority=default_async_priority_;return fd;
 }
+std::optional<std::vector<std::uint8_t>> StorageServices::disc_module(unsigned fd) {
+    const auto it=files_.find(fd);
+    if(it==files_.end())return {};
+    auto& file=it->second;
+    if(!content_||!file.source||file.host_read||file.authenticated||file.flash1_access||file.busy())return {};
+    const auto length=file.length();
+    if(file.position>=length||length-file.position>64*1024)return {};
+    std::vector<std::uint8_t> bytes(length-file.position);
+    if(content_->read_entry(*file.source,file.position,bytes)!=bytes.size())throw psprecomp::Error("Mounted disc changed during module load");
+    // The loader consumes the image through the descriptor.
+    file.position=length;read_bytes+=bytes.size();
+    return bytes;
+}
 std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned size) {
     auto it=files_.find(fd);if(it==files_.end())return bad_fd;
     auto& file=it->second;if(file.busy())return async_busy;
@@ -352,7 +365,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         const auto size=memory.load32(request);
         if((size!=1480&&size!=1500&&size!=1536)||!memory.contains(request,size)){kernel_.result(0x80110004);return;}
         const auto mode=memory.load32(request+48);
-        if(mode!=0&&mode!=1&&mode!=4&&mode!=5)throw psprecomp::Error("Unsupported savedata mode "+std::to_string(mode));
+        if(mode!=0&&mode!=1&&mode!=4&&mode!=5&&mode!=8)throw psprecomp::Error("Unsupported savedata mode "+std::to_string(mode));
         savedata_size_=size;savedata_mode_=mode;
         savedata_request_=request;savedata_status_=1;kernel_.result(0);
     });
@@ -392,7 +405,25 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         else if(file.order&&kernel_.compiled_sdk<0x04020000){file.inherited_priority=kernel_.current_priority();file.request_priority=*file.inherited_priority;}
         kernel_.result(0);
     });
-    bind(0x6A638D83,"sceIoRead",[this]{const auto it=files_.find(kernel_.arg(0));kernel_.result(it!=files_.end()&&it->second.busy()?async_busy:read(kernel_.arg(0),kernel_.arg(1),kernel_.arg(2)));});
+    bind(0x6A638D83,"sceIoRead",[this]{
+        const auto fd=kernel_.arg(0),address=kernel_.arg(1),size=kernel_.arg(2);const auto it=files_.find(fd);
+        if(it!=files_.end()&&it->second.busy()){kernel_.result(async_busy);return;}
+        // umd9660 waits for the drive's transfer, so the caller sleeps and lower-priority threads run meanwhile
+        // (GTA: Vice City Stories stores its request handle only after its higher-priority reader is asleep).
+        // Modelled at the drive's 11 Mbit/s transfer rate; seek time is not modelled.
+        if(it!=files_.end()&&content_&&it->second.source&&!it->second.host_read&&!it->second.flash1_access
+           &&kernel_.interrupts_enabled&&kernel_.dispatch_enabled()){
+            const auto& file=it->second;const auto length=file.length();
+            const auto count=std::min<std::uint64_t>(size,file.position>=length?0:length-file.position);
+            if(count&&kernel_.memory.contains(address,static_cast<unsigned>(count))){
+                const auto due=kernel_.now()+(count*8+10)/11;
+                kernel_.wait_device([this,fd,address,size,due]()->std::optional<unsigned>{
+                    if(kernel_.now()<due)return {};return static_cast<unsigned>(read(fd,address,size));});
+                return;
+            }
+        }
+        kernel_.result(read(fd,address,size));
+    });
     bind(0x810C4BC3,"sceIoClose",[this]{
         auto it=files_.find(kernel_.arg(0));
         if(it==files_.end()){kernel_.result(bad_fd);return;}

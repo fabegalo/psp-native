@@ -28,6 +28,7 @@
 #endif
 #include <array>
 #include <charconv>
+#include <cstdio>
 #include <utility>
 #include <chrono>
 #include <fstream>
@@ -79,6 +80,35 @@ void reference_request(pspnative::Kernel& kernel){
         });
     kernel.result(0);
 }
+// A host fault ends the session with its code, location and unwound callers as module+offset, then the
+// default handling, so a crash is reported instead of ending the run silently.
+std::string host_location(DWORD64 address){
+    HMODULE module{};char name[MAX_PATH]="?";
+    if(GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCSTR>(address),&module))GetModuleFileNameA(module,name,MAX_PATH);
+    const std::string path(name);
+    char offset[32];std::snprintf(offset,sizeof offset,"+0x%llX",static_cast<unsigned long long>(address-reinterpret_cast<DWORD64>(module)));
+    return path.substr(path.find_last_of("\\/")+1)+offset;
+}
+LONG WINAPI report_host_fault(EXCEPTION_POINTERS* fault){
+    const auto& record=*fault->ExceptionRecord;
+    std::fprintf(stderr,"Host exception 0x%08lX at %s",record.ExceptionCode,host_location(fault->ContextRecord->Rip).c_str());
+    if(record.ExceptionCode==EXCEPTION_ACCESS_VIOLATION&&record.NumberParameters>=2)
+        std::fprintf(stderr," (%s 0x%llX)",record.ExceptionInformation[0]==1?"write":record.ExceptionInformation[0]==8?"execute":"read",
+                     static_cast<unsigned long long>(record.ExceptionInformation[1]));
+    std::fprintf(stderr,"\n");
+    CONTEXT context=*fault->ContextRecord;
+    for(int depth=0;depth<24&&context.Rip;++depth){
+        DWORD64 base{};
+        if(auto* function=RtlLookupFunctionEntry(context.Rip,&base,nullptr)){
+            void* handler{};DWORD64 frame{};
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER,base,context.Rip,function,&context,&handler,&frame,nullptr);
+        }else{context.Rip=*reinterpret_cast<DWORD64*>(context.Rsp);context.Rsp+=8;}
+        if(context.Rip)std::fprintf(stderr,"  from %s\n",host_location(context.Rip).c_str());
+    }
+    std::fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 #endif
 template<class F> void reject(F f){
     try{f();}catch(const psprecomp::Error&){return;}
@@ -87,6 +117,7 @@ template<class F> void reject(F f){
 }
 #ifdef _WIN32
 int wmain(int argc,wchar_t** argv){
+    SetUnhandledExceptionFilter(report_host_fault);
 #else
 int main(int argc,char** argv){
 #endif
@@ -220,6 +251,10 @@ int main(int argc,char** argv){
                 if(drive->read_entry(*prx,0,bytes)!=bytes.size())throw psprecomp::Error("Short PRX read");
                 return digest(bytes);
             });
+            services.bind_disc_descriptors([&](unsigned fd)->std::string{
+                const auto bytes=storage.disc_module(fd);
+                return bytes?digest(*bytes):std::string{};
+            });
             AudioServices audio(kernel);
             HostWindow& window=*host_window;
             ControllerServices controller(kernel,window);
@@ -252,6 +287,8 @@ int main(int argc,char** argv){
             unsigned captures=0;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             auto last_report=std::chrono::steady_clock::now();
             std::chrono::steady_clock::time_point last_flip{};std::vector<ControllerServices::Press> open_presses;
+            // As in psp-session: the most frequent imports each second, when requested.
+            const bool hle_counts=std::getenv("PSP_NATIVE_HLE_COUNTS")!=nullptr;std::vector<std::uint64_t> last_hle_calls;
             // Per-second host cost of the machine thread and the GE thread, as in psp-session's Perf line.
             auto last_costs=CostClock::instance().snapshot();auto last_ge_costs=ge.thread_costs();
 #if __has_include(<native_achievements.hpp>)
@@ -290,6 +327,13 @@ int main(int argc,char** argv){
                     // Cumulative device-side audio: zero frames padded for a starved queue, drained device buffers, clipped mixes.
                     {const auto channels=audio.statistics();std::cout<<" audio_mix="<<channels.mixed<<" audio_device="<<channels.device<<" pad_frames="<<channels.padding<<" drain="<<channels.drained<<" clip="<<channels.clipped;}
                     std::cout<<std::endl;last_costs=costs;last_ge_costs=ge_costs;
+                    if(hle_counts){
+                        last_hle_calls.resize(kernel.hle_calls.size());std::vector<std::pair<std::uint64_t,std::size_t>> calls;
+                        for(std::size_t i=0;i<kernel.hle_calls.size();++i)if(const auto delta=kernel.hle_calls[i]-last_hle_calls[i])calls.emplace_back(delta,i);
+                        std::sort(calls.rbegin(),calls.rend());std::cout<<"HLE calls:";
+                        for(std::size_t i=0;i<calls.size()&&i<16;++i)std::cout<<' '<<kernel.hle_names[calls[i].second]<<'='<<calls[i].first;
+                        std::cout<<std::endl;last_hle_calls=kernel.hle_calls;
+                    }
                 }
                 if(now>=session_end)runtime.stop("VSH probe duration reached");
             };
@@ -848,6 +892,10 @@ int main(int argc,char** argv){
                     const auto main=modules.load(artifact,true);
                     require(runtime.has_function(modules.entry(main)),"Missing game entry");
                     reject([&]{modules.load(artifact,true);});
+                    // The kernel predates the mapping; its boot thread must still start with the module's gp.
+                    kernel.boot(modules.entry(main),"disc0:/PSP_GAME/SYSDIR/EBOOT.BIN");
+                    require(modules.global_pointer(main)&&runtime.cpu().gpr[28]==modules.global_pointer(main),
+                            "Game boot thread without the module's gp");
                 }
                 require(runtime.function_count()==initial,"Game library left dispatch entries");
                 std::cout<<"Verified game main-module registration and retirement\n";

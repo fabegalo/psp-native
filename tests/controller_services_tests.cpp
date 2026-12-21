@@ -44,6 +44,16 @@ int main() {
             pspnative::DisplayServices display(kernel,window);
             runtime.invoke_import("sceDisplay",0xDBA6C4C4,runtime.cpu());
             require(runtime.cpu().fpr[0]==59.9400599f);
+            {   // Hcount counts the frame's 286 lines from vblank start; lines 0-13 are vblank, where
+                // sceDisplayWaitVblank returns 1 without waiting. Each query waits for a line range with margin.
+                auto display_call=[&](unsigned nid){runtime.invoke_import("sceDisplay",nid,runtime.cpu());require(!runtime.stopped());return runtime.cpu().gpr[2];};
+                auto line=[&](unsigned low,unsigned high){
+                    const auto start=std::chrono::steady_clock::now();unsigned value;
+                    while((value=display_call(0x773DD3A3))<low||value>high)require(value<286&&std::chrono::steady_clock::now()-start<std::chrono::seconds(1));
+                };
+                line(0,4);require(display_call(0x4D4E10EC)==1&&display_call(0x36CDFADE)==1);
+                line(100,200);require(display_call(0x4D4E10EC)==0);
+            }
             // The LCD starts on; each display_01g request returns the previous one.
             for(const auto [nid,previous]:{std::pair{0x33B620AFu,1u},{0x33B620AFu,0u},{0x117C3E2Cu,0u},{0x117C3E2Cu,1u}}){
                 runtime.invoke_import("sceDisplay_driver",nid,runtime.cpu());require(runtime.cpu().gpr[2]==previous);
