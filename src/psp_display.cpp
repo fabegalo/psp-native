@@ -3,6 +3,8 @@
 #include "psp_clock.hpp"
 #include "psprecomp/common.hpp"
 #include <algorithm>
+#include <cstring>
+#include <type_traits>
 #include <vector>
 #include <array>
 
@@ -131,13 +133,21 @@ void DisplayServices::present() {
     CostScope scope(Cost::Present);
     std::array<std::uint8_t,480*4> row;unsigned colors=0,changes=0;
     const unsigned bytes=frame.format==3?4:2;
+    // One loop per format, so the compiler vectorizes the conversion.
+    const auto convert=[&]<unsigned Format>(std::integral_constant<unsigned,Format>,unsigned* previous){
+        using Word=std::conditional_t<Format==3,std::uint32_t,std::uint16_t>;
+        std::array<Word,480> words;std::memcpy(words.data(),row.data(),sizeof words);
+        for(unsigned x=0;x<480;++x){
+            const unsigned color=rgba_from_pixel(words[x],Format),pixel=((color&255)<<16)|(color&0xff00)|((color>>16)&255);
+            changes|=previous[x]^pixel;colors|=pixel;previous[x]=pixel;
+        }
+    };
     for(unsigned y=0;y<272;++y){
         kernel_.memory.device_copy_out(frame.address+y*frame.stride*bytes,std::span(row).first(480*bytes));
-        for(unsigned x=0;x<480;++x){
-            const auto p=x*bytes;unsigned raw=unsigned(row[p])|(unsigned(row[p+1])<<8);
-            if(bytes==4)raw|=(unsigned(row[p+2])<<16)|(unsigned(row[p+3])<<24);
-            const auto color=rgba_from_pixel(raw,frame.format),pixel=((color&255)<<16)|(color&0xff00)|((color>>16)&255);
-            auto& previous=pixels_[y*480+x];changes|=previous^pixel;colors|=pixel;previous=pixel;
+        auto* const previous=pixels_.data()+y*480;
+        switch(frame.format){
+        case 0:convert(std::integral_constant<unsigned,0>{},previous);break;case 1:convert(std::integral_constant<unsigned,1>{},previous);break;
+        case 2:convert(std::integral_constant<unsigned,2>{},previous);break;default:convert(std::integral_constant<unsigned,3>{},previous);break;
         }
     }
     has_color_=colors!=0;
