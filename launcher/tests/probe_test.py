@@ -1,16 +1,22 @@
 """probe.py reports the importer's view of each file and never modifies it."""
 import hashlib
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 content = Path(sys.argv[1])
 probe = Path(__file__).resolve().parents[1] / 'probe.py'
 files = sorted(p for p in content.rglob('*') if p.is_file())
 before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
-output = subprocess.run([sys.executable, str(probe)] + [str(p) for p in files] + [str(content / 'missing.iso')],
-                        check=True, capture_output=True, text=True, encoding='utf-8').stdout
+# A user's registered decryptor would make the encrypted fixture ready: probe without one.
+with tempfile.TemporaryDirectory() as user:
+    env = {k: v for k, v in os.environ.items() if k != 'PSP_NATIVE_DECRYPT_TOOL'}
+    env.update(LOCALAPPDATA=user, XDG_DATA_HOME=user, HOME=user)
+    output = subprocess.run([sys.executable, str(probe)] + [str(p) for p in files] + [str(content / 'missing.iso')],
+                            check=True, capture_output=True, text=True, encoding='utf-8', env=env).stdout
 records = {Path(r['path']).parent.name + '/' + Path(r['path']).name: r for r in map(json.loads, output.splitlines())}
 
 game = records['games/Launcher Test (USA).iso']
