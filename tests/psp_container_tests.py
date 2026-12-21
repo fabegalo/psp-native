@@ -108,6 +108,7 @@ class Containers(unittest.TestCase):
             tool.write_bytes(b'non-executable fixture')
             pin = psp.sha_file(tool)
             config = tools / 'pspdecrypt.json'
+            host = os.name
             with patch.object(psp, 'user_data', return_value=user), patch.object(psp, 'DECRYPT_TOOL_SHA256', pin), \
                     patch.object(psp.os, 'name', 'nt'), patch.dict(os.environ, {}, clear=False):
                 os.environ.pop('PSP_NATIVE_DECRYPT_TOOL', None)
@@ -121,8 +122,10 @@ class Containers(unittest.TestCase):
                 self.assertIsNone(psp.decryption_tool())
                 psp.write_json(config, dict(folder=tool.parent.name, sha256=pin))
                 self.assertEqual(psp.decryption_tool(), tool)
-                # An explicit host setting takes precedence, even when it is wrong.
-                with patch.dict(os.environ, PSP_NATIVE_DECRYPT_TOOL=str(Path(tmp) / 'missing.exe')):
+                # An explicit setting takes precedence, even when it is wrong, on every host; a host whose
+                # os.name is patched to 'nt' cannot construct a new Path.
+                with patch.object(psp.os, 'name', host), \
+                        patch.dict(os.environ, PSP_NATIVE_DECRYPT_TOOL=str(tools / 'missing.exe')):
                     with self.assertRaisesRegex(ValueError, 'verified pspdecrypt'):
                         psp.decryption_tool()
                 tool.write_bytes(b'changed')
