@@ -165,6 +165,20 @@ private:
         const std::uint8_t* direct{};  // live view covering every texel, or null
         unsigned palette_size{};  // decoded CLUT entries when the primitive was set up
         const unsigned* palette{};  // the colors decoded for that setup
+        // Mip levels 1..max_level (TMODE bits 16-18), each with its own base, stride and size registers
+        // (0xA0+n, 0xA8+n, 0xB8+n); level 0 is the fields above.
+        struct Level {unsigned base{},width{},height{},row_bytes{};};
+        std::array<Level,8> levels{};
+        unsigned max_level{},level_mode{},min_filter{},mag_filter{};
+        bool clut_per_level{};  // TMODE bit 8: indexed levels above 0 select their own CLUT entries
+        float bias{};  // TEXLEVEL bits 16-23: signed level offset in sixteenths
+        float slope{};  // TEXLODSLOPE (0xD0), the 24-bit float used by the slope level mode
+        // Level choice depends on the screen-space texel step (mip levels, a level mode or a bias).
+        bool lod{};
+        TextureState level(unsigned n) const {
+            auto state=*this;const auto& l=levels[n];
+            state.base=l.base;state.width=l.width;state.height=l.height;state.row_bytes=l.row_bytes;state.direct=nullptr;return state;
+        }
     };
     ReadView texture_memory_;
     WriteView color_memory_,depth_memory_;
@@ -417,6 +431,11 @@ private:
     unsigned texture(const TextureState& state,float u,float v,bool linear) const;
     PSP_NATIVE_FORCEINLINE unsigned texel(const TextureState& state,unsigned row,unsigned x) const;
     unsigned shade(const TextureState& state,unsigned color,float u,float v,bool linear) const;
+    // Texture function of a sampled texel with the primitive color.
+    PSP_NATIVE_FORCEINLINE unsigned combine(const TextureState& state,unsigned color,unsigned tex) const;
+    // Chooses the filter and mip level(s) from `step`, the largest level-0 texel change per screen pixel, or in
+    // slope mode from the pixel's clip-space `w` (1 in through mode).
+    unsigned shade_lod(const TextureState& state,unsigned color,float u,float v,float step,float w) const;
     [[noreturn]] void unsupported(const std::string& reason) const;
     // unsupported() for live draws; a deferred draw reports its own register copies instead of the live state.
     [[noreturn]] void fail(const DrawContext& c,const std::string& reason) const;

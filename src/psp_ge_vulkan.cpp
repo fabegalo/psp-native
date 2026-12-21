@@ -213,7 +213,7 @@ bool GeServices::compute_batch(std::vector<RasterJob>& jobs,RasterCounters& coun
         const auto& texture=draw.texture;
         U tex=0,clut=0;
         if(textured){
-            if(!texture.direct||texture.invalid||texture.format>5||
+            if(!texture.direct||texture.invalid||texture.lod||texture.format>5||
                 texture.function>4||((r[0xc6]^(r[0xc6]>>8))&1))return false;
             tex=snapshot(texture.direct,draw.texture_bytes);
             if(!tex)return false;

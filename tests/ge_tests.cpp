@@ -169,6 +169,39 @@ int main(){try{
         require(memory.device_load32(0x04000000+16)==0x0badf00d&&memory.device_load32(0x04000000+2048)==0x0badf00d&&memory.device_load16(0x04600000+0x40000+8)==0x1234);
         cursor=list;command(0x9d,512);command(0x9f,512);command(15,0);command(12,0);submit();
     }
+    {   // Mip levels (TMODE bits 16-18) have their own base, stride and size registers. Two texels per pixel sample
+        // level 1 and four the last level; a minifying filter without mip selection keeps level 0. TEXLEVEL bits
+        // 16-23 offset the level in sixteenths, constant mode (1) uses that offset alone, and mip-linear filters
+        // blend the two levels in sixteenths.
+        constexpr unsigned mips=0x08906000;const unsigned level_colors[3]={0x0000ff,0x00ff00,0xff0000};
+        for(unsigned level=0;level<3;++level)for(unsigned i=0;i<16;++i)memory.store32(mips+level*64+4*i,0xff000000|level_colors[level]);
+        memory.dcache_range(mips,192,true,false);
+        auto setup=[&](unsigned filter,unsigned level_mode){
+            cursor=list;command(1,vertices&0xffffff);command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0x15,0);command(0x16,7|(7<<10));command(0xd4,0);command(0xd5,7|(7<<10));
+            command(0x17,0);command(0x1d,0);command(0x1f,0);command(0x21,0);command(0x22,0);command(0x23,0);command(0x24,0);command(0x27,0);command(0x28,0);
+            command(0x1e,1);command(0xc3,3);command(0xc5,0);command(0xc7,0x101);command(0xc9,0x103);
+            for(unsigned level=0;level<3;++level){command(0xa0+level,(mips+level*64)&0xffffff);command(0xa8+level,0x080004);command(0xb8+level,(2-level)|((2-level)<<8));}
+            command(0xc2,2<<16);command(0xc6,filter);command(0xc8,level_mode);
+        };
+        auto sprite=[&](unsigned span,unsigned filter,unsigned level_mode){
+            for(unsigned i=0;i<2;++i){memory.store16(vertices+16*i,i*span);memory.store16(vertices+16*i+2,i*span);memory.store32(vertices+16*i+4,0xffffffff);memory.store16(vertices+16*i+8,i*2);memory.store16(vertices+16*i+10,i*2);memory.store16(vertices+16*i+12,0);}
+            setup(filter,level_mode);command(0x12,0x80011e);command(4,(6<<16)|2);command(15,0);command(12,0);submit();
+            return memory.device_load32(0x04000000)&0xffffff;  // alpha holds the stencil
+        };
+        require(sprite(4,4,0)==level_colors[1]&&sprite(8,4,0)==level_colors[2]&&sprite(4,0,0)==level_colors[0]&&sprite(1,4,0)==level_colors[0]);
+        require(sprite(4,4,0xf00000)==level_colors[0]&&sprite(4,4,1)==level_colors[0]&&sprite(1,4,(32<<16)|1)==level_colors[2]);
+        require(sprite(4,6,(24<<16)|1)==0x7f7f00&&sprite(4,4,(24<<16)|1)==level_colors[2]&&sprite(4,4,(20<<16)|1)==level_colors[1]);
+        // Slope mode (2) takes log2 of TEXLODSLOPE times the pixel's w, 1 in through mode, whatever the texel step.
+        auto slope=[&](float value){cursor=list;fp(0xd0,value);command(15,0);command(12,0);submit();};
+        slope(4);require(sprite(1,4,2)==level_colors[2]&&sprite(1,4,(0xf0<<16)|2)==level_colors[1]);
+        slope(2);require(sprite(8,4,2)==level_colors[1]);slope(0.5f);require(sprite(8,4,2)==level_colors[0]);
+        // A through-mode triangle with the same step: u and v grow by two texels per pixel.
+        const unsigned corners[3][2]={{0,0},{4,0},{0,4}};
+        for(unsigned i=0;i<3;++i){memory.store16(vertices+16*i,corners[i][0]*2);memory.store16(vertices+16*i+2,corners[i][1]*2);memory.store32(vertices+16*i+4,0xffffffff);memory.store16(vertices+16*i+8,corners[i][0]);memory.store16(vertices+16*i+10,corners[i][1]);memory.store16(vertices+16*i+12,0);}
+        setup(4,0);command(0x12,0x80011e);command(4,(3<<16)|3);command(15,0);command(12,0);submit();
+        require((memory.device_load32(0x04000000)&0xffffff)==level_colors[1]);
+        cursor=list;command(0xc2,0);command(0xc8,0);command(0xc6,0);command(0xc7,0);command(0x1e,0);command(15,0);command(12,0);submit();
+    }
     constexpr unsigned protected_target=0x08908000;
     memory.device_store32(protected_target,0x12345678);memory.protect_executable(protected_target,64);
     for(unsigned i=0;i<2;++i){memory.store32(vertices+i*12,0xffffffff);memory.store16(vertices+i*12+4,i*2);memory.store16(vertices+i*12+6,i*2);memory.store16(vertices+i*12+8,0);}

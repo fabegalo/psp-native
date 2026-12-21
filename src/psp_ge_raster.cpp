@@ -60,13 +60,15 @@ void GeServices::prepare_raster_memory() {
     if(!uses_texture())return;
     parallel_raster_=false;
     const auto texture_width=1u<<(registers_[0xb8]&15),texture_height=1u<<((registers_[0xb8]>>8)&15),stride=registers_[0xa8]&0x7ff,format=registers_[0xc3]&15;
-    if(texture_width>512||texture_height>512||!stride||format>7||(registers_[0xc2]&0xff0000)||(registers_[0xc9]&7)>4)return;
+    if(texture_width>512||texture_height>512||!stride||format>7||(registers_[0xc2]&0xf80000)||(registers_[0xc9]&7)>4)return;
+    // Mip levels have their own memory: they are read through checked device loads, without a direct view.
+    const bool levels=registers_[0xc2]&0x70000;
     const unsigned bits=format<=2?16:format==3?32:format==4?4:format==5?8:format==6?16:32,row_bytes=(stride*bits+7)/8;
     const unsigned last_byte=(texture_width*bits+7)/8-1,last_row=texture_height-1;
     std::uint64_t length=std::uint64_t(last_row)*row_bytes+last_byte+1;
     if(registers_[0xc2]&1){if(row_bytes<16||(row_bytes&15))return;length=std::uint64_t(last_row/8)*(row_bytes/16)*128+(last_byte/16)*128+(last_row&7)*16+(last_byte&15)+1;}
     const auto address=psprecomp::GuestMemory::canonical((registers_[0xa0]&0xfffff0)|((registers_[0xa8]&0xff0000)<<8));
-    if(length<=UINT32_MAX)if(const auto* p=std::as_const(memory).raw_pointer(address|0x40000000u,static_cast<unsigned>(length)))texture_memory_={p,address,static_cast<unsigned>(length)};
+    if(!levels&&length<=UINT32_MAX)if(const auto* p=std::as_const(memory).raw_pointer(address|0x40000000u,static_cast<unsigned>(length)))texture_memory_={p,address,static_cast<unsigned>(length)};
     parallel_raster_=independent&&texture_memory_.bytes;
     if(format<4)return;
     const auto palette_format=registers_[0xc5]&3;
@@ -249,9 +251,19 @@ GeServices::TextureState GeServices::texture_state() const {
     const auto size=registers_[0xb8],stride=registers_[0xa8]&0x7ff;
     s.width=1u<<(size&15);s.height=1u<<((size>>8)&15);s.format=registers_[0xc3]&15;
     // Checked lazily per texel, so primitives without textured pixels keep their previous behavior.
-    s.invalid=s.width>512||s.height>512||!stride||s.format>7||(registers_[0xc2]&0xff0000);
+    s.invalid=s.width>512||s.height>512||!stride||s.format>7||(registers_[0xc2]&0xf80000);
     s.base=(registers_[0xa0]&0xfffff0)|((registers_[0xa8]&0xff0000)<<8);
     s.bits=s.format<=2?16:s.format==3?32:s.format==4?4:s.format==5?8:s.format==6?16:32;s.row_bytes=(stride*s.bits+7)/8;
+    s.max_level=(registers_[0xc2]>>16)&7;s.level_mode=registers_[0xc8]&3;s.bias=float(std::int8_t(registers_[0xc8]>>16))/16;
+    s.min_filter=registers_[0xc6]&7;s.mag_filter=(registers_[0xc6]>>8)&7;s.lod=s.max_level||(registers_[0xc8]&0xff0003);
+    s.clut_per_level=s.format>=4&&(registers_[0xc2]&0x100);s.slope=std::bit_cast<float>(registers_[0xd0]<<8);
+    s.levels[0]={s.base,s.width,s.height,s.row_bytes};
+    for(unsigned n=1;n<=s.max_level;++n){
+        const auto level_size=registers_[0xb8+n],level_stride=registers_[0xa8+n]&0x7ff;
+        auto& l=s.levels[n];l.base=(registers_[0xa0+n]&0xfffff0)|((registers_[0xa8+n]&0xff0000)<<8);
+        l.width=1u<<(level_size&15);l.height=1u<<((level_size>>8)&15);l.row_bytes=(level_stride*s.bits+7)/8;
+        if(l.width>512||l.height>512||!level_stride)s.invalid=true;
+    }
     s.swizzle=registers_[0xc2]&1;s.clamp_u=registers_[0xc7]&1;s.clamp_v=registers_[0xc7]&0x100;
     s.mode=registers_[0xc5];s.palette_format=s.mode&3;s.palette_bytes=s.palette_format==3?4:2;
     s.function=registers_[0xc9]&7;s.rgba=registers_[0xc9]&0x100;s.scale=(registers_[0xc9]&0x10000)?2:1;s.environment=registers_[0xca];
@@ -326,7 +338,38 @@ unsigned GeServices::texture(const TextureState& s,float u,float v,bool linear) 
     return bilinear_rgba(t0,t1,t2,t3,fx,fy);
 }
 unsigned GeServices::shade(const TextureState& s,unsigned color,float u,float v,bool linear) const {
-    const auto tex=texture(s,u,v,linear),function=s.function;
+    return combine(s,color,texture(s,u,v,linear));
+}
+unsigned GeServices::shade_lod(const TextureState& s,unsigned color,float u,float v,float step,float w) const {
+    // sceGuTexLevelMode: mode 0 derives the level from the texel step, 1 uses the offset alone, 2 (slope, with
+    // sceGuTexSlope) from the slope times the pixel's w. The level is the base-2 logarithm of that plus the
+    // offset; a positive level minifies. Mode 3 is undefined.
+    if(s.level_mode==3)unsupported("GE texture level mode 3 is undefined");
+    const float detail=(s.level_mode==1?0.0f:std::log2(s.level_mode==2?s.slope*w:step))+s.bias;
+    if(!(detail>0))return shade(s,color,u,v,s.mag_filter&1);
+    const unsigned filter=s.min_filter;const bool linear=filter&1;
+    // A minifying filter without mip selection (0/1) samples level 0.
+    if(!(filter&4)||!s.max_level)return shade(s,color,u,v,linear);
+    // Mip-linear filters (6/7) blend the two nearest levels in sixteenths; mip-nearest (4/5) takes the closer.
+    unsigned level,fraction=0;
+    if(detail>=float(s.max_level))level=s.max_level;
+    else{level=unsigned(detail);fraction=unsigned((detail-float(level))*16);if(!(filter&2)){if(fraction>=8)++level;fraction=0;}}
+    auto sample=[&](unsigned n){
+        if(!n)return texture(s,u,v,linear);
+        if(s.clut_per_level)unsupported("GE per-level CLUT selection requires implementation");
+        const auto state=s.level(n);
+        return texture(state,u*float(state.width)/float(s.width),v*float(state.height)/float(s.height),linear);
+    };
+    unsigned tex=sample(level);
+    if(fraction){
+        const auto next=sample(level+1);unsigned blended=0;
+        for(unsigned shift=0;shift<32;shift+=8)blended|=((((tex>>shift)&255)*(16-fraction)+((next>>shift)&255)*fraction)/16)<<shift;
+        tex=blended;
+    }
+    return combine(s,color,tex);
+}
+unsigned GeServices::combine(const TextureState& s,unsigned color,unsigned tex) const {
+    const auto function=s.function;
     if(function>4)unsupported("Unsupported GE texture function");
     unsigned output=0;const bool rgba=s.rgba;
     if(function==3&&s.scale==1)return rgba?tex:(tex&0xffffff)|(color&0xff000000);
@@ -378,11 +421,12 @@ void GeServices::rectangles(unsigned count) {
         const int y0=std::max(std::max(0,int(std::ceil(std::min(a.y,b.y)-0.5f))),std::max(int((clip1>>10)&1023),int((region1>>10)&1023)));
         const int x1=std::min(std::min(int(width),int(std::ceil(std::max(a.x,b.x)-0.5f))),std::min(int((clip2&1023)+1),int((region2&1023)+1)));
         const int y1=std::min(std::min(1024,int(std::ceil(std::max(a.y,b.y)-0.5f))),std::min(int(((clip2>>10)&1023)+1),int(((region2>>10)&1023)+1)));
-        const bool minifying=std::abs((b.u-a.u)/(b.x-a.x))>1||std::abs((b.v-a.v)/(b.y-a.y))>1;
-        // With a single level both mip samples are level zero.
-        auto filter=(registers_[0xc6]>>(minifying?0:8))&7;
-        if(minifying&&(filter&4)&&!(registers_[0xc2]&0xff0000))filter&=1;
-        if(textured&&filter>1)throw psprecomp::Error("GE mipmapped rectangle filtering requires implementation");
+        const float step=std::max(std::abs((b.u-a.u)/(b.x-a.x)),std::abs((b.v-a.v)/(b.y-a.y)));
+        // With a single level both mip samples are level zero; with mip levels, a level mode or a bias shade_lod chooses.
+        auto filter=(registers_[0xc6]>>(step>1?0:8))&7;
+        if(step>1&&(filter&4)&&!(registers_[0xc2]&0x70000))filter&=1;
+        const bool lod=textured&&textures.lod;
+        if(textured&&((!lod&&filter>1)||(registers_[0xc6]&6)==2||((registers_[0xc6]>>8)&7)>1))throw psprecomp::Error("GE rectangle texture filter is undefined");
         // u depends only on the column and v only on the row: evaluate each expression once, unchanged.
         // Batched sprites keep their columns here until the batch rasterizes; jobs index it through a captured pointer.
         static thread_local std::array<std::vector<float>,2> column_arenas;auto& column_arena=column_arenas[arena_];if(batch_.empty())column_arena.clear();
@@ -394,7 +438,8 @@ void GeServices::rectangles(unsigned count) {
             const float v=textured?a.v+(y+0.5f-a.y)*(b.v-a.v)/(b.y-a.y):0;
             for(int x=x0;x<x1;++x) {
                 unsigned color=b.color;
-                if(textured)color=shade(textures,color,(*columns)[first_column+(x-x0)],v,filter==1);
+                if(lod)color=shade_lod(textures,color,(*columns)[first_column+(x-x0)],v,step,1.0f);  // through mode: w is 1
+                else if(textured)color=shade(textures,color,(*columns)[first_column+(x-x0)],v,filter==1);
                 (this->*pixel)(fragments,counts,x,y,b.z,color,255);
             }
         }

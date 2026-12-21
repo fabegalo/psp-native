@@ -16,8 +16,9 @@ namespace {
 using Channels=std::array<float,4>;
 // At max level zero both mip samples coincide. Bit zero still selects
 // nearest vs linear within that level. Modes 2 and 3 are reserved.
-bool supported_filter(unsigned filter,unsigned mode){
-    return (filter&6)!=2&&(!(filter&4)||!(mode&0xff0000))&&((filter>>8)&7)<=1;
+// Min filters 2 and 3 are undefined; magnification has no mip selection.
+bool supported_filter(unsigned filter){
+    return (filter&6)!=2&&((filter>>8)&7)<=1;
 }
 inline unsigned vertex_color(const Channels& c){
     unsigned result=0;
@@ -199,7 +200,7 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
             // Pairwise min/max: MSVC sends initializer lists through its vectorized dispatcher, per triangle.
             const int x0=std::max(min_x,int(std::ceil((std::min(a.x,std::min(b.x,d.x))-8)/16.0))),y0=std::max(min_y,int(std::ceil((std::min(a.y,std::min(b.y,d.y))-8)/16.0)));
             const int x1=std::min(max_x,int(std::ceil((std::max(a.x,std::max(b.x,d.x))-8)/16.0))),y1=std::min(max_y,int(std::ceil((std::max(a.y,std::max(b.y,d.y))-8)/16.0)));
-            const auto filter=r[0xc6];if(textured&&!supported_filter(filter,r[0xc2]))fail(c,"GE mipmapped triangle filtering requires implementation");
+            const auto filter=r[0xc6];if(textured&&!supported_filter(filter))fail(c,"GE triangle texture filter is undefined");
             if(x0>=x1||y0>=y1)continue;
             out.push_back({a,b,d,area,{x0,y0,x1,y1},v2.color,v2.secondary});if(rows)rows->push_back(packed_rows(y0,y1));bounds.work+=std::uint64_t(x1-x0)*(y1-y0);
             bounds.x0=std::min(bounds.x0,x0);bounds.y0=std::min(bounds.y0,y0);bounds.x1=std::max(bounds.x1,x1);bounds.y1=std::max(bounds.y1,y1);
@@ -464,7 +465,8 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
     const bool gouraud=!clear&&(registers_[0x50]&1),secondary_color=lighting&&(registers_[0x5e]&1);
     const float near_z=float(registers_[0xd6]&0xffff),far_z=float(registers_[0xd7]&0xffff);
     const unsigned filter=registers_[0xc6],multiplier=textured&&(registers_[0xc9]&0x10000)?2:1;
-    const bool derivatives=textured&&((filter^(filter>>8))&1);
+    const bool lod=textured&&((registers_[0xc2]&0x70000)||(registers_[0xc8]&0xff0003));
+    const bool derivatives=textured&&(lod||((filter^(filter>>8))&1));
     const std::pair<float,float> behind_q{float((1u<<(registers_[0xb8]&15))-1),float((1u<<((registers_[0xb8]>>8)&15))-1)};
     // Rasterizes triangles [first_triangle, last_triangle) of `arena` (clamped to the ones it holds when the job runs).
     auto body=[&](const std::vector<RasterTriangle>* arena,const std::vector<std::uint32_t>* arena_rows,std::size_t first_triangle,std::size_t last_triangle){
@@ -546,14 +548,15 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
                         const auto [u,v]=uv(w0,w1,w2);
 #endif
                         bool linear=(filter&1)!=0;
-                        // Derivatives cannot change the sampler when min/mag filters agree.
+                        // Derivatives cannot change the sampler when min/mag filters agree and no level is chosen.
                         if(derivatives){
                             const auto [ux,vx]=uv(w0+ux0,w1+ux1,w2+ux2);
                             const auto [uy,vy]=uv(w0+uy0,w1+uy1,w2+uy2);
-                            const bool minifying=std::max(std::max(std::max(std::abs(ux-u),std::abs(vx-v)),std::abs(uy-u)),std::abs(vy-v))>1;
-                            linear=((filter>>(minifying?0:8))&1)!=0;
+                            const float step=std::max(std::max(std::max(std::abs(ux-u),std::abs(vx-v)),std::abs(uy-u)),std::abs(vy-v));
+                            if(lod){const double invw=w0*a.invw+w1*b.invw+w2*c.invw;color=shade_lod(textures,color,u,v,step,invw>0?float(1/invw):1.0f);}
+                            else color=shade(textures,color,u,v,((filter>>(step>1?0:8))&1)!=0);
                         }
-                        color=shade(textures,color,u,v,linear);
+                        else color=shade(textures,color,u,v,linear);
                     }
                     if(secondary_color) {
                         unsigned result=color&0xff000000;
@@ -617,7 +620,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
         build(live,carry_,type,count,index_kind?indices.data():nullptr,run,run_stride,index_kind?lowest:0,vertex_address_,*serial_scratch_,none,triangles,culled_triangles,&segments);
         if(!index_kind&&count)vertex_address_+=count*run_stride;
         if(segments.empty())return;
-        if(textured&&!supported_filter(filter,registers_[0xc2]))unsupported("GE mipmapped line filtering requires implementation");
+        if(textured&&!supported_filter(filter))unsupported("GE line texture filter is undefined");
         flush_raster();  // lines draw on this thread, after every earlier primitive
         const auto fragments=fragment_state();const auto textures=texture_state();RasterCounters counts{};
         for(const auto& line:segments)draw_line(line,fragments,textures,min_x,min_y,max_x,max_y,counts);
@@ -655,7 +658,7 @@ void GeServices::draw_line(const RasterLine& line,const FragmentState& fragments
     const bool fogged=!through&&(registers_[0x1f]&1),gouraud=registers_[0x50]&1,secondary_color=!through&&(registers_[0x17]&1)&&(registers_[0x5e]&1);
     const float near_z=float(registers_[0xd6]&0xffff),far_z=float(registers_[0xd7]&0xffff);
     const unsigned filter=registers_[0xc6],multiplier=textured&&(registers_[0xc9]&0x10000)?2:1;
-    const bool derivatives=textured&&((filter^(filter>>8))&1);
+    const bool derivatives=textured&&(textures.lod||((filter^(filter>>8))&1));
     const std::pair<float,float> behind_q{float((1u<<(registers_[0xb8]&15))-1),float((1u<<((registers_[0xb8]>>8)&15))-1)};
     // A boundary point (|ox|+|oy|==8) is inside only on the negative side of the minor axis.
     auto inside=[&](std::int64_t x,std::int64_t y,int px,int py){
@@ -703,9 +706,12 @@ void GeServices::draw_line(const RasterLine& line,const FragmentState& fragments
             const auto step=std::clamp<std::int64_t>(std::llround(t*double(steps)),0,steps);
             if(textured){
                 const auto [u,v]=through?uv(double(step)/double(steps1)):uv(t);
-                bool linear=(filter&1)!=0;
-                if(derivatives){const auto [un,vn]=uv(t+16.0/double(length));linear=((filter>>(std::max(std::abs(un-u),std::abs(vn-v))>1?0:8))&1)!=0;}
-                color=shade(textures,color,u,v,linear);
+                if(derivatives){
+                    const auto [un,vn]=uv(t+16.0/double(length));const float step=std::max(std::abs(un-u),std::abs(vn-v));
+                    const double invw=s.invw+(e.invw-s.invw)*t;
+                    color=textures.lod?shade_lod(textures,color,u,v,step,invw>0?float(1/invw):1.0f):shade(textures,color,u,v,((filter>>(step>1?0:8))&1)!=0);
+                }
+                else color=shade(textures,color,u,v,(filter&1)!=0);
             }
             if(secondary_color){
                 unsigned result=color&0xff000000;
