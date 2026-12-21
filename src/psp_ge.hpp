@@ -167,7 +167,7 @@ private:
         const unsigned* palette{};  // the colors decoded for that setup
         // Mip levels 1..max_level (TMODE bits 16-18), each with its own base, stride and size registers
         // (0xA0+n, 0xA8+n, 0xB8+n); level 0 is the fields above.
-        struct Level {unsigned base{},width{},height{},row_bytes{};};
+        struct Level {unsigned base{},width{},height{},row_bytes{};const std::uint8_t* direct{};};
         std::array<Level,8> levels{};
         unsigned max_level{},level_mode{},min_filter{},mag_filter{};
         bool clut_per_level{};  // TMODE bit 8: indexed levels above 0 select their own CLUT entries
@@ -177,7 +177,7 @@ private:
         bool lod{};
         TextureState level(unsigned n) const {
             auto state=*this;const auto& l=levels[n];
-            state.base=l.base;state.width=l.width;state.height=l.height;state.row_bytes=l.row_bytes;state.direct=nullptr;return state;
+            state.base=l.base;state.width=l.width;state.height=l.height;state.row_bytes=l.row_bytes;state.direct=l.direct;return state;
         }
     };
     ReadView texture_memory_;

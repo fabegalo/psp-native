@@ -279,6 +279,36 @@ std::vector<std::uint8_t> sampled_rows(unsigned lanes,std::uint64_t& parallel,st
     parallel=ge.parallel_pixels;feedback=ge.pixels-ge.parallel_pixels;
     const auto& bytes=memory.vram_bytes();return {bytes.begin(),bytes.begin()+272*row};
 }
+// Mipmapped passes: one view spans the levels (here VRAM rows 200-247), so trilinear minification elsewhere runs on
+// the lanes, while a pass drawing over its smallest level stays serial.
+std::vector<std::uint8_t> mipmapped(unsigned lanes,std::uint64_t& parallel,std::uint64_t& feedback,bool threaded=false){
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
+    auto& memory=runtime.memory();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,true,lanes,threaded);
+    constexpr unsigned list=0x08900000,vertices=0x08901000,vram=0x04000000,row=512*4,level0=vram+232*row,level1=level0+64*64*4,level2=vram+200*row+256*4;
+    for(unsigned y=0;y<272;++y)for(unsigned x=0;x<512;++x)memory.device_store32(vram+y*row+x*4,0xff000000u|((x^y)*0x010203u&0xffffff));
+    for(unsigned y=0;y<64;++y)for(unsigned x=0;x<64;++x)memory.device_store32(level0+(y*64+x)*4,0xff000000u|((x*4)<<16)|((y*4)<<8));
+    for(unsigned y=0;y<32;++y)for(unsigned x=0;x<32;++x)memory.device_store32(level1+(y*32+x)*4,0xff0000ffu|((x*8)<<8));
+    unsigned cursor=list,vertex=vertices;auto command=[&](unsigned op,unsigned value){memory.store32(cursor,(op<<24)|(value&0xffffff));cursor+=4;};
+    auto quad=[&](unsigned x0,unsigned y0,unsigned x1,unsigned y1,unsigned u1,unsigned v1){
+        command(1,vertex&0xffffff);
+        for(const auto& [x,y,u,v]:{std::array{x0,y0,0u,0u},std::array{x1,y0,u1,0u},std::array{x0,y1,0u,v1},std::array{x1,y0,u1,0u},std::array{x1,y1,u1,v1},std::array{x0,y1,0u,v1}}){
+            memory.store16(vertex,u);memory.store16(vertex+2,v);memory.store32(vertex+4,0xffffffff);memory.store16(vertex+8,x);memory.store16(vertex+10,y);memory.store16(vertex+12,0);vertex+=16;
+        }
+        command(4,(3<<16)|6);
+    };
+    command(0x10,0x080000);command(0x12,0x80011e);command(0x15,0);command(0x16,511|(271<<10));command(0x9c,0);command(0x9d,512);command(0xd2,3);command(0xd4,0);command(0xd5,511|(271<<10));
+    command(0x1e,1);command(0xc3,3);command(0xc7,0);command(0xc9,0x103);command(0xc2,2<<16);command(0xc6,0x107);command(0xc8,0);
+    command(0xa0,level0&0xffffff);command(0xa8,0x040040);command(0xb8,0x0606);command(0xa1,level1&0xffffff);command(0xa9,0x040020);command(0xb9,0x0505);
+    command(0xa2,level2&0xffffff);command(0xaa,0x040200);command(0xba,0x0404);
+    quad(0,0,40,40,64,64);quad(64,0,88,24,64,64);quad(128,0,176,48,192,192);  // steps 1.6, 2.7 and 4 texels per pixel
+    quad(240,192,300,240,64,64);  // feedback: draws over level 2
+    command(15,0);command(12,0);
+    memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,vertex-vertices,true,false);
+    auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
+    runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);require(!runtime.stopped());if(threaded)ge.drain();else while(ge.busy())ge.pump();
+    parallel=ge.parallel_pixels;feedback=ge.pixels-ge.parallel_pixels;
+    const auto& bytes=memory.vram_bytes();return {bytes.begin(),bytes.begin()+272*row};
+}
 std::vector<std::uint8_t> batch_hazards(unsigned lanes,std::uint64_t& parallel,bool threaded=false){
     psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
     auto& memory=runtime.memory();pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,true,lanes,threaded);
@@ -519,6 +549,9 @@ int main(){try{
      for(const unsigned lanes:{2u,4u,8u})for(const bool threaded:{false,true}){
          require(sampled_rows(lanes,parallel,feedback,threaded)==serial&&parallel==2*256*64+128*64&&feedback==100*40+64*32);
      }}
+    {std::uint64_t parallel{},feedback{};const auto serial=mipmapped(1,parallel,feedback);require(parallel==0&&feedback==40*40+24*24+48*48+60*48);
+     for(const unsigned lanes:{2u,4u,8u})for(const bool threaded:{false,true})
+         require(mipmapped(lanes,parallel,feedback,threaded)==serial&&parallel==40*40+24*24+48*48&&feedback==60*48);}
     {const auto serial=palette_versions(1,false);for(const unsigned lanes:{2u,4u,8u})require(palette_versions(lanes,true)==serial);}
     abandoned_work();
     // Claimed chunks cover each row once, also when lanes wake after the caller already finished a job.

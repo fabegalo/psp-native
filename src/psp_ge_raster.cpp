@@ -16,6 +16,14 @@
 
 namespace pspnative {
 namespace {
+// Bytes from a texture level's base to the byte after its last texel, or 0 for a swizzled stride that is not a
+// whole number of 16-byte block columns.
+std::uint64_t texture_extent(unsigned width,unsigned height,unsigned row_bytes,unsigned bits,bool swizzle){
+    const unsigned last_byte=(width*bits+7)/8-1,last_row=height-1;
+    if(!swizzle)return std::uint64_t(last_row)*row_bytes+last_byte+1;
+    if(row_bytes<16||(row_bytes&15))return 0;
+    return std::uint64_t(last_row/8)*(row_bytes/16)*128+(last_byte/16)*128+(last_row&7)*16+(last_byte&15)+1;
+}
 // `width` bytes every `stride` bytes, `rows` times from `start`: the rows of a framebuffer or texture rectangle.
 struct Strided {std::uintptr_t start{};std::size_t stride{},width{},rows{};};
 // True when two such areas with one stride share no byte. In address space cut into rows of `stride` bytes, each
@@ -61,14 +69,20 @@ void GeServices::prepare_raster_memory() {
     parallel_raster_=false;
     const auto texture_width=1u<<(registers_[0xb8]&15),texture_height=1u<<((registers_[0xb8]>>8)&15),stride=registers_[0xa8]&0x7ff,format=registers_[0xc3]&15;
     if(texture_width>512||texture_height>512||!stride||format>7||(registers_[0xc2]&0xf80000)||(registers_[0xc9]&7)>4)return;
-    // Mip levels have their own memory: they are read through checked device loads, without a direct view.
-    const bool levels=registers_[0xc2]&0x70000;
-    const unsigned bits=format<=2?16:format==3?32:format==4?4:format==5?8:format==6?16:32,row_bytes=(stride*bits+7)/8;
-    const unsigned last_byte=(texture_width*bits+7)/8-1,last_row=texture_height-1;
-    std::uint64_t length=std::uint64_t(last_row)*row_bytes+last_byte+1;
-    if(registers_[0xc2]&1){if(row_bytes<16||(row_bytes&15))return;length=std::uint64_t(last_row/8)*(row_bytes/16)*128+(last_byte/16)*128+(last_row&7)*16+(last_byte&15)+1;}
-    const auto address=psprecomp::GuestMemory::canonical((registers_[0xa0]&0xfffff0)|((registers_[0xa8]&0xff0000)<<8));
-    if(!levels&&length<=UINT32_MAX)if(const auto* p=std::as_const(memory).raw_pointer(address|0x40000000u,static_cast<unsigned>(length)))texture_memory_={p,address,static_cast<unsigned>(length)};
+    const unsigned bits=format<=2?16:format==3?32:format==4?4:format==5?8:format==6?16:32;
+    // One view spans every mip level, from the lowest base to the end of the highest level; texture_state points
+    // each level into it. A level that does not fit a view leaves the texture to checked device loads.
+    std::uint64_t first=UINT64_MAX,end=0;
+    for(unsigned n=0;n<=((registers_[0xc2]>>16)&7);++n){
+        const auto level_size=registers_[0xb8+n],level_stride=registers_[0xa8+n]&0x7ff;
+        const unsigned width=1u<<(level_size&15),height=1u<<((level_size>>8)&15);
+        if(width>512||height>512||!level_stride)return;
+        const auto extent=texture_extent(width,height,(level_stride*bits+7)/8,bits,registers_[0xc2]&1);if(!extent)return;
+        const std::uint64_t base=psprecomp::GuestMemory::canonical((registers_[0xa0+n]&0xfffff0)|((registers_[0xa8+n]&0xff0000)<<8));
+        first=std::min(first,base);end=std::max(end,base+extent);
+    }
+    const auto address=static_cast<unsigned>(first);const auto length=end-first;
+    if(length<=UINT32_MAX)if(const auto* p=std::as_const(memory).raw_pointer(address|0x40000000u,static_cast<unsigned>(length)))texture_memory_={p,address,static_cast<unsigned>(length)};
     parallel_raster_=independent&&texture_memory_.bytes;
     if(format<4)return;
     const auto palette_format=registers_[0xc5]&3;
@@ -100,7 +114,8 @@ GeServices::Span GeServices::depth_span(int first,int last,int left,int right) c
     return {base+((offset+begin)&~mask),base+((offset+end+mask)&~mask)};
 }
 std::optional<GeServices::Span> GeServices::texture_rows(float low,float high)const{
-    if(!texture_memory_.bytes||!(low>=-1048576.0f&&high<=1048576.0f&&low<=high))return std::nullopt;
+    // Mip levels sample other memory than level 0's rows: their draws keep the whole view.
+    if(!texture_memory_.bytes||(registers_[0xc2]&0x70000)||!(low>=-1048576.0f&&high<=1048576.0f&&low<=high))return std::nullopt;
     const unsigned height=1u<<((registers_[0xb8]>>8)&15),bits=std::array<unsigned,8>{16,16,16,32,4,8,16,32}[registers_[0xc3]&7];
     const unsigned row_bytes=((registers_[0xa8]&0x7ff)*bits+7)/8;
     // Nearest sampling reads row floor(v), bilinear rows floor(v-0.5) and the next; one more row each way is margin.
@@ -130,7 +145,7 @@ bool GeServices::independent_rows(int first,int last,int left,int right,const Sp
             // lies in the columns [0, width) of the texture rows it reaches.
             const unsigned format=registers_[0xc3]&7,stride=registers_[0xa8]&0x7ff;
             const unsigned bits=std::array<unsigned,8>{16,16,16,32,4,8,16,32}[format];
-            if((registers_[0xc2]&1)||(stride*bits)%8)return false;
+            if((registers_[0xc2]&0x70001)||(stride*bits)%8)return false;
             const std::size_t row_bytes=stride*bits/8,texture_bytes=((std::size_t(1)<<(registers_[0xb8]&15))*bits+7)/8;
             const Strided read{texture.first,row_bytes,texture_bytes,(texture.last-texture.first+row_bytes-1)/row_bytes};
             const std::size_t bytes=(registers_[0xd2]&3)==3?4:2;
@@ -268,7 +283,15 @@ GeServices::TextureState GeServices::texture_state() const {
     s.mode=registers_[0xc5];s.palette_format=s.mode&3;s.palette_bytes=s.palette_format==3?4:2;
     s.function=registers_[0xc9]&7;s.rgba=registers_[0xc9]&0x100;s.scale=(registers_[0xc9]&0x10000)?2:1;s.environment=registers_[0xca];
     // prepare_raster_memory sizes the view to the last texel of this exact layout.
-    if(!s.invalid&&texture_memory_.bytes&&psprecomp::GuestMemory::canonical(s.base)==texture_memory_.address)s.direct=texture_memory_.bytes;
+    if(!s.invalid&&texture_memory_.bytes){
+        // The view was sized for these registers' levels; a base outside it (another layout) reads checked.
+        for(unsigned n=0;n<=s.max_level;++n){
+            auto& l=s.levels[n];const auto offset=std::uint64_t(psprecomp::GuestMemory::canonical(l.base))-texture_memory_.address;
+            const auto extent=texture_extent(l.width,l.height,l.row_bytes,s.bits,s.swizzle);
+            if(extent&&offset<=texture_memory_.size&&extent<=texture_memory_.size-offset)l.direct=texture_memory_.bytes+offset;
+        }
+        s.direct=s.levels[0].direct;
+    }
     s.palette_size=decoded_palette_size_;s.palette=decoded_palettes_.back().data();
     return s;
 }
