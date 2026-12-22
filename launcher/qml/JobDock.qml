@@ -75,7 +75,8 @@ Rectangle {
                 spacing: 3
                 Text {
                     width: parent.width
-                    text: (Launcher.jobMode === "play" ? qsTr("Session") : qsTr("Preparation")) + "  ·  " + Launcher.jobTitle
+                    text: (Launcher.jobMode === "play" ? qsTr("Session") : qsTr("Preparation"))
+                          + (Launcher.jobMode === "tools" ? "  ·  " + qsTr("Preparation tools") : "  ·  " + Launcher.jobTitle)
                     color: Theme.text
                     font.pixelSize: Theme.bodySize
                     font.weight: Font.DemiBold

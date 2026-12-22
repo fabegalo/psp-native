@@ -48,7 +48,12 @@ ApplicationWindow {
         }
         case "library-list": Launcher.libraryView = "list"; currentPage = 1; return true
         case "firmware": Launcher.libraryView = "grid"; currentPage = 2; return true
-        case "job": jobDock.expanded = true; showGame(Launcher.jobEntryId); return true
+        case "tools": currentPage = 0; toolsDialog.open(); return true
+        case "job":
+            toolsDialog.close()
+            jobDock.expanded = true
+            if (Launcher.jobEntryId.length > 0) showGame(Launcher.jobEntryId)
+            return true
         }
         const index = pageNames.indexOf(name)
         if (index >= 0) currentPage = index
@@ -66,6 +71,17 @@ ApplicationWindow {
         id: folderDialog
         title: qsTr("Add a folder to the library")
         onAccepted: Launcher.addFolder(selectedFolder)
+    }
+    ConfirmDialog {
+        id: toolsDialog
+        title: qsTr("Install the preparation tools?")
+        message: Qt.platform.os === "windows"
+                 ? qsTr("Downloads the compiler (about 900 MB) and, when it is missing, opens Microsoft's C++ Build Tools installer: several GB, with Microsoft's license and administrator permission.")
+                 : Qt.platform.os === "osx"
+                 ? qsTr("Opens Apple's installer for the Command Line Tools, with Apple's license, when they are missing. The rest is downloaded automatically.")
+                 : qsTr("Downloads the compiler (about 90 MB) and prepares it in your user folder. Nothing in the system changes and no password is needed.")
+        confirmText: qsTr("Install")
+        onConfirmed: Launcher.installTools()
     }
     ConfirmDialog {
         id: quitDialog
@@ -133,6 +149,7 @@ ApplicationWindow {
                     onNavigate: index => window.navigate(index)
                     onShowGame: id => window.showGame(id)
                     onRequestImport: fileDialog.open()
+                    onRequestTools: toolsDialog.open()
                 }
                 LibraryPage {
                     id: libraryPage
@@ -148,7 +165,7 @@ ApplicationWindow {
                 ModelsPage {}
                 ControlsPage {}
                 VideoAudioPage {}
-                DiagnosticsPage {}
+                DiagnosticsPage { onRequestTools: toolsDialog.open() }
                 SettingsPage {
                     onRequestFolder: folderDialog.open()
                 }

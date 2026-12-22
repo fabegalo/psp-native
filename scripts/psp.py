@@ -7,6 +7,7 @@ are never executed or used as build scripts.
 """
 import argparse
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 from compute_version import current as current_version  # VERSION in packages and CI, else computed -dev
@@ -211,15 +213,16 @@ def build_decryption_tool(archive=None):
     import tarfile
     import urllib.request
     pin = decryption_source()
+    private = linux_toolset()
     compilers = shutil.which('clang'), shutil.which('clang++')
-    if not all(compilers):
-        raise ValueError('Installing pspdecrypt 1.0 needs Clang; see Requirements in the README')
-    include, link = [], []
+    if not all(compilers) or sys.platform == 'darwin' and not apple_tools():
+        raise ValueError('Installing pspdecrypt 1.0 needs Clang; run "psp.py tools"')
+    include, link = [], ['-lz', '-lcrypto']
     if sys.platform == 'darwin':
-        brew = shutil.which('brew') or next((p for p in ('/opt/homebrew/bin/brew', '/usr/local/bin/brew') if Path(p).is_file()), None)
-        prefix = subprocess.run([brew, '--prefix', 'openssl@3'], capture_output=True, text=True).stdout.strip() if brew else ''
-        if prefix:
-            include, link = ['-I' + prefix + '/include'], ['-L' + prefix + '/lib']
+        # zlib comes with Apple's SDK; the few OpenSSL calls are provided over CommonCrypto.
+        include, link = ['-I' + str(ROOT / 'scripts/openssl_shim')], ['-lz']
+    elif private:
+        link = ['-l:libz.a', '-l:libcrypto.a']  # the program must not need this set's libraries at run time
     tools = user_data() / 'tools'
     target = tools / 'pspdecrypt-1.0'
     tools.mkdir(parents=True, exist_ok=True)
@@ -255,7 +258,7 @@ def build_decryption_tool(archive=None):
                 objects.append(name + '.o')
                 # The original targets have a signed char; ARM Linux does not.
                 compile_quietly([compilers[name.endswith('.cpp')], '-O3', '-fsigned-char', '-w', *include, '-c', name, '-o', name + '.o'], work)
-            compile_quietly([compilers[1], '-o', 'pspdecrypt', *objects, *link, '-lz', '-lcrypto'], work)
+            compile_quietly([compilers[1], '-o', 'pspdecrypt', *objects, *link], work)
             digest = sha_file(work / 'pspdecrypt')
             target.mkdir(exist_ok=True)
             (target / 'LICENSE.TXT').write_bytes(sources['LICENSE.TXT'])
@@ -273,7 +276,7 @@ def compile_quietly(command, work):
     result = subprocess.run(command, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     if result.returncode:
         print(result.stdout, flush=True)
-        raise ValueError('its compilation stopped; the OpenSSL 3 and zlib development files are required (see Requirements in the README)')
+        raise ValueError('its compilation stopped')
 
 
 def install_decryption_tool(archive=None):
@@ -462,16 +465,86 @@ def import_content(path, *, umd_digest=None):
 
 # ------------------------------------------------------------------ native toolchain
 
+@functools.lru_cache(maxsize=None)
+def linux_toolset():
+    """The pinned private compiler of a Linux package, installed on first use and put first on PATH; None elsewhere.
+    A source checkout keeps this system's Clang when there is one."""
+    if sys.platform != 'linux' or not (ROOT / 'package-manifest.json').is_file() and shutil.which('clang++'):
+        return None
+    import toolset
+    pin = json.loads((ROOT / 'release-tools.lock.json').read_text(encoding='utf-8'))[HOST]['toolset']
+    folder = toolset.ensure(pin, user_data() / 'tools', step, default_jobs(memory=available_memory()))
+    os.environ['PATH'] = str(folder / 'bin') + os.pathsep + os.environ.get('PATH', os.defpath)
+    return folder
+
+
+def apple_tools():
+    """Whether Apple's Command Line Tools (or Xcode) are selected; without them /usr/bin/clang++ only opens a dialog."""
+    selected = subprocess.run(['/usr/bin/xcode-select', '-p'], capture_output=True, text=True)
+    folder = Path(selected.stdout.strip() or '/nonexistent')
+    return selected.returncode == 0 and any((folder / name).is_file() for name in (
+        'usr/bin/clang++', 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++'))
+
+
+def install_apple_tools():
+    """Apple's own dialog installs its Command Line Tools and shows its license; this waits for it."""
+    step("Waiting for Apple's installer")
+    subprocess.run(['/usr/bin/xcode-select', '--install'], capture_output=True)
+    deadline = time.monotonic() + 2 * 3600
+    while not apple_tools():
+        if time.monotonic() > deadline:
+            raise ValueError("Apple's Command Line Tools were not installed")
+        time.sleep(3)
+
+
+def microsoft_tools():
+    """Whether a Visual Studio installation has the C++ tools for this computer."""
+    vswhere = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / 'Microsoft Visual Studio/Installer/vswhere.exe'
+    component = 'Microsoft.VisualStudio.Component.VC.Tools.' + ('ARM64' if HOST.endswith('arm64') else 'x86.x64')
+    return bool(shutil.which('cl') or vswhere.is_file() and subprocess.run(
+        [vswhere, '-latest', '-products', '*', '-requires', component, '-property', 'installationPath'],
+        capture_output=True, text=True, errors='replace').stdout.strip())
+
+
+def install_microsoft_tools():
+    step("Waiting for Microsoft's installer")
+    with tempfile.TemporaryDirectory(prefix='psp-native-') as folder:
+        run([Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe', '-NoProfile', '-NonInteractive',
+             '-ExecutionPolicy', 'Bypass', '-File', ROOT / 'scripts/install-build-tools.ps1', '-Folder', folder])
+    if not microsoft_tools():
+        raise ValueError('The Microsoft C++ Build Tools were not installed')
+
+
+def prepare_tools():
+    """Everything a preparation needs, installed now: the launcher's "Install tools"."""
+    missing = [name for name in ('cmake', 'ninja') if not shutil.which(name)]
+    if missing:
+        raise ValueError('Missing ' + ' and '.join(missing) + ': the release package brings them; a source checkout uses this system\'s')
+    if os.name == 'nt':
+        if not microsoft_tools():
+            install_microsoft_tools()
+        llvm_toolchain()
+    elif sys.platform == 'darwin':
+        if not apple_tools():
+            install_apple_tools()
+    else:
+        linux_toolset()
+    require_decryption_tool()
+    print('Tools ready', flush=True)
+
+
 def require_tools():
     # Windows preparation compiles with the pinned LLVM (llvm_toolchain); MSVC supplies the C++ library, CRT and SDK.
-    # Linux and macOS compile with the system's Clang.
+    # A Linux package uses its pinned private Clang and macOS Apple's.
+    linux_toolset()
     missing = [name for name in ('cmake', 'ninja', 'cl' if os.name == 'nt' else 'clang++') if not shutil.which(name)]
+    if sys.platform == 'darwin' and not apple_tools():
+        missing.append("Apple's Command Line Tools")
     if missing:
-        raise ValueError('Missing preparation tools: ' + ', '.join(missing) + ' (' +
-                         ('install the Microsoft C++ Build Tools; ' if os.name == 'nt' else '') + 'see Requirements in the README)')
+        raise ValueError('Missing preparation tools: ' + ', '.join(missing) + ' (choose Install tools in the launcher, or run "psp.py tools")')
     if sys.platform == 'linux' and not ffmpeg_library():
         raise ValueError('Missing the FFmpeg development files that sessions decode H.264 movies with '
-                         '(libavcodec-dev on Ubuntu; see Requirements in the README)')
+                         '(libavcodec-dev on Ubuntu; see the README)')
     machine = HOST.split('-')[1]
     if os.name == 'nt' and os.environ.get('VSCMD_ARG_TGT_ARCH', machine) != machine:
         # Its LIB and INCLUDE paths are the C++ library and SDK that prepared code links.
@@ -577,7 +650,9 @@ def llvm_toolchain(install=True):
 
 
 def ffmpeg_library():
-    """The system libavcodec a Linux session links, by its exact release; '' when its development files are missing."""
+    """The libavcodec a Linux session links, by its exact release; '' when its development files are missing."""
+    if linux_toolset():
+        return (linux_toolset() / 'ffmpeg/lib/libavcodec.so').resolve().name
     found = Path(subprocess.run([shutil.which('clang++') or 'clang++', '-print-file-name=libavcodec.so'],
                                 capture_output=True, text=True, errors='replace').stdout.strip())
     return found.resolve().name if found.is_absolute() and found.exists() else ''
@@ -586,7 +661,11 @@ def ffmpeg_library():
 def compiler_args():
     """CMake compiler settings for preparation: clang-cl and lld-link from the pinned LLVM on Windows, else Clang."""
     if os.name != 'nt':
-        return ['-DCMAKE_CXX_COMPILER=' + str(shutil.which('clang++'))]
+        args = ['-DCMAKE_CXX_COMPILER=' + str(shutil.which('clang++'))]
+        if folder := linux_toolset():
+            args += [f'-DCMAKE_AR={folder}/bin/ar', f'-DCMAKE_RANLIB={folder}/bin/ranlib', f'-DFFMPEG_INCLUDE_DIR={folder}/ffmpeg/include',
+                     f'-DAVCODEC_LIBRARY={folder}/ffmpeg/lib/libavcodec.so', f'-DAVUTIL_LIBRARY={folder}/ffmpeg/lib/libavutil.so']
+        return args
     bin_dir = llvm_toolchain()
     return ['-DCMAKE_CXX_COMPILER=' + (bin_dir / 'clang-cl.exe').as_posix(),
             '-DCMAKE_LINKER=' + (bin_dir / 'lld-link.exe').as_posix(),
@@ -825,6 +904,12 @@ def install_session(cmake, library, jobs, fresh, source_module_sha=''):
     sdl = [] if os.name == 'nt' else sorted(p.name for p in BUILD.glob('libSDL3.*'))
     for name in ('psp-session' + EXE, SHARED.format('psp_atrac'), 'ATRAC-LGPL-2.1.txt', *sdl):
         shutil.copy(BUILD / name, pending / name)
+    if folder := linux_toolset():
+        # The session finds its libraries beside it: each FFmpeg library under the name it is loaded by.
+        for library in sorted((folder / 'ffmpeg/lib').glob('lib*.so.*')):
+            if re.fullmatch(r'lib\w+\.so\.\d+', library.name):
+                shutil.copyfile(library, pending / library.name)
+        shutil.copyfile(folder / 'ffmpeg/COPYING.LGPLv2.1', pending / 'FFmpeg-LGPL-2.1.txt')
     if sdk:
         if achievements_inputs(sdk) != identity['achievements']:
             raise ValueError('RetroAchievements SDK changed during session preparation')
@@ -1652,7 +1737,7 @@ def route_disc(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--version', action='version', version='psp-native ' + VERSION)
-    parser.add_argument('command', choices=['identify', 'import', 'install-firmware', 'prepare', 'prepare-prx', 'check-prx', 'play'])
+    parser.add_argument('command', choices=['identify', 'import', 'install-firmware', 'prepare', 'prepare-prx', 'check-prx', 'play', 'tools'])
     parser.add_argument('--prepare-missing', action='store_true',
                         help='check-prx --vsh-set --start-vsh: prepare missing modules before boot')
     lifecycle = parser.add_mutually_exclusive_group()
@@ -1678,7 +1763,7 @@ def main():
                         help='prepare-prx/check-prx: CONTENT is the 6.61 update (EBOOT.PBP) or an extracted flash0; use the VSH module set')
     parser.add_argument('--prx', nargs=2, action='append', default=[], metavar=('BASE', 'PATH'),
                         help='additional image to validate together with prepare-prx')
-    parser.add_argument('content', type=Path, help='ISO, PBP, ELF or PRX file')
+    parser.add_argument('content', type=Path, nargs='?', help='ISO, PBP, ELF or PRX file; none for tools')
     parser.add_argument('--optimization', choices=['auto', 'release', 'diagnostic'], default='auto',
                         help='auto prefers verified Release code and uses diagnostic AOT for a cold build')
     parser.add_argument('--load-base', type=lambda v: int(v, 0), default=DEFAULT_LOAD_BASE)
@@ -1696,6 +1781,11 @@ def main():
     parser.add_argument('--input-file', type=Path, help='timed controller automation file (docs/testing.md)')
     parser.add_argument('--flash0', type=Path, help='prepare/play ISO: PSP 6.61 update (EBOOT.PBP) or extracted flash0 directory')
     args = parser.parse_args()
+    if (args.command == 'tools') != (args.content is None):
+        parser.error('tools takes no file; every other command needs one')
+    if args.command == 'tools':
+        prepare_tools()
+        return 0
     route_disc(args)
     if not args.start_vsh:
         if args.seconds is None:
@@ -1773,6 +1863,8 @@ def main():
 
 
 if __name__ == '__main__':
+    if os.name != 'nt':
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # a cancelled job still removes its partial files
     try:
         sys.exit(main())
     except subprocess.CalledProcessError as error:

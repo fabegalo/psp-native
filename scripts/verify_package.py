@@ -126,6 +126,8 @@ def verify(root):
         check_binary(path, name, manifest['platform'])
     if manifest['platform'].startswith('windows-'):
         verify_achievements(root)
+    elif manifest.get('interactive_host') and not {'tools/python/bin/python3', 'tools/cmake/bin/cmake', 'tools/ninja', 'scripts/toolset.py'} <= expected:
+        raise ValueError('missing the bundled Python, CMake or Ninja')
     elif manifest.get('interactive_host') and not {'sdl3/include/SDL3/SDL.h', 'sdl3/lib/cmake/SDL3/SDL3Config.cmake',
                                                    'licenses/SDL3/LICENSE.txt'} <= expected:
         raise ValueError('missing SDL 3 for the session window')

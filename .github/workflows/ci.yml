@@ -79,7 +79,8 @@ jobs:
             libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
             libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libegl-dev \
             libgles-dev libdbus-1-dev libudev-dev libwayland-dev wayland-protocols libdecor-0-dev \
-            libssl-dev zlib1g-dev libavcodec-dev xvfb
+            libavcodec-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
+            libxcb-util1 libxcb-xkb1 libxkbcommon-x11-0
 
       - name: Install Ninja (Homebrew)
         if: runner.os == 'macOS'
@@ -256,26 +257,29 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clean" "$RUNNER_TEMP/smoke"
           "$py" -c "import sys; sys.path.insert(0, 'scripts'); from release_manifest import extract; from pathlib import Path; extract(Path(sys.argv[1]), Path(sys.argv[2]))" \
             "$RUNNER_TEMP/out/$PSP_PACKAGE.${{ matrix.extension }}" "$RUNNER_TEMP/clean"
-          # The Linux runners have no display; the session opens a real X11 window on a virtual one.
-          display=(); [ "$RUNNER_OS" != Linux ] || display=(xvfb-run -a)
-          "${display[@]}" "$py" tests/package_smoke.py "$RUNNER_TEMP/clean/$PSP_PACKAGE" --work "$RUNNER_TEMP/smoke" --launcher
+          [ "$RUNNER_OS" = Linux ] || "$py" tests/package_smoke.py "$RUNNER_TEMP/clean/$PSP_PACKAGE" --work "$RUNNER_TEMP/smoke" --launcher
 
-      # What a first preparation does with an update file: the pinned executable on Windows, the pinned
-      # source compiled on Linux and macOS. The tool must start; no console content is involved.
-      - name: Install the decryption tool as a user's first preparation does
-        shell: bash
+      # Another distribution with only a desktop's libraries: no compiler, CMake, Ninja, Python or -dev package.
+      # The launcher installs what is missing; the package is read-only and a virtual display shows the windows.
+      - name: Install and use the archive on a clean Debian 13
+        if: runner.os == 'Linux'
         run: |
-          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
-          "$py" -c "
-          import subprocess, sys
-          sys.path.insert(0, 'scripts')
-          import psp
-          tool = psp.require_decryption_tool()
-          assert psp.registered_decryption_tool() == tool
-          text = subprocess.run([str(tool), '-h'], capture_output=True, text=True, timeout=60)
-          assert 'Usage' in text.stdout + text.stderr, text
-          print(tool)
-          "
+          docker run --rm -e PSP_PACKAGE -v "$GITHUB_WORKSPACE:/repo:ro" -v "$RUNNER_TEMP/clean:/clean:ro" -v "$RUNNER_TEMP/smoke:/smoke" \
+            debian:trixie-slim bash -euc '
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends ca-certificates fonts-dejavu-core xkb-data xvfb xauth \
+                libegl1 libgl1 libopengl0 libfontconfig1 libglib2.0-0t64 libdbus-1-3 libx11-xcb1 libxcb-glx0 libxcb-randr0 \
+                libxcb-render0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-xinerama0 libxcb-xinput0 \
+                libxext6 libxcursor1 libxi6 libxrandr2 libxss1 libxfixes3 > /dev/null
+              for tool in clang gcc cc make cmake ninja python3 python; do ! command -v $tool || exit 1; done
+              xvfb-run -a "/clean/$PSP_PACKAGE/tools/python/bin/python3" -B /repo/tests/package_smoke.py "/clean/$PSP_PACKAGE" --work /smoke --launcher'
+
+      # The rest of a Windows computer without a compiler: Microsoft's installer is available and signed. Running
+      # it needs the user's acceptance of the license, so CI stops there.
+      - name: Verify the Microsoft Build Tools installer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/install-build-tools.ps1 -Folder $env:RUNNER_TEMP -DownloadOnly
 
       # actions/upload-artifact v7.0.2 pinned by commit SHA.
       - name: Upload the verified candidate

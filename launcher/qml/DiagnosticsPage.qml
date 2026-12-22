@@ -8,13 +8,13 @@ import NativeLauncher.Backend
 // Host, tools and data locations: what preparation and sessions depend on.
 Flickable {
     id: page
+    signal requestTools()
     contentHeight: column.implicitHeight + Theme.pagePadding * 2
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: AppScrollBar {}
 
     readonly property var tools: Launcher.toolchain
-    readonly property bool compilerFound: (tools.tools || []).some(t => t.name === "cl" && t.found)
     readonly property string report: [
         Launcher.brand.name + " " + Launcher.version,
         qsTr("Host") + ": " + Launcher.platformName,
@@ -26,14 +26,6 @@ Flickable {
         title: qsTr("Choose the Python interpreter")
         onAccepted: Launcher.setPythonPath(selectedFile)
     }
-    ConfirmDialog {
-        id: installDialog
-        title: qsTr("Install the Microsoft C++ Build Tools?")
-        message: qsTr("A console window runs winget to install Visual Studio 2022 Build Tools with the C++ workload (several GB, Microsoft license). Windows asks for administrator permission. When it finishes, choose Check again.")
-        confirmText: qsTr("Install")
-        onConfirmed: if (!Launcher.installBuildTools()) Launcher.openUrl("https://visualstudio.microsoft.com/visual-cpp-build-tools/")
-    }
-
     ColumnLayout {
         id: column
         x: Theme.pagePadding
@@ -84,7 +76,7 @@ Flickable {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("Prepare runs the project's CLI: Python extracts the game's module, the recompiler translates Allegrex and VFPU code offline, then CMake, Ninja and the Microsoft C++ compiler build the native session. A running session never invokes a compiler.")
+                    text: qsTr("Prepare runs the project's CLI: Python extracts the game's module, the recompiler translates Allegrex and VFPU code offline, then CMake, Ninja and the C++ compiler build the native session. A running session never invokes a compiler.")
                     color: Theme.textMuted
                     font.pixelSize: Theme.captionSize + 1
                     wrapMode: Text.WordWrap
@@ -145,24 +137,18 @@ Flickable {
                         onToggled: Launcher.devEnvironment = checked ? "auto" : "inherit"
                     }
                 }
-                Text {
-                    Layout.fillWidth: true
-                    visible: Qt.platform.os !== "windows" && page.tools.checked === true && !page.tools.buildReady
-                    text: qsTr("Install CMake, Ninja and Clang, with the OpenSSL 3 and zlib development files, from this system's package manager, then choose Check again. The README lists the commands.")
-                    color: Theme.textMuted
-                    font.pixelSize: Theme.bodySize - 1
-                    wrapMode: Text.WordWrap
-                }
                 SettingRow {
                     Layout.fillWidth: true
-                    visible: Qt.platform.os === "windows" && page.tools.checked === true && !page.compilerFound
-                    title: qsTr("Microsoft C++ Build Tools")
-                    description: qsTr("Free from Microsoft and required to prepare games. Nothing is installed unless you confirm; the installer then shows Microsoft's license and asks for administrator permission.")
+                    visible: page.tools.checked === true && page.tools.pythonReady === true && !page.tools.buildReady
+                    title: qsTr("Install the missing tools")
+                    description: qsTr("The launcher downloads and prepares everything a game needs. Nothing starts before you confirm.")
                     iconName: "download"
-                    Row {
-                        spacing: 8
-                        AppButton { text: qsTr("Install…"); compact: true; variant: "primary"; onClicked: installDialog.open() }
-                        AppButton { text: qsTr("Download page"); compact: true; variant: "ghost"; onClicked: Launcher.openUrl("https://visualstudio.microsoft.com/visual-cpp-build-tools/") }
+                    AppButton {
+                        text: qsTr("Install…")
+                        compact: true
+                        variant: "primary"
+                        available: !Launcher.jobRunning
+                        onClicked: page.requestTools()
                     }
                 }
             }

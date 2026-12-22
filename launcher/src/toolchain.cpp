@@ -4,6 +4,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -68,15 +70,17 @@ QProcessEnvironment developer_environment(QString* source) {
     const QString vswhere = QDir(system.value(QStringLiteral("ProgramFiles(x86)"))).filePath(
         QStringLiteral("Microsoft Visual Studio/Installer/vswhere.exe"));
     if (!QFileInfo::exists(vswhere)) return {};
+    const QString arch = QSysInfo::currentCpuArchitecture() == QLatin1String("arm64") ? QStringLiteral("arm64")
+                                                                                       : QStringLiteral("amd64");
     const auto where = run(vswhere, {QStringLiteral("-latest"), QStringLiteral("-products"), QStringLiteral("*"),
-                                     QStringLiteral("-requires"), QStringLiteral("Microsoft.VisualStudio.Component.VC.Tools.x86.x64"),
+                                     QStringLiteral("-requires"), arch == QLatin1String("arm64")
+                                         ? QStringLiteral("Microsoft.VisualStudio.Component.VC.Tools.ARM64")
+                                         : QStringLiteral("Microsoft.VisualStudio.Component.VC.Tools.x86.x64"),
                                      QStringLiteral("-property"), QStringLiteral("installationPath"), QStringLiteral("-utf8")},
                            system);
     const QString install = first_line(where.text);
     const QString script = QDir(install).filePath(QStringLiteral("Common7/Tools/VsDevCmd.bat"));
     if (!where.ok || install.isEmpty() || !QFileInfo::exists(script)) return {};
-    const QString arch = QSysInfo::currentCpuArchitecture() == QLatin1String("arm64") ? QStringLiteral("arm64")
-                                                                                       : QStringLiteral("amd64");
     QProcess process;
     configure_child(process);
     process.setProcessEnvironment(system);
@@ -99,6 +103,29 @@ QProcessEnvironment developer_environment(QString* source) {
         env.insert(QStringLiteral("PATH"), QDir::toNativeSeparators(llvm) + QLatin1Char(';') + env.value(QStringLiteral("PATH")));
     *source = QDir::toNativeSeparators(script);
     return env;
+}
+#endif
+
+#ifdef Q_OS_LINUX
+// bin/ of the pinned private compiler that "psp.py tools" installs, or empty before that.
+QString private_compiler(const QString& root) {
+    QFile lock(QDir(root).filePath(QStringLiteral("release-tools.lock.json")));
+    if (!lock.open(QIODevice::ReadOnly)) return {};
+    const QString host = QSysInfo::currentCpuArchitecture() == QLatin1String("arm64") ? QStringLiteral("linux-arm64") : QStringLiteral("linux-x64");
+    const QString folder = QJsonDocument::fromJson(lock.readAll()).object().value(host).toObject()
+                               .value(QStringLiteral("toolset")).toObject().value(QStringLiteral("folder")).toString();
+    const QDir tools(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/psp-native/tools/") + folder);
+    return !folder.isEmpty() && tools.exists(QStringLiteral("toolset.json")) ? tools.filePath(QStringLiteral("bin")) : QString();
+}
+#endif
+
+#ifdef Q_OS_MACOS
+// Without Apple's Command Line Tools, /usr/bin/clang++ exists but only opens the installation dialog.
+bool apple_tools(const QProcessEnvironment& env) {
+    const auto selected = run(QStringLiteral("/usr/bin/xcode-select"), {QStringLiteral("-p")}, env);
+    const QDir folder(first_line(selected.text));
+    return selected.ok && (folder.exists(QStringLiteral("usr/bin/clang++")) ||
+                           folder.exists(QStringLiteral("Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++")));
 }
 #endif
 } // namespace
@@ -155,7 +182,7 @@ Toolchain detect_toolchain(const QString& python_override, const QString& dev_en
                                                           QStringLiteral(":/opt/homebrew/bin:/usr/local/bin"));
 #endif
 #endif
-    // A release package carries pinned CMake and Ninja (and Python on Windows); they come first.
+    // A release package carries pinned Python, CMake and Ninja; they come first.
     QStringList path = result.environment.value(QStringLiteral("PATH")).split(QDir::listSeparator(), Qt::SkipEmptyParts);
 #ifdef Q_OS_WIN
     // Development launchers built with Ninja can reuse the tools recorded beside
@@ -178,11 +205,27 @@ Toolchain detect_toolchain(const QString& python_override, const QString& dev_en
         const QString dir = QDir(root).filePath(relative);
         if (QFileInfo(dir).isDir()) path.prepend(QDir::toNativeSeparators(dir));
     }
+#ifdef Q_OS_LINUX
+    // A package prepares only with its private compiler; a source checkout prefers this system's.
+    const bool packaged = QFileInfo::exists(QDir(root).filePath(QStringLiteral("package-manifest.json")));
+    const QString compiler = packaged || find(QStringLiteral("clang++"), result.environment).isEmpty() ? private_compiler(root) : QString();
+    if (!compiler.isEmpty()) path.prepend(compiler);
+    // The bundled Python looks for certificates where Debian keeps them; other distributions differ.
+    for (const auto& bundle : {QStringLiteral("/etc/ssl/certs/ca-certificates.crt"), QStringLiteral("/etc/pki/tls/certs/ca-bundle.crt"),
+                               QStringLiteral("/etc/ssl/ca-bundle.pem"), QStringLiteral("/etc/ssl/cert.pem")}) {
+        if (result.environment.contains(QStringLiteral("SSL_CERT_FILE")) || !QFileInfo::exists(bundle)) continue;
+        result.environment.insert(QStringLiteral("SSL_CERT_FILE"), bundle);
+    }
+#endif
     result.environment.insert(QStringLiteral("PATH"), path.join(QDir::listSeparator()));
     // Python: an explicit choice, else the usual launchers. The version check also
     // rejects the Windows Store alias, which exists on PATH but is not Python.
     QList<QStringList> candidates;
+#ifdef Q_OS_WIN
     const QString bundled = QDir(root).filePath(QStringLiteral("tools/python/python.exe"));
+#else
+    const QString bundled = QDir(root).filePath(QStringLiteral("tools/python/bin/python3"));
+#endif
     if (!python_override.isEmpty()) candidates.push_back({python_override});
     else if (QFileInfo::exists(bundled)) candidates.push_back({bundled});
     else {
@@ -215,10 +258,16 @@ Toolchain detect_toolchain(const QString& python_override, const QString& dev_en
         ToolReport report;
         report.name = name;
         report.path = find(name, result.environment);
+#ifdef Q_OS_LINUX
+        if (packaged && name == QLatin1String("clang++") && compiler.isEmpty()) report.path.clear();
+#endif
+#ifdef Q_OS_MACOS
+        if (name == QLatin1String("clang++") && !apple_tools(result.environment)) report.path.clear();
+#endif
         report.found = !report.path.isEmpty();
         if (report.found) report.version = first_line(run(report.path, {QStringLiteral("--version")}, result.environment).text);
         else if (result.problem.isEmpty())
-            result.problem = QStringLiteral("C++ build tools are missing: see Diagnostics and Requirements in the README");
+            result.problem = QStringLiteral("The preparation tools are not installed yet");
         result.tools.push_back(report);
     }
     return result;

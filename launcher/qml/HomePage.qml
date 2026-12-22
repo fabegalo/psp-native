@@ -9,6 +9,7 @@ Flickable {
     signal navigate(int index)
     signal showGame(string id)
     signal requestImport()
+    signal requestTools()
 
     readonly property bool shortWindow: height < 700
     contentHeight: column.implicitHeight + Theme.pagePadding * 2
@@ -24,6 +25,8 @@ Flickable {
     readonly property bool configured: !consoleAction.needsFlash
     readonly property bool checking: !Launcher.toolchain.checked || Launcher.toolchainChecking
     readonly property bool blocked: configured && !checking && !Launcher.jobRunning && !consoleAction.canPlay
+    readonly property bool needsTools: !checking && Launcher.toolchain.pythonReady === true && Launcher.toolchain.buildReady !== true
+                                       && !consoleAction.canPlay && configured
 
     ColumnLayout {
         id: column
@@ -124,14 +127,15 @@ Flickable {
                 AppButton {
                     objectName: "bootConsole"
                     Layout.topMargin: 10
-                    iconName: !page.configured ? "folder" : page.blocked ? "wrench" : "play"
+                    iconName: !page.configured ? "folder" : page.needsTools ? "download" : page.blocked ? "wrench" : "play"
                     variant: "primary"
-                    text: !page.configured ? qsTr("Set up PSP") : page.blocked ? qsTr("Check setup")
+                    text: !page.configured ? qsTr("Set up PSP") : page.needsTools ? qsTr("Install tools") : page.blocked ? qsTr("Check setup")
                         : page.checking ? qsTr("Checking…") : qsTr("Start PSP")
-                    available: !Launcher.jobRunning && (!page.configured || page.blocked || !!page.consoleAction.canPlay)
+                    available: !Launcher.jobRunning && (!page.configured || page.needsTools || page.blocked || !!page.consoleAction.canPlay)
                     reason: Theme.tr(page.consoleAction.reason)
                     onClicked: {
                         if (!page.configured) page.navigate(2)
+                        else if (page.needsTools) page.requestTools()
                         else if (page.blocked) page.navigate(7)
                         else page.startConsole()
                     }

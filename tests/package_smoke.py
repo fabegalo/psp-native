@@ -2,10 +2,10 @@
 tools, a private data folder and only owned test inputs (no game, firmware or key).
 
 Verifies the package, imports and prepares an owned PSP module with the packaged CLI
-(analysis, offline Allegrex/VFPU AOT and native compilation with the user's Microsoft C++
-compiler, or Clang elsewhere), runs a session, prepares again to check the native library
+(analysis, offline Allegrex/VFPU AOT and native compilation with the tools the package
+installs for the user), runs a session, prepares again to check the native library
 and session are reused, checks refusals of invalid content and the offline update logic,
-optionally drives the packaged launcher offscreen, and verifies the package again to prove
+optionally drives the packaged launcher, which then installs those tools, and verifies the package again to prove
 nothing was written inside it.
 """
 import argparse
@@ -38,11 +38,12 @@ def main():
         args.work.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='psp-package-', dir=args.work))
     data = work / 'data'
-    python = package / 'tools/python/python.exe'
-    python = [str(python)] if python.exists() else [sys.executable]
+    python = [str(package / 'tools/python' / ('python.exe' if os.name == 'nt' else 'bin/python3'))]
     env = dict(os.environ, PSP_NATIVE_DATA_DIR=str(data), PYTHONDONTWRITEBYTECODE='1', PYTHONUTF8='1')
     env.pop('PSP_NATIVE_CONTENT_TOOL', None)
-    env['PATH'] = os.pathsep.join([str(package / 'tools/cmake/bin'), str(package / 'tools'), env.get('PATH', '')])
+    # No Homebrew or other extra tools: only the package's and what the operating system itself has.
+    env['PATH'] = os.pathsep.join([str(package / 'tools/cmake/bin'), str(package / 'tools'),
+                                   env.get('PATH', '') if os.name == 'nt' else '/usr/bin:/bin:/usr/sbin:/sbin'])
     cli = [*python, str(package / 'scripts/psp.py')]
 
     def run(*arguments, timeout=3600, code=0):
@@ -58,6 +59,30 @@ def main():
     exe = '.exe' if os.name == 'nt' else ''
     content_tool = subprocess.run([str(package / 'bin' / ('psp-content' + exe)), '--version'], capture_output=True, text=True, timeout=60)
     assert content_tool.stdout.strip() == 'psp-content ' + manifest['version'], content_tool
+    if args.launcher:
+        executable = next(p for p in [package / 'psp-native.exe', package / 'psp-native',
+                                      package / 'psp-native.app/Contents/MacOS/psp-native'] if p.exists())
+        subprocess.run([sys.executable, '-B', str(ROOT / 'launcher/tests/make_fixtures.py'), str(work / 'launcher-test')], check=True)
+        # A real X11 window where there is a display, which also proves the packaged X11 libraries.
+        gui = dict(env, QT_QPA_PLATFORM='xcb' if sys.platform == 'linux' and env.get('DISPLAY') else 'offscreen',
+                   QT_QUICK_BACKEND='software', PSP_NATIVE_DATA_DIR=str(work / 'launcher-cli'))
+        if sys.platform == 'win32':
+            gui['QT_QPA_FONTDIR'] = os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Fonts')
+
+        def launcher(*arguments):
+            result = subprocess.run([str(executable), '--automate', '--data-dir', str(work / 'launcher'), *arguments],
+                                    env=gui, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=2400)
+            output = result.stdout + result.stderr
+            with (work / 'log.txt').open('a', encoding='utf-8') as log:
+                log.write(output)
+            assert result.returncode == 0 and 'automation: passed' in output and 'automation: FAIL' not in output, output[-5000:]
+        # The user's first minutes: add content, then "Install tools" on a computer that may have none.
+        launcher('--expect-entries', '5', '--expect-ready', '1', '--import', str(work / 'launcher-test/content'), '--job', 'tools:install')
+    # The same tools serve the command line; everything a preparation needs is now installed.
+    assert run('tools').stdout.strip().endswith('Tools ready')
+    user = Path.home() / {'nt': 'AppData/Local'}.get(os.name, 'Library/Application Support' if sys.platform == 'darwin' else '.local/share')
+    helper = subprocess.run([str(user / 'psp-native/tools/pspdecrypt-1.0' / ('pspdecrypt' + exe)), '-h'], capture_output=True, text=True, timeout=60)
+    assert 'Usage' in helper.stdout + helper.stderr, helper
     content = work / 'content'
     content.mkdir()
     module = content / 'owned.elf'
@@ -99,21 +124,7 @@ def main():
         answer = json.loads(result.stdout)
         assert answer['latest']['version'] == expected and answer['update_available'], answer
     if args.launcher:
-        executable = next(p for p in [package / 'psp-native.exe', package / 'psp-native',
-                                      package / 'psp-native.app/Contents/MacOS/psp-native'] if p.exists())
-        subprocess.run([sys.executable, str(ROOT / 'launcher/tests/make_fixtures.py'), str(work / 'launcher-test')], check=True)
-        gui = dict(env, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', PSP_NATIVE_DATA_DIR=str(work / 'launcher-cli'))
-        if sys.platform == 'win32':
-            gui['QT_QPA_FONTDIR'] = os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Fonts')
-        for imported in (True, False):
-            command = [str(executable), '--automate', '--data-dir', str(work / 'launcher'), '--expect-entries', '5', '--expect-ready', '1']
-            if imported:
-                command += ['--import', str(work / 'launcher-test/content')]
-            result = subprocess.run(command, env=gui, capture_output=True, text=True, timeout=300)
-            output = result.stdout + result.stderr
-            with (work / 'log.txt').open('a', encoding='utf-8') as log:
-                log.write(output)
-            assert result.returncode == 0 and 'automation: passed' in output and 'automation: FAIL' not in output, output[-3000:]
+        launcher('--expect-entries', '5', '--expect-ready', '1')  # what the first run saved
     verify(package)  # the package folder stayed read-only in use
     print(json.dumps(dict(package=str(package), version=manifest['version'], platform=manifest['platform'],
                           work=str(work), session=sessions), indent=1))

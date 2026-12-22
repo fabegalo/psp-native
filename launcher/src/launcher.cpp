@@ -754,16 +754,11 @@ void Launcher::clearPythonPath() {
     checkToolchain();
 }
 
-bool Launcher::installBuildTools() {
-#ifdef Q_OS_WIN
-    if (QStandardPaths::findExecutable(QStringLiteral("winget")).isEmpty()) return false;
-    // A visible console: winget shows the Microsoft license and UAC asks before anything installs.
-    return QProcess::startDetached(QStringLiteral("cmd.exe"),
-        {QStringLiteral("/k"), QStringLiteral("winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --source winget "
-                                              "--override \"--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended\"")});
-#else
-    return false;
-#endif
+bool Launcher::installTools() {
+    if (process_ || !toolchain_.pythonReady()) return false;
+    run_job({}, QStringLiteral("Preparation tools"), QStringLiteral("tools"), QStringLiteral("Checking required components"),
+            {QDir(root_).filePath(QStringLiteral("scripts/psp.py")), QStringLiteral("tools")}, packaged_ ? cli_data_ : QString());
+    return true;
 }
 
 // ---------------------------------------------------------------- jobs
@@ -904,6 +899,21 @@ bool Launcher::start_job(const QString& requested, const QString& mode) {
         emit notify(QStringLiteral("warning"), QStringLiteral("Cannot start"), command.error, {});
         return false;
     }
+    const QString title = xmb ? QStringLiteral("XMB 6.61") + (disc ? QStringLiteral(" · ") + disc->displayTitle() : QString()) : e->displayTitle();  // before the update below moves the entries
+    if (!xmb && mode == QLatin1String("play")) {
+        Entry copy = *e;
+        copy.lastPlayed = now_ms();
+        ++copy.playCount;
+        model_.upsert(copy);
+        schedule_save();
+    }
+    run_job(id, title, mode, xmb ? QStringLiteral("Verifying XMB modules") : console::initial_stage(mode),
+            command.arguments, packaged_ || xmb ? data : QString());
+    return true;
+}
+
+void Launcher::run_job(const QString& id, const QString& title, const QString& mode, const QString& stage,
+                       const QStringList& arguments, const QString& data) {
     auto* process = new QProcess(this);
     process_ = process;
     configure_child(*process);
@@ -911,7 +921,7 @@ bool Launcher::start_job(const QString& requested, const QString& mode) {
     env.insert(QStringLiteral("PYTHONUNBUFFERED"), QStringLiteral("1"));
     env.insert(QStringLiteral("PYTHONIOENCODING"), QStringLiteral("utf-8"));
     env.insert(QStringLiteral("PYTHONDONTWRITEBYTECODE"), QStringLiteral("1"));
-    if (packaged_ || xmb) env.insert(QStringLiteral("PSP_NATIVE_DATA_DIR"), data);
+    if (!data.isEmpty()) env.insert(QStringLiteral("PSP_NATIVE_DATA_DIR"), data);
     process->setProcessEnvironment(env);
     process->setWorkingDirectory(root_);
     process->setProcessChannelMode(QProcess::MergedChannels);
@@ -925,10 +935,10 @@ bool Launcher::start_job(const QString& requested, const QString& mode) {
     });
 
     job_entry_ = id;
-    job_title_ = xmb ? QStringLiteral("XMB 6.61") + (disc ? QStringLiteral(" · ") + disc->displayTitle() : QString()) : e->displayTitle();
+    job_title_ = title;
     job_mode_ = mode;
     job_state_ = QStringLiteral("running");
-    job_stage_ = xmb ? QStringLiteral("Verifying XMB modules") : console::initial_stage(mode);
+    job_stage_ = stage;
     job_message_.clear();
     job_last_error_.clear();
     job_progress_ = -1;
@@ -939,23 +949,15 @@ bool Launcher::start_job(const QString& requested, const QString& mode) {
     job_buffer_.clear();
     job_visible_ = true;
     log_.clear();
-    QStringList shown = command.arguments;
+    QStringList shown = arguments;
     for (auto& argument : shown) argument = QDir::toNativeSeparators(argument);
     log_.append(QStringLiteral("$ python ") + shown.join(QLatin1Char(' ')));
     if (toolchain_.environmentSource != QLatin1String("inherited"))
         log_.append(QStringLiteral("# developer environment: ") + toolchain_.environmentSource);
 
-    if (!xmb && mode == QLatin1String("play")) {
-        Entry copy = *e;
-        copy.lastPlayed = now_ms();
-        ++copy.playCount;
-        model_.upsert(copy);
-        schedule_save();
-    }
-    process->start(toolchain_.python.first(), toolchain_.python.mid(1) + command.arguments);
+    process->start(toolchain_.python.first(), toolchain_.python.mid(1) + arguments);
     emit jobChanged();
     changed();
-    return true;
 }
 
 void Launcher::on_job_output() {
@@ -1020,8 +1022,9 @@ void Launcher::on_job_finished(int code, QProcess::ExitStatus status) {
     QString result;
     if (job_stopping_) {
         job_state_ = QStringLiteral("stopped");
-        job_message_ = job_mode_ == QLatin1String("play") ? QStringLiteral("The session was closed")
-                                                          : QStringLiteral("Preparation was cancelled");
+        job_message_ = job_mode_ == QLatin1String("play")    ? QStringLiteral("The session was closed")
+                       : job_mode_ == QLatin1String("tools") ? QStringLiteral("The installation was cancelled")
+                                                             : QStringLiteral("Preparation was cancelled");
         result = QStringLiteral("stopped");
     } else if (job_aot_miss_ || (job_mode_ == QLatin1String("play") && code == 3)) {
         job_state_ = QStringLiteral("aot-miss");
@@ -1030,8 +1033,9 @@ void Launcher::on_job_finished(int code, QProcess::ExitStatus status) {
         result = QStringLiteral("aot-miss");
     } else if (status == QProcess::NormalExit && code == 0) {
         job_state_ = QStringLiteral("succeeded");
-        job_message_ = job_mode_ == QLatin1String("play") ? QStringLiteral("The session ended normally")
-                                                          : QStringLiteral("Native machine prepared");
+        job_message_ = job_mode_ == QLatin1String("play")    ? QStringLiteral("The session ended normally")
+                       : job_mode_ == QLatin1String("tools") ? QStringLiteral("The tools are ready")
+                                                             : QStringLiteral("Native machine prepared");
         job_stage_ = job_mode_ == QLatin1String("play") ? QStringLiteral("Session ended") : QStringLiteral("Prepared");
         job_progress_ = 1;
         result = QStringLiteral("ok");
@@ -1057,6 +1061,7 @@ void Launcher::on_job_finished(int code, QProcess::ExitStatus status) {
     emit notify(level, job_title_, job_message_, {});
     emit jobChanged();
     changed();
+    if (job_mode_ == QLatin1String("tools")) checkToolchain();
 }
 
 void Launcher::stopJob() {

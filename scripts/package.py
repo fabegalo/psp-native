@@ -3,11 +3,10 @@
 The package holds the Qt launcher, the content importer (bin/psp-content), the CLI and the
 project sources a preparation compiles on the user's computer: the runtime, the separate
 LGPL ATRAC decoder source and the pinned, patched PSPRecomp core (only its verified sparse
-cone, with a per-file SHA-256 record). On Windows it also carries the pinned Python, CMake
-and Ninja and the Microsoft C++ runtime; the Microsoft C++ compiler is not redistributable
-and stays a user-installed requirement. On Linux and macOS it carries the Qt runtime and
-SDL 3 for the session window; Clang, CMake and Ninja come from the user's system. Games, firmware, keys, saves, captures, caches and
-AOT translations of games are never included.
+cone, with a per-file SHA-256 record), with the pinned Python, CMake and Ninja. Windows also
+gets the Microsoft C++ runtime, Linux and macOS SDL 3 for the session window. Compilers are not
+included: "psp.py tools" installs them on the user's computer. Games, firmware, keys, saves,
+captures, caches and AOT translations of games are never included.
 """
 import argparse
 import configparser
@@ -166,6 +165,51 @@ def windows_runtime(output, architecture, cache):
     return {name: pins[name]['version'] for name in ('python', 'cmake', 'ninja')}
 
 
+# Unused parts of the portable Python: tests, the Tk toolkit, packaging tools and what only extensions compile with.
+PYTHON_OMITTED = {'test', 'idlelib', 'tkinter', 'turtledemo', 'turtle.py', 'ensurepip', 'site-packages', '__pycache__'}
+
+
+def posix_runtime(output, target, cache):
+    """Pinned portable Python, CMake and Ninja under tools/ (Linux and macOS)."""
+    pins = json.loads((ROOT / 'release-tools.lock.json').read_text(encoding='utf-8'))[target]
+    tools, licenses = output / 'tools', output / 'licenses'
+
+    def place(archive, member, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if member.issym():
+            path.symlink_to(member.linkname)
+        else:
+            path.write_bytes(archive.extractfile(member).read())
+            path.chmod(0o755 if member.mode & 0o111 else 0o644)
+    major = 'python' + pins['python']['version'].rpartition('.')[0]
+    with tarfile.open(cached(pins['python'], cache)) as archive:
+        for member in archive:
+            relative = safe_member(member.name, 'python')
+            library = relative.parts[:2] == ('lib', major)
+            if (member.isfile() or member.issym()) and (relative.as_posix() in ('bin/python3', 'bin/' + major) or library and not (
+                    PYTHON_OMITTED & set(relative.parts[2:]) or relative.parts[2].startswith('config-') or '_tkinter' in relative.name)):
+                place(archive, member, tools / 'python' / relative)
+    copy(tools / 'python/lib' / major / 'LICENSE.txt', licenses / 'Python/LICENSE.txt')
+    copy(cached(pins['python']['license_text'], cache), licenses / 'Python/incorporated-software.rst')
+    # The modules the CLI, the updater and the tool installer import.
+    subprocess.run([str(tools / 'python/bin/python3'), '-B', '-c', 'import compression.zstd, ctypes, hashlib, json, lzma, ssl, tarfile, urllib.request, zipfile'],
+                   check=True)
+    with tarfile.open(cached(pins['cmake'], cache)) as archive:
+        for member in archive:
+            parts = safe_member(member.name).parts[1:]
+            relative = PurePosixPath(*(parts[2:] if parts[:2] == ('CMake.app', 'Contents') else parts))
+            if not member.isfile() or not relative.parts:
+                continue
+            if relative.as_posix() == 'bin/cmake' or relative.parts[:2] == ('share', 'cmake-3.31') and relative.parts[2:3] != ('Help',):
+                place(archive, member, tools / 'cmake' / relative)
+            elif relative.parts[0] == 'doc' and 'html' not in relative.parts and relative.name.lower().startswith(('copying', 'copyright', 'license')):
+                place(archive, member, licenses / 'CMake' / PurePosixPath(*relative.parts[2:]))
+    with zipfile.ZipFile(cached(pins['ninja'], cache)) as archive:
+        (tools / 'ninja').write_bytes(archive.read('ninja'))
+        (tools / 'ninja').chmod(0o755)
+    return {name: pins[name]['version'] for name in ('python', 'cmake', 'ninja')}
+
+
 def qt_licenses(output, cache):
     pins = json.loads((ROOT / 'release-tools.lock.json').read_text(encoding='utf-8'))['qt_sources']
     lines = ['Qt 6.8.3 is used under the LGPL-3.0 (dynamically linked, replaceable).',
@@ -241,6 +285,9 @@ def deploy_qt(build, output, cache_values, target):
     return found[0] if found else ''
 
 
+X11_HELPERS = r'libxcb-(cursor|icccm|image|keysyms|render-util|util|xkb)\.so\.\d+|libxkbcommon(-x11)?\.so\.\d+'
+
+
 def deploy_qt_linux(binary, output, qt):
     """Bundle the Qt libraries, plugins and QML modules the launcher loads, beside it."""
     # The modules the launcher's QML imports, without nested duplicates.
@@ -261,12 +308,27 @@ def deploy_qt_linux(binary, output, qt):
             if folder.name != 'platforms' or library.name in {'libqxcb.so', 'libqoffscreen.so'}:
                 copy(library, output / 'plugins' / folder.name / library.name)
                 sources.append(library)
-    # Every Qt library (and Qt's ICU) these binaries resolve; system libraries stay with the system.
+    # Every Qt library (and Qt's ICU) these binaries resolve, and the X11 helpers a desktop may lack;
+    # the other system libraries stay with the system.
     qt_lib = (qt / 'lib').resolve()
     for source in sources:
-        for name, resolved in re.findall(r'^\s*(\S+) => (/\S+)', subprocess.check_output(['ldd', str(source)], text=True), re.M):
-            if Path(resolved).resolve().is_relative_to(qt_lib) and not (output / 'lib' / name).exists():
+        for name, resolved in re.findall(r'^\s*(\S+) => (/\S+|not found)', subprocess.check_output(['ldd', str(source)], text=True), re.M):
+            helper = re.fullmatch(X11_HELPERS, name)
+            if resolved == 'not found':
+                if helper:
+                    raise ValueError('install the library to package: ' + name)
+                continue
+            if (output / 'lib' / name).exists():
+                continue
+            if Path(resolved).resolve().is_relative_to(qt_lib):
                 copy(Path(resolved).resolve(), output / 'lib' / name)
+            elif helper:
+                copy(Path(resolved).resolve(), output / 'lib' / name)
+                subprocess.run(['patchelf', '--set-rpath', '$ORIGIN', str(output / 'lib' / name)], check=True)
+                owner = subprocess.check_output(['dpkg', '-S', '*/' + Path(resolved).resolve().name], text=True).split(':')[0]
+                copy(Path('/usr/share/doc') / owner / 'copyright', output / 'licenses' / owner / 'copyright')
+    if not (output / 'lib/libxcb-cursor.so.0').is_file():
+        raise ValueError('the X11 platform library was not packaged')
     copy(binary, output / 'psp-native')
     subprocess.run(['patchelf', '--set-rpath', '$ORIGIN/lib', str(output / 'psp-native')], check=True)
     (output / 'qt.conf').write_text('[Paths]\nPrefix=.\nLibraries=lib\nPlugins=plugins\nQmlImports=qml\n', encoding='utf-8')
@@ -361,7 +423,7 @@ def main():
     (output / 'VERSION').write_text(version + '\n', encoding='utf-8', newline='\n')
     revision = export_psprecomp(output)
     qt_version = deploy_qt(build, output, values, target)
-    tools = windows_runtime(output, target.split('-')[1], args.cache) if host == 'windows' else {}
+    tools = windows_runtime(output, target.split('-')[1], args.cache) if host == 'windows' else posix_runtime(output, target, args.cache)
     if host == 'windows':
         sdk = Path(values['NativeAchievements_DIR'])
         for name in ACHIEVEMENTS:

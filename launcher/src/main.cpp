@@ -62,7 +62,7 @@ int main(int argc, char* argv[]) {
     const QCommandLineOption screenshots({QStringLiteral("screenshots")}, QStringLiteral("Capture every page to PNG files (automation)."), QStringLiteral("dir"));
     const QCommandLineOption expect_entries({QStringLiteral("expect-entries")}, QStringLiteral("Persisted entries expected (automation)."), QStringLiteral("n"));
     const QCommandLineOption expect_ready({QStringLiteral("expect-ready")}, QStringLiteral("Ready entries expected (automation)."), QStringLiteral("n"));
-    const QCommandLineOption job({QStringLiteral("job")}, QStringLiteral("prepare:<id> or play:<id> after the UI checks (automation)."), QStringLiteral("mode:id"));
+    const QCommandLineOption job({QStringLiteral("job")}, QStringLiteral("prepare:<id>, play:<id> or tools:install after the UI checks (automation)."), QStringLiteral("mode:id"));
     const QCommandLineOption window_size({QStringLiteral("window-size")}, QStringLiteral("Initial window size WxH."), QStringLiteral("size"));
     parser.addOptions({root_option, data_dir, python, automate, import_option, screenshots, expect_entries, expect_ready, job, window_size});
     parser.process(app);

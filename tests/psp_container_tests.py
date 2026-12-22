@@ -328,6 +328,52 @@ class Containers(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'must hold LLVM 23.1.7'):
                         psp.llvm_toolchain()
 
+    @unittest.skipIf(os.name == 'nt', 'the private compiler exists only on Linux')
+    def test_private_compiler_packages_stay_inside_their_root(self):
+        import tarfile
+        import toolset
+
+        def deb(*members):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode='w:gz') as out:
+                for name, content, link in members:
+                    info = tarfile.TarInfo(name)
+                    info.mode = 0o755
+                    if link:
+                        info.type, info.linkname = tarfile.SYMTYPE, link
+                    info.size = len(content)
+                    out.addfile(info, io.BytesIO(content))
+            parts = b''.join(f'{n:<16}{"0":<12}{"0":<6}{"0":<6}{"100644":<8}{len(d):<10}`\n'.encode() + d + b'\n' * (len(d) & 1)
+                             for n, d in (('debian-binary', b'2.0\n'), ('data.tar.gz', data.getvalue())))
+            return b'!<arch>\n' + parts
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / 'root'
+            toolset.unpack_deb(deb(('./lib/x/libz.so.1', b'zlib', ''), ('./usr/lib/x/libz.so', b'', '/lib/x/libz.so.1'),
+                                   ('./usr/share/doc/z/copyright', b'license', ''), ('./usr/share/doc/z/other', b'', ''),
+                                   ('./etc/conf', b'', '')), root)
+            self.assertEqual(sorted(p.relative_to(root).as_posix() for p in root.rglob('*') if not p.is_dir()),
+                             ['usr/lib/x/libz.so', 'usr/lib/x/libz.so.1', 'usr/share/doc/z/copyright'])
+            self.assertEqual((root / 'usr/lib/x/libz.so').read_bytes(), b'zlib')
+            for name, link in (('./usr/lib/../../../out', ''), ('./usr/lib/out', '../../../out')):
+                with self.assertRaisesRegex(ValueError, 'unsafe package'):
+                    toolset.unpack_deb(deb((name, b'', link)), root)
+            # A command runs its own program with its own libraries, from wherever the folder is.
+            program = root / 'host/usr/bin/triplet-ar'
+            program.parent.mkdir(parents=True)
+            program.write_text('#!/bin/sh\necho "$LD_LIBRARY_PATH" "$@"\n')
+            program.chmod(0o755)
+            toolset.write_commands(root, '18', 'triplet')
+            moved = root.rename(root.with_name('moved'))
+            shown = subprocess.run([moved / 'bin/ar', 'a b', 'c'], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(shown, f'{moved}/bin/../host/usr/lib/triplet a b c\n')
+            # A changed file or another pinned set is not used.
+            pin = dict(folder='moved', version=1)
+            (moved / 'toolset.json').write_text(json.dumps(dict(pin=pin, files=toolset.record_files(moved))))
+            self.assertTrue(toolset.installed(pin, moved))
+            self.assertFalse(toolset.installed(dict(pin, version=2), moved))
+            (moved / 'bin/ar').write_text('changed')
+            self.assertFalse(toolset.installed(pin, moved))
+
     def test_default_jobs_follow_cpus_within_free_memory(self):
         gib = 1 << 30
         self.assertEqual(psp.default_jobs(16, 25 * gib), 15)   # (25 - 2) / 1.5 GiB

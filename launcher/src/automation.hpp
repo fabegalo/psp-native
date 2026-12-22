@@ -20,7 +20,7 @@ struct AutomationOptions {
     QStringList imports;
     QString screenshot_dir;
     QString job_id;     // optional entry to prepare after the UI checks
-    QString job_mode;   // prepare | play
+    QString job_mode;   // prepare | play | tools
     int expect_entries{-1};
     int expect_ready{-1};
 };
@@ -37,6 +37,7 @@ private:
     void wait_idle(const std::function<void()>& next, int timeout_ms = 120000);
     void capture(const QString& name);
     void run_job();
+    bool tools_shown_{};
     void fail(const QString& message);
     void finish();
 

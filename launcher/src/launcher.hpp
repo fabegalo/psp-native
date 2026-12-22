@@ -204,9 +204,9 @@ public:
     Q_INVOKABLE void checkToolchain();
     Q_INVOKABLE void setPythonPath(const QUrl& file);
     Q_INVOKABLE void clearPythonPath();
-    // Opens a console that runs winget for the Visual Studio C++ Build Tools, after the UI asked
-    // the user; winget shows its own agreements there. false when winget is unavailable.
-    Q_INVOKABLE bool installBuildTools();
+    // Runs "psp.py tools" as a job, after the UI asked the user: pinned downloads into the user's tools
+    // folder, and Microsoft's or Apple's own installer where their compiler is needed.
+    Q_INVOKABLE bool installTools();
     Q_INVOKABLE void openFolder(const QString& path) const;
     Q_INVOKABLE void openUrl(const QString& url) const;
     Q_INVOKABLE void openProjectFile(const QString& relative) const;
@@ -242,6 +242,8 @@ private:
     void finish_probe_batch(const QStringList& batch, const QString& failure);
     void refresh_files();
     bool start_job(const QString& id, const QString& mode);
+    void run_job(const QString& id, const QString& title, const QString& mode, const QString& stage,
+                 const QStringList& arguments, const QString& data);
     void refresh_disc_routes();
     QString launch_target(const QString& id) const;
     QString xmb_data() const;

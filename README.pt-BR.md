@@ -15,25 +15,30 @@ Execute software do PlayStation Portable no Windows, no Linux e no macOS com rec
 
 LEGO Batman, GTA: Vice City Stories e Chains of Olympus chegaram ao gameplay pela XMB original no perfil PSP-1000. Os jogos completos ainda aguardam validação. Esses testes foram no Windows x64; o Linux x64 já iniciou a XMB original e reproduziu o vídeo de abertura de LEGO Batman, e Windows ARM64, Linux ARM64 e macOS só passaram pelos testes automáticos. No Linux e no macOS ainda não há salvamento pelo diálogo original, arquivos protegidos do disco nem RetroAchievements. Cada [versão](https://github.com/fabegalo/psp-native/releases) lista o que foi medido.
 
+## Instalar
+
+Baixe o pacote do seu sistema em [Releases](https://github.com/fabegalo/psp-native/releases) e extraia em qualquer pasta. Preparar um jogo o compila no seu computador; o launcher instala as ferramentas para isso quando você escolhe **Instalar ferramentas**:
+
+- **Windows x64 e ARM64:** baixa o compilador LLVM (cerca de 900 MB) e abre o instalador do C++ Build Tools da Microsoft, se ele faltar. Você aceita ali a licença da Microsoft e o pedido de administrador.
+- **Linux x64 e ARM64** (Ubuntu 24.04, Debian 13 ou outro desktop com glibc 2.39 ou posterior): baixa um compilador particular (cerca de 90 MB) para a sua pasta de usuário. O sistema não muda e nenhuma senha é pedida.
+- **macOS 12 ou posterior:** abre o instalador das Command Line Tools da Apple, se faltarem. O aplicativo não é notarizado: antes de abri-lo pela primeira vez, execute `xattr -dr com.apple.quarantine` na pasta extraída.
+
+`python scripts/psp.py tools` faz o mesmo sem o launcher.
+
 ## Compilar a partir do código-fonte
-
-Baixe o pacote do seu sistema em [Releases](https://github.com/fabegalo/psp-native/releases) ou compile você mesmo com as instruções abaixo. Preparar um jogo o compila no seu computador, então instale antes as ferramentas de C++:
-
-- **Windows x64 e ARM64:** ferramentas de C++ do Visual Studio 2022 com o Windows SDK.
-- **Linux:** `sudo apt install clang cmake ninja-build python3 libssl-dev zlib1g-dev libavcodec-dev libxcb-cursor0` (Ubuntu 24.04 ou posterior; use os pacotes equivalentes em outras distribuições).
-- **macOS 12 ou posterior:** `xcode-select --install` e depois `brew install cmake ninja python openssl@3`. O aplicativo não é notarizado: antes de abri-lo pela primeira vez, execute `xattr -dr com.apple.quarantine` na pasta extraída.
 
 <details>
 <summary>Comandos de compilação</summary>
 
 Requisitos: Git, PowerShell 7, Python 3.10+, CMake 3.24+, Ninja e Visual Studio 2022 ou
-posterior C++ Build Tools com Windows SDK; Qt 6.8 para o launcher. Nenhum toolchain é
-instalado para compilar o próprio psp-native. A primeira preparação de jogo baixa o
+posterior C++ Build Tools com Windows SDK; Qt 6.8 para o launcher. Compilar o
+próprio psp-native não instala nada. A primeira preparação de jogo baixa o
 compilador LLVM 23.1.7 fixado (cerca de 900 MB, SHA-256 verificado, 217 MB instalados na
 pasta `tools` do usuário) e compila o código preparado com seus `clang-cl` e `lld-link`;
-as Build Tools continuam fornecendo a biblioteca C++ e o Windows SDK. Linux e macOS preparam com
-o Clang do sistema e precisam do SDL 3.2 ou posterior para a janela
-(`-DCMAKE_PREFIX_PATH="<Qt>;<SDL3>"`). Em um terminal de
+as Build Tools continuam fornecendo a biblioteca C++ e o Windows SDK. No Linux e no macOS, o
+código-fonte usa o Clang do sistema e precisa do SDL 3.2 ou posterior para a janela
+(`-DCMAKE_PREFIX_PATH="<Qt>;<SDL3>"`); no Linux, também de `libavcodec-dev`, `libssl-dev`
+e `zlib1g-dev`. Em um terminal de
 desenvolvimento x64:
 
 ```powershell

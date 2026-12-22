@@ -445,8 +445,13 @@ A Windows package holds the launcher, a static-runtime `psp-content` importer, t
 project sources a preparation compiles, the pinned PSPRecomp sparse cone with the locked
 patches applied (`external/psprecomp-source.json` records each file's SHA-256; CMake
 verifies it in place of the git revision check), pinned Python/CMake/Ninja and the
-Microsoft C++ runtime. Linux and macOS packages hold the Qt runtime and SDL 3 (`sdl3/`)
-instead of those tools, and prepare with the system's Clang. Its pins live in `release-tools.lock.json`, apart from
+Microsoft C++ runtime. Linux and macOS packages hold the same tools, the Qt runtime and SDL 3
+(`sdl3/`). Compilers are installed on the user's computer after the launcher asks
+(`psp.py tools`): pinned LLVM and Microsoft's own Build Tools installer on Windows, Apple's
+Command Line Tools on macOS, and on Linux a private folder of pinned Ubuntu 24.04 packages
+(`scripts/toolset.py`): Clang 18, binutils and a sysroot, 74 MB, without administrator or
+system changes. LLVM's own Linux archive was not used because it takes more than 1 GB. The
+pins live in `release-tools.lock.json`, apart from
 `deps.lock.json`, whose hash AOT receipts bind: updating a packaging tool must not
 invalidate a user's prepared libraries. A package never writes its own folder; user
 data lives in `%LOCALAPPDATA%\psp-native` (`PSP_NATIVE_DATA_DIR` overrides), so a newer
@@ -502,8 +507,8 @@ CPU execution, HLE or renderer code. Own code remains BSD-3-Clause. Codec buffer
 guest memory, timing, audio and display remain owned by the one console runtime.
 
 A4 extended on 2026-12-21: macOS decodes H.264 with the system's VideoToolbox, and Linux with
-the FFmpeg libavcodec installed on the user's computer. That library is linked when a session
-is prepared there and is never packaged, so its LGPL or GPL build does not reach a release.
+FFmpeg's libavcodec, never packaged. A release compiles it on the user's computer from the pinned
+LGPL source with only the H.264 decoder (`scripts/toolset.py`); a checkout links the system's.
 VideoToolbox returns pictures in decoding order; `src/h264_headers.cpp` reads the few headers
 needed to restore output order. Both adapters return a picture as soon as output order allows.
 Media Foundation returns the same pictures about twelve access units later, and not after the

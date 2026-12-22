@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "note": "Tools and Qt sources redistributed in Windows release packages, not linked into the runtime or bound to AOT receipts (deps.lock.json). Every archive is SHA-256 verified before use; the Qt 6.8.3 sources supply the license texts and corresponding sources of the deployed LGPL-3.0 Qt runtime.",
+  "note": "Tools and Qt sources redistributed in release packages, not linked into the runtime or bound to AOT receipts (deps.lock.json). Every archive is SHA-256 verified before use; the Qt 6.8.3 sources supply the license texts and corresponding sources of the deployed LGPL-3.0 Qt runtime.",
   "windows-x64": {
     "python": {
       "version": "3.15.3",
@@ -55,6 +55,212 @@
       "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-aarch64-pc-windows-msvc.tar.xz",
       "sha256": "68c706884a3f12f1946affcb70f1b35563324a35c0a1c4b8daf1d50f2cb8fd9c",
       "use": "Native preparation compiler, the release x360-native pins; installed on first preparation, not packaged"
+    }
+  },
+  "linux-x64": {
+    "python": {
+      "version": "3.15.3",
+      "license": "PSF-2.0",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "filename": "cpython-3.15.3-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5",
+      "license_text": {
+        "url": "https://raw.githubusercontent.com/python/cpython/v3.15.3/Doc/license.rst",
+        "filename": "cpython-3.15.3-license.rst",
+        "sha256": "0d4c04850f7320219853c3c9d20cf9d2c6916524030e147f220f2b96b5ae8aeb"
+      }
+    },
+    "cmake": {
+      "version": "3.31.12",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-linux-x86_64.tar.gz",
+      "sha256": "0dc2e9a6860f06bf10bd8fadc03e35d9eeb4df46e33763a7e480e987758f385c"
+    },
+    "ninja": {
+      "version": "1.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip",
+      "filename": "ninja-1.13.2-linux.zip",
+      "sha256": "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6"
+    },
+    "toolset": {
+      "folder": "compiler-noble-20261201-x64",
+      "clang": "18",
+      "base_url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/",
+      "use": "Clang 18, GNU binutils and the C/C++, OpenSSL and zlib development files of Ubuntu 24.04; installed privately on the user's computer, never packaged",
+      "packages": [
+        {"package": "clang-18", "version": "1:18.1.3-1ubuntu1", "into": "host", "path": "pool/universe/l/llvm-toolchain-18/clang-18_18.1.3-1ubuntu1_amd64.deb", "sha256": "628b16701014ef7ad648380b20ea74b90dd543857f933b3e34d2fc042783de25"},
+        {"package": "libllvm18", "version": "1:18.1.3-1ubuntu1", "into": "host", "path": "pool/main/l/llvm-toolchain-18/libllvm18_18.1.3-1ubuntu1_amd64.deb", "sha256": "af6197096ce3b89aab86de59f01c1b5feb008b2ae1514a03906c0664edb8b0b1"},
+        {"package": "libclang-cpp18", "version": "1:18.1.3-1ubuntu1", "into": "host", "path": "pool/main/l/llvm-toolchain-18/libclang-cpp18_18.1.3-1ubuntu1_amd64.deb", "sha256": "e91eda104813ee0468d145d010a4a4e142401f3f17f9a65596c66d416298d018"},
+        {"package": "libclang-common-18-dev", "version": "1:18.1.3-1ubuntu1", "into": "host", "path": "pool/universe/l/llvm-toolchain-18/libclang-common-18-dev_18.1.3-1ubuntu1_amd64.deb", "sha256": "d41631bb752815a8196261d1030c096591c59678c8adfbf2e6a740a691b49e80"},
+        {"package": "libedit2", "version": "3.1-20230828-1build1", "into": "host", "path": "pool/main/libe/libedit/libedit2_3.1-20230828-1build1_amd64.deb", "sha256": "3afbc8ddf835049dd4d88275b9d13680e4c4cdd59e191cbd63424152cc08e00e"},
+        {"package": "libbsd0", "version": "0.12.1-1build1.1", "into": "host", "path": "pool/main/libb/libbsd/libbsd0_0.12.1-1build1.1_amd64.deb", "sha256": "f3857b0863ac5cfd4263e9bf6cfb1d4be88d5321e4070d5bc2b62b0949e6c86f"},
+        {"package": "libmd0", "version": "1.1.0-2build1.1", "into": "host", "path": "pool/main/libm/libmd/libmd0_1.1.0-2build1.1_amd64.deb", "sha256": "e5ba01d3c41f256aaf57ec59aa0554857162e3e7f97cdfbff1ed2c0e8d720ee7"},
+        {"package": "libffi8", "version": "3.4.6-1build1", "into": "host", "path": "pool/main/libf/libffi/libffi8_3.4.6-1build1_amd64.deb", "sha256": "637e6a7744de08cd331a41f4efd0d24e6ea9064843dea9d1c6ca87bdb5f038a2"},
+        {"package": "libtinfo6", "version": "6.4+20240113-1ubuntu2.2", "into": "host", "path": "pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2.2_amd64.deb", "sha256": "b67a6df2bdab61d273eabebd208bb6a3fb12618a390a067e1ee305a409ff03d9"},
+        {"package": "libxml2", "version": "2.9.14+dfsg-1.3ubuntu3.10", "into": "host", "path": "pool/main/libx/libxml2/libxml2_2.9.14+dfsg-1.3ubuntu3.10_amd64.deb", "sha256": "c5a065f85c1e6f605741e365e40cad71c3ceb0e85e2791400bd35b8896e12ad1"},
+        {"package": "libicu74", "version": "74.2-1ubuntu3.1", "into": "host", "path": "pool/main/i/icu/libicu74_74.2-1ubuntu3.1_amd64.deb", "sha256": "c9a70989678660eed9a1e904c74fa043da8bec8e2036856fc16e31ced79b04f8"},
+        {"package": "liblzma5", "version": "5.6.1+really5.4.5-1ubuntu0.4", "into": "host", "path": "pool/main/x/xz-utils/liblzma5_5.6.1+really5.4.5-1ubuntu0.4_amd64.deb", "sha256": "5bcf5da2339331e21d3f42a831e82c61c54c6b2f29804010e8d59abd0ae52167"},
+        {"package": "libzstd1", "version": "1.5.5+dfsg2-2build1.1", "into": "host", "path": "pool/main/libz/libzstd/libzstd1_1.5.5+dfsg2-2build1.1_amd64.deb", "sha256": "dfcf25061e07aad7efd3f4f880ba5ad4d4d09ebe7fc8cc77ab6b8a161d6d4727"},
+        {"package": "zlib1g", "version": "1:1.3.dfsg-3.1ubuntu2.3", "into": "host", "path": "pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2.3_amd64.deb", "sha256": "376249c8de139568221dbb242318cc8cb8f02299e3a62b7432948e1754fbddf9"},
+        {"package": "libstdc++6", "version": "14.2.0-4ubuntu2~24.04.1", "into": "host", "path": "pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64.deb", "sha256": "a51f8de7829211db961a31f02158058ad1a95f92ac6d0a5dff6350e2821c54c0"},
+        {"package": "libgcc-s1", "version": "14.2.0-4ubuntu2~24.04.1", "into": "host", "path": "pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.1_amd64.deb", "sha256": "aa7fadbe33b78bcf99885318040601c550c208929565b179891d9a3cc2aa68cd"},
+        {"package": "binutils-x86-64-linux-gnu", "version": "2.42-4ubuntu2.11", "into": "host", "path": "pool/main/b/binutils/binutils-x86-64-linux-gnu_2.42-4ubuntu2.11_amd64.deb", "sha256": "693b6f0278e4627105579535c3ecb6d2594d7b89c25cd2946d499c575a319acb"},
+        {"package": "libbinutils", "version": "2.42-4ubuntu2.11", "into": "host", "path": "pool/main/b/binutils/libbinutils_2.42-4ubuntu2.11_amd64.deb", "sha256": "db89b9cbe748872d98619c7b24adcf5c4ec2ea71f10e4695c2d0ffef7c52412b"},
+        {"package": "libsframe1", "version": "2.42-4ubuntu2.11", "into": "host", "path": "pool/main/b/binutils/libsframe1_2.42-4ubuntu2.11_amd64.deb", "sha256": "e0bde78ba820853f76a9a7a8748ba8442f35b7d777a6a37c1bf29cbf203fefc0"},
+        {"package": "libctf0", "version": "2.42-4ubuntu2.11", "into": "host", "path": "pool/main/b/binutils/libctf0_2.42-4ubuntu2.11_amd64.deb", "sha256": "d2b4a3a616f6e2ab84746c3d4cae97a01155121337a830807594f515fccffc70"},
+        {"package": "libctf-nobfd0", "version": "2.42-4ubuntu2.11", "into": "host", "path": "pool/main/b/binutils/libctf-nobfd0_2.42-4ubuntu2.11_amd64.deb", "sha256": "989d5582b6aa676c0294e57f5ce2eb5fec5b015af9c487596ba67227deda49ac"},
+        {"package": "libjansson4", "version": "2.14-2build2", "into": "host", "path": "pool/main/j/jansson/libjansson4_2.14-2build2_amd64.deb", "sha256": "0cf79113f5d193ce9af2be2ff4b2c3b30dd4e55a0b6c47f7d28f6c849ff3aa60"},
+        {"package": "make", "version": "4.3-4.1build2", "into": "host", "path": "pool/main/m/make-dfsg/make_4.3-4.1build2_amd64.deb", "sha256": "1fe6a815b56c7b6e9ce4086a363f09444bbd0a0d30e230c453d0b78e44b57a99"},
+        {"package": "libc6", "version": "2.39-0ubuntu8.12", "into": "sysroot", "path": "pool/main/g/glibc/libc6_2.39-0ubuntu8.12_amd64.deb", "sha256": "d821b41fc59cb4978ecd53bc83e5c964ac15d305c8d2ac4c8a35aebe55010fb9"},
+        {"package": "libc6-dev", "version": "2.39-0ubuntu8.12", "into": "sysroot", "path": "pool/main/g/glibc/libc6-dev_2.39-0ubuntu8.12_amd64.deb", "sha256": "d81dd6dc9d515762cc93f338efa6219252acf3e2e87b5b89dd7dc517741e6eed"},
+        {"package": "linux-libc-dev", "version": "6.8.0-151.151", "into": "sysroot", "path": "pool/main/l/linux/linux-libc-dev_6.8.0-151.151_amd64.deb", "sha256": "badd744a9dc7e43c53975ac08d88e23dd13223f2334637c25fd9b9e9bb5d236d"},
+        {"package": "libcrypt1", "version": "1:4.4.36-4build1", "into": "sysroot", "path": "pool/main/libx/libxcrypt/libcrypt1_4.4.36-4build1_amd64.deb", "sha256": "9474785cd6f398512bf8c305c3901dbb111569dccb6f5832002373c0a8ac5832"},
+        {"package": "libcrypt-dev", "version": "1:4.4.36-4build1", "into": "sysroot", "path": "pool/main/libx/libxcrypt/libcrypt-dev_4.4.36-4build1_amd64.deb", "sha256": "2edff420ef80b4a3f3751e65c33423ef30e563122a58b759e4854ea8d84ba1b1"},
+        {"package": "libgcc-s1", "version": "14.2.0-4ubuntu2~24.04.1", "into": "sysroot", "path": "pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.1_amd64.deb", "sha256": "aa7fadbe33b78bcf99885318040601c550c208929565b179891d9a3cc2aa68cd"},
+        {"package": "libgcc-13-dev", "version": "13.3.0-6ubuntu2~24.04.1", "into": "sysroot", "path": "pool/main/g/gcc-13/libgcc-13-dev_13.3.0-6ubuntu2~24.04.1_amd64.deb", "sha256": "cd689db2691edaa10f37329307292796bb599e722e0505c79e14caaa1fe9a93a"},
+        {"package": "libstdc++6", "version": "14.2.0-4ubuntu2~24.04.1", "into": "sysroot", "path": "pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64.deb", "sha256": "a51f8de7829211db961a31f02158058ad1a95f92ac6d0a5dff6350e2821c54c0"},
+        {"package": "libstdc++-13-dev", "version": "13.3.0-6ubuntu2~24.04.1", "into": "sysroot", "path": "pool/main/g/gcc-13/libstdc++-13-dev_13.3.0-6ubuntu2~24.04.1_amd64.deb", "sha256": "ee5633e863e19c3381ed97842ce35ed32ede96a3d1ae4e94c051d3036fe21347"},
+        {"package": "zlib1g-dev", "version": "1:1.3.dfsg-3.1ubuntu2.3", "into": "sysroot", "path": "pool/main/z/zlib/zlib1g-dev_1.3.dfsg-3.1ubuntu2.3_amd64.deb", "sha256": "419902a649e1078f24596cdf31ced9c839519828790f59888056fcdcd58e8a28"},
+        {"package": "libssl-dev", "version": "3.0.13-0ubuntu3.16", "into": "sysroot", "path": "pool/main/o/openssl/libssl-dev_3.0.13-0ubuntu3.16_amd64.deb", "sha256": "2b4734df0475e305ac03abb0a2cc5659651ed37ef02d967a1c4033a154cf714b"}
+      ],
+      "ffmpeg": {
+        "version": "8.1.4",
+        "license": "LGPL-2.1-or-later",
+        "url": "https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz",
+        "sha256": "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac",
+        "use": "H.264 decoder only, compiled on the user's computer; never packaged"
+      }
+    }
+  },
+  "linux-arm64": {
+    "python": {
+      "version": "3.15.3",
+      "license": "PSF-2.0",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "filename": "cpython-3.15.3-aarch64-unknown-linux-gnu.tar.gz",
+      "sha256": "f3cc37a6c2bc9e6e7b1dbae6c4b831a9c40721e06030b8421d0dc1669057e46d",
+      "license_text": {
+        "url": "https://raw.githubusercontent.com/python/cpython/v3.15.3/Doc/license.rst",
+        "filename": "cpython-3.15.3-license.rst",
+        "sha256": "0d4c04850f7320219853c3c9d20cf9d2c6916524030e147f220f2b96b5ae8aeb"
+      }
+    },
+    "cmake": {
+      "version": "3.31.12",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-linux-aarch64.tar.gz",
+      "sha256": "83f8fd91d2038a56556e1400390fcfe42f79602940c494f6c6f1cdae7f9e7f40"
+    },
+    "ninja": {
+      "version": "1.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux-aarch64.zip",
+      "filename": "ninja-1.13.2-linux-aarch64.zip",
+      "sha256": "fd2cacc8050a7f12a16a2e48f9e06fca5c14fc4c2bee2babb67b58be17a607fc"
+    },
+    "toolset": {
+      "folder": "compiler-noble-20261201-arm64",
+      "clang": "18",
+      "base_url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/",
+      "use": "Clang 18, GNU binutils and the C/C++, OpenSSL and zlib development files of Ubuntu 24.04; installed privately on the user's computer, never packaged",
+      "packages": [
+        {"package": "clang-18", "version": "1:18.1.3-1ubuntu1", "into": "host", "path": "pool/universe/l/llvm-toolchain-18/clang-18_18.1.3-1ubuntu1_arm64.deb", "sha256": "e3a70e054d3c0d0841cd7d1555deeab82d75609d34438b1cfc1b187b0add7d77"},
+        {"package": "libllvm18", "version": "1:18.1.3-1ubuntu1", "into": "host", "path": "pool/main/l/llvm-toolchain-18/libllvm18_18.1.3-1ubuntu1_arm64.deb", "sha256": "9fdecc60d0528466bfbbc141aefd2788ab3bc5459a9ff9c9261fe067a3af3b5c"},
+        {"package": "libclang-cpp18", "version": "1:18.1.3-1ubuntu1", "into": "host", "path": "pool/main/l/llvm-toolchain-18/libclang-cpp18_18.1.3-1ubuntu1_arm64.deb", "sha256": "f04cf0e22e25fb4706b2175a7c262c20caae8259b442816207fc68a142e63627"},
+        {"package": "libclang-common-18-dev", "version": "1:18.1.3-1ubuntu1", "into": "host", "path": "pool/universe/l/llvm-toolchain-18/libclang-common-18-dev_18.1.3-1ubuntu1_arm64.deb", "sha256": "b9475c49e5613ce2f98630a269864fb34651e3de275d40dffb2dbdc9863f7fb9"},
+        {"package": "libedit2", "version": "3.1-20230828-1build1", "into": "host", "path": "pool/main/libe/libedit/libedit2_3.1-20230828-1build1_arm64.deb", "sha256": "cf642fec16d86517e0e715520c3a7cdaee650e7ae8a4993f82d0e1e7a5883efb"},
+        {"package": "libbsd0", "version": "0.12.1-1build1.1", "into": "host", "path": "pool/main/libb/libbsd/libbsd0_0.12.1-1build1.1_arm64.deb", "sha256": "cdf9ff601244e64482584d9d9b98aa54a573c081ab5956227c737307196c1ce3"},
+        {"package": "libmd0", "version": "1.1.0-2build1.1", "into": "host", "path": "pool/main/libm/libmd/libmd0_1.1.0-2build1.1_arm64.deb", "sha256": "c28583825f7191cdc8b6b71c6150e2cbfc29616d6570680e5284fabc19765ea5"},
+        {"package": "libffi8", "version": "3.4.6-1build1", "into": "host", "path": "pool/main/libf/libffi/libffi8_3.4.6-1build1_arm64.deb", "sha256": "a4d4607144bc599328a913d7312761fd8f4a650d67c7d5058f1f3667d771d37c"},
+        {"package": "libtinfo6", "version": "6.4+20240113-1ubuntu2.2", "into": "host", "path": "pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2.2_arm64.deb", "sha256": "00570dce13bd89b31e4f433001fb0a55436e57a76370afbae6c5ac491b3dd3e9"},
+        {"package": "libxml2", "version": "2.9.14+dfsg-1.3ubuntu3.10", "into": "host", "path": "pool/main/libx/libxml2/libxml2_2.9.14+dfsg-1.3ubuntu3.10_arm64.deb", "sha256": "a80d5bb7f41abae8cf3bd822672f732bd91eef8f2fabdadec3beab02acd1ca01"},
+        {"package": "libicu74", "version": "74.2-1ubuntu3.1", "into": "host", "path": "pool/main/i/icu/libicu74_74.2-1ubuntu3.1_arm64.deb", "sha256": "48f93acf50dcf237a8d58ce366730a28438ce52d3f06d7a2a88b51261dd791f7"},
+        {"package": "liblzma5", "version": "5.6.1+really5.4.5-1ubuntu0.4", "into": "host", "path": "pool/main/x/xz-utils/liblzma5_5.6.1+really5.4.5-1ubuntu0.4_arm64.deb", "sha256": "a1b42103a0fcf3264c3a124cf20ed89d593b8e27dfb6e05e71a0fe7504da827b"},
+        {"package": "libzstd1", "version": "1.5.5+dfsg2-2build1.1", "into": "host", "path": "pool/main/libz/libzstd/libzstd1_1.5.5+dfsg2-2build1.1_arm64.deb", "sha256": "ea7d6e9fde577ea14dbf07fdfb74d6287eb09c6cba4a9d63abdcb87b0ec54bcc"},
+        {"package": "zlib1g", "version": "1:1.3.dfsg-3.1ubuntu2.3", "into": "host", "path": "pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2.3_arm64.deb", "sha256": "84536bcf440cf0f988899b24b6c7df32cb9ff9f0dfa97d5e7efcc2dc088d15dc"},
+        {"package": "libstdc++6", "version": "14.2.0-4ubuntu2~24.04.1", "into": "host", "path": "pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.1_arm64.deb", "sha256": "f84a05ac45a6884109b6527e911081a38263b89e042fc94a338cf975f61a330c"},
+        {"package": "libgcc-s1", "version": "14.2.0-4ubuntu2~24.04.1", "into": "host", "path": "pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.1_arm64.deb", "sha256": "5b191f79ad985a9a653dbba45214619f729f9178a9bdf92f7c68db06c50d070b"},
+        {"package": "binutils-aarch64-linux-gnu", "version": "2.42-4ubuntu2.11", "into": "host", "path": "pool/main/b/binutils/binutils-aarch64-linux-gnu_2.42-4ubuntu2.11_arm64.deb", "sha256": "09bef0a7169677325806467c3f22311478e0bcc71afa0077f0a1aa77e1721282"},
+        {"package": "libbinutils", "version": "2.42-4ubuntu2.11", "into": "host", "path": "pool/main/b/binutils/libbinutils_2.42-4ubuntu2.11_arm64.deb", "sha256": "a0c4833d63530dd6c476cdbaa2bc2ae22e4d86344a82c4c1a003d5122c062992"},
+        {"package": "libsframe1", "version": "2.42-4ubuntu2.11", "into": "host", "path": "pool/main/b/binutils/libsframe1_2.42-4ubuntu2.11_arm64.deb", "sha256": "9af2aeec32f64c7759e7009df293f04e99335e93f0123ae57cf316f2e3d10443"},
+        {"package": "libctf0", "version": "2.42-4ubuntu2.11", "into": "host", "path": "pool/main/b/binutils/libctf0_2.42-4ubuntu2.11_arm64.deb", "sha256": "743fd8197b0fb290d3789a61c3446a35e5c3fb97693c3b578cfb8a6e58b6960d"},
+        {"package": "libctf-nobfd0", "version": "2.42-4ubuntu2.11", "into": "host", "path": "pool/main/b/binutils/libctf-nobfd0_2.42-4ubuntu2.11_arm64.deb", "sha256": "78b713134fe3ba8129984428f0cfa3b19927cac4a14535265168ce2128c0664b"},
+        {"package": "libjansson4", "version": "2.14-2build2", "into": "host", "path": "pool/main/j/jansson/libjansson4_2.14-2build2_arm64.deb", "sha256": "a9d513eae76f4efb1c7370413bd21634fcfc0955e103d26af95f298af6c90abd"},
+        {"package": "make", "version": "4.3-4.1build2", "into": "host", "path": "pool/main/m/make-dfsg/make_4.3-4.1build2_arm64.deb", "sha256": "3bbbf5d426bc68fc232fc4e20f135aaf3eb76a514839acf82eeffa0dce9c81d4"},
+        {"package": "libc6", "version": "2.39-0ubuntu8.12", "into": "sysroot", "path": "pool/main/g/glibc/libc6_2.39-0ubuntu8.12_arm64.deb", "sha256": "2578bc27d4e077f5e93c283d2502bc693c516d9590a20a27840b548a4d436820"},
+        {"package": "libc6-dev", "version": "2.39-0ubuntu8.12", "into": "sysroot", "path": "pool/main/g/glibc/libc6-dev_2.39-0ubuntu8.12_arm64.deb", "sha256": "b8411b504a468c19a2acf4ff38a2015997853d078138afac76ff89c9599794b2"},
+        {"package": "linux-libc-dev", "version": "6.8.0-151.151", "into": "sysroot", "path": "pool/main/l/linux/linux-libc-dev_6.8.0-151.151_arm64.deb", "sha256": "e9fe154b8357bfdba61fe4f95690be4aaccdc8fe14e08571dc396633185a170f"},
+        {"package": "libcrypt1", "version": "1:4.4.36-4build1", "into": "sysroot", "path": "pool/main/libx/libxcrypt/libcrypt1_4.4.36-4build1_arm64.deb", "sha256": "5cd73ba112507dabd8e43b528ca9f530719a370e014b8e3e797770e6e940cccf"},
+        {"package": "libcrypt-dev", "version": "1:4.4.36-4build1", "into": "sysroot", "path": "pool/main/libx/libxcrypt/libcrypt-dev_4.4.36-4build1_arm64.deb", "sha256": "cadcc00021aa1082a8cb5cd1c2686b25b7a4d396f2029eaa1b12159ca46f1766"},
+        {"package": "libgcc-s1", "version": "14.2.0-4ubuntu2~24.04.1", "into": "sysroot", "path": "pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.1_arm64.deb", "sha256": "5b191f79ad985a9a653dbba45214619f729f9178a9bdf92f7c68db06c50d070b"},
+        {"package": "libgcc-13-dev", "version": "13.3.0-6ubuntu2~24.04.1", "into": "sysroot", "path": "pool/main/g/gcc-13/libgcc-13-dev_13.3.0-6ubuntu2~24.04.1_arm64.deb", "sha256": "609a9410d9a1f25a1cb7847de92ee9f438336a0a3a82d282c3686f52ddd61526"},
+        {"package": "libstdc++6", "version": "14.2.0-4ubuntu2~24.04.1", "into": "sysroot", "path": "pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.1_arm64.deb", "sha256": "f84a05ac45a6884109b6527e911081a38263b89e042fc94a338cf975f61a330c"},
+        {"package": "libstdc++-13-dev", "version": "13.3.0-6ubuntu2~24.04.1", "into": "sysroot", "path": "pool/main/g/gcc-13/libstdc++-13-dev_13.3.0-6ubuntu2~24.04.1_arm64.deb", "sha256": "e4911c9281d73b318ca47cb7976011a7dc13e299a91a06bc6d3e2d174cc2ce51"},
+        {"package": "zlib1g-dev", "version": "1:1.3.dfsg-3.1ubuntu2.3", "into": "sysroot", "path": "pool/main/z/zlib/zlib1g-dev_1.3.dfsg-3.1ubuntu2.3_arm64.deb", "sha256": "5ad30e35e9bb0a66a1af4d1bac3d9f2035658040affec533e058001259e2796f"},
+        {"package": "libssl-dev", "version": "3.0.13-0ubuntu3.16", "into": "sysroot", "path": "pool/main/o/openssl/libssl-dev_3.0.13-0ubuntu3.16_arm64.deb", "sha256": "a5026a035b9461fa9783e26a027f8c91bad7606ef0eeb7250382a532308bf61d"}
+      ],
+      "ffmpeg": {
+        "version": "8.1.4",
+        "license": "LGPL-2.1-or-later",
+        "url": "https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz",
+        "sha256": "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac",
+        "use": "H.264 decoder only, compiled on the user's computer; never packaged"
+      }
+    }
+  },
+  "macos-x64": {
+    "python": {
+      "version": "3.15.3",
+      "license": "PSF-2.0",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
+      "filename": "cpython-3.15.3-x86_64-apple-darwin.tar.gz",
+      "sha256": "db6b7cd50c3ef04829f2d188d1ca78c4c3a5779f3dc9818229d83d08686ad198",
+      "license_text": {
+        "url": "https://raw.githubusercontent.com/python/cpython/v3.15.3/Doc/license.rst",
+        "filename": "cpython-3.15.3-license.rst",
+        "sha256": "0d4c04850f7320219853c3c9d20cf9d2c6916524030e147f220f2b96b5ae8aeb"
+      }
+    },
+    "cmake": {
+      "version": "3.31.12",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-macos-universal.tar.gz",
+      "sha256": "799af7fd545db9bf1b9cfe72f8095880e727a2d4e0df0e3dffc3bc7b95c2d3b0"
+    },
+    "ninja": {
+      "version": "1.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip",
+      "filename": "ninja-1.13.2-mac.zip",
+      "sha256": "c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b"
+    }
+  },
+  "macos-arm64": {
+    "python": {
+      "version": "3.15.3",
+      "license": "PSF-2.0",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "filename": "cpython-3.15.3-aarch64-apple-darwin.tar.gz",
+      "sha256": "84b278fa787bc1df60ca98b94e717170ac663718e63e0babaa5777d152578646",
+      "license_text": {
+        "url": "https://raw.githubusercontent.com/python/cpython/v3.15.3/Doc/license.rst",
+        "filename": "cpython-3.15.3-license.rst",
+        "sha256": "0d4c04850f7320219853c3c9d20cf9d2c6916524030e147f220f2b96b5ae8aeb"
+      }
+    },
+    "cmake": {
+      "version": "3.31.12",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-macos-universal.tar.gz",
+      "sha256": "799af7fd545db9bf1b9cfe72f8095880e727a2d4e0df0e3dffc3bc7b95c2d3b0"
+    },
+    "ninja": {
+      "version": "1.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip",
+      "filename": "ninja-1.13.2-mac.zip",
+      "sha256": "c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b"
     }
   },
   "qt_sources": {

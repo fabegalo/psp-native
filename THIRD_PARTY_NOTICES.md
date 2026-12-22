@@ -30,10 +30,12 @@ games, firmware, saves, captures, caches and AOT translations.
 | ATRAC3/ATRAC3+ decoder | LGPL-2.1-or-later. Shipped as complete source (`third_party/atrac`) and built on the user's computer into the separate, replaceable `psp_atrac` library; no binary of it is in the package. |
 | Qt 6.8.3 (Core, Gui, Qml, Quick, Svg, image formats, platform plugins) | LGPL-3.0, dynamically linked libraries the user can replace. `licenses/Qt` holds the license texts and third-party attributions of each module and `SOURCES.txt` the exact source archives and their SHA-256. |
 | SDL 3.4.22 (Linux and macOS packages) | Zlib; shared library and headers in `sdl3/`, built by CI from the pinned source. `licenses/SDL3/LICENSE.txt`. |
-| FFmpeg libavcodec (Linux) | Not in any package. A session links the copy installed on the user's system, under that copy's own LGPL or GPL terms. |
-| Python 3.15.3 (embeddable, Windows packages) | PSF-2.0; `licenses/Python/LICENSE.txt`. |
-| CMake 3.31.12 (Windows packages) | BSD-3-Clause; `licenses/CMake`. |
-| Ninja 1.13.2 (Windows packages) | Apache-2.0; `licenses/Ninja/LICENSE.txt`. |
+| FFmpeg libavcodec (Linux) | LGPL-2.1-or-later. Not in any package: the user's computer downloads the pinned FFmpeg 8.1.4 source and compiles a shared, replaceable library with only the H.264 decoder; its license text goes with each session. |
+| Clang, binutils and development files of Ubuntu 24.04 (Linux) | Not in any package. The user's computer downloads the pinned packages from Ubuntu's archive into a private folder that keeps each package's `copyright` file. |
+| X11 helper libraries (Linux packages): libxcb-cursor, -icccm, -image, -keysyms, -render-util, -util, -xkb, libxkbcommon | MIT/X11 terms; shared, from Ubuntu 24.04, each with its `copyright` file under `licenses/`. |
+| Python 3.15.3 (embeddable on Windows; python-build-standalone 20261215 on Linux and macOS) | PSF-2.0; `licenses/Python/LICENSE.txt`. The portable build also contains OpenSSL (Apache-2.0), expat, libffi, ncurses (MIT), zlib (Zlib), bzip2, libedit, libmpdec, libuuid, Zstandard (BSD), XZ (0BSD) and SQLite (public domain); `licenses/Python/incorporated-software.rst` holds the texts CPython publishes. |
+| CMake 3.31.12 | BSD-3-Clause; `licenses/CMake`. |
+| Ninja 1.13.2 | Apache-2.0; `licenses/Ninja/LICENSE.txt`. |
 | Microsoft C/C++ runtime DLLs | Distributable code under the Visual Studio license terms; `licenses/Microsoft/Redist.txt`. The Microsoft C++ compiler itself is not redistributable and is installed by the user. |
 
 ## Sources and references

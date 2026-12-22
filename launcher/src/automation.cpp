@@ -306,15 +306,29 @@ void Automation::step() {
 
 void Automation::run_job() {
     if (options_.job_id.isEmpty()) return finish();
+    const bool tools = options_.job_mode == QLatin1String("tools");
+    if (tools && !tools_shown_) {
+        // The question a user confirms, over the home page.
+        tools_shown_ = true;
+        auto* home = window_of(engine_);
+        QVariant shown;
+        if (home) QMetaObject::invokeMethod(home, "automationShow", Q_RETURN_ARG(QVariant, shown), Q_ARG(QVariant, QStringLiteral("tools")));
+        QTimer::singleShot(900, this, [this] {
+            capture(QStringLiteral("tools"));
+            run_job();
+        });
+        return;
+    }
     const QString id = options_.job_id;
     options_.job_id.clear();
     if (launcher_.actions(id).value(QStringLiteral("target")).toString().startsWith(QLatin1String("xmb:"))) {
         out() << "automation: XMB discs " << launcher_.xmb().value(QStringLiteral("discs")).toList().size()
               << ", build tools " << launcher_.toolchain().value(QStringLiteral("buildReady")).toBool() << Qt::endl;
     }
-    bool started = false;
+    bool started = tools && launcher_.installTools();
     const auto status = launcher_.entry(id).value(QStringLiteral("status")).toString();
-    if (options_.job_mode == QLatin1String("play") && (status == QLatin1String("umd") || status == QLatin1String("media"))) {
+    if (tools) {
+    } else if (options_.job_mode == QLatin1String("play") && (status == QLatin1String("umd") || status == QLatin1String("media"))) {
         auto* home = window_of(engine_);
         QVariant result;
         started = home && launcher_.insertDisc(id) && launcher_.insertedDisc() == id &&
@@ -331,7 +345,9 @@ void Automation::run_job() {
     QVariant ok;
     if (window) QMetaObject::invokeMethod(window, "automationShow", Q_RETURN_ARG(QVariant, ok), Q_ARG(QVariant, QStringLiteral("job")));
     QTimer::singleShot(4000, this, [this] { capture(QStringLiteral("job-running")); });
-    wait_idle([this] {
+    wait_idle([this, tools] {
+        if (tools && !launcher_.toolchain().value(QStringLiteral("buildReady")).toBool()) fail(QStringLiteral("the tools are not ready"));
+        if (tools || launcher_.jobState() == QLatin1String("failed")) out() << launcher_.jobLog()->text().right(3000) << Qt::endl;
         if (launcher_.jobEntryId().startsWith(QLatin1String("xmb:"))) {
             const QString log = launcher_.jobLog()->text();
             out() << "automation: XMB reused " << log.count(QLatin1String("Reusing identical PRX build inputs:")) << " PRX inputs" << Qt::endl;
