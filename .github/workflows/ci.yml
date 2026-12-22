@@ -78,7 +78,8 @@ jobs:
             libgl-dev libegl1 libxkbcommon0 libfontconfig1 libfreetype6 libdbus-1-3 \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
             libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libegl-dev \
-            libgles-dev libdbus-1-dev libudev-dev libwayland-dev wayland-protocols libdecor-0-dev
+            libgles-dev libdbus-1-dev libudev-dev libwayland-dev wayland-protocols libdecor-0-dev \
+            libssl-dev zlib1g-dev
 
       - name: Install Ninja (Homebrew)
         if: runner.os == 'macOS'
@@ -256,6 +257,23 @@ jobs:
           "$py" -c "import sys; sys.path.insert(0, 'scripts'); from release_manifest import extract; from pathlib import Path; extract(Path(sys.argv[1]), Path(sys.argv[2]))" \
             "$RUNNER_TEMP/out/$PSP_PACKAGE.${{ matrix.extension }}" "$RUNNER_TEMP/clean"
           "$py" tests/package_smoke.py "$RUNNER_TEMP/clean/$PSP_PACKAGE" --work "$RUNNER_TEMP/smoke" --launcher
+
+      # What a first preparation does with an update file: the pinned executable on Windows, the pinned
+      # source compiled on Linux and macOS. The tool must start; no console content is involved.
+      - name: Install the decryption tool as a user's first preparation does
+        shell: bash
+        run: |
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" -c "
+          import subprocess, sys
+          sys.path.insert(0, 'scripts')
+          import psp
+          tool = psp.require_decryption_tool()
+          assert psp.registered_decryption_tool() == tool
+          text = subprocess.run([str(tool), '-h'], capture_output=True, text=True, timeout=60)
+          assert 'Usage' in text.stdout + text.stderr, text
+          print(tool)
+          "
 
       # actions/upload-artifact v7.0.2 pinned by commit SHA.
       - name: Upload the verified candidate
