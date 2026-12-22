@@ -2,8 +2,11 @@
 #include "h264_decoder.hpp"
 #include "media_formats.hpp"
 #include "fixture_elf.hpp"
+#include "h264_fixture.hpp"
+#include "h264_headers.hpp"
 #include "psp_media.hpp"
 #include "psp_mpeg.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -147,9 +150,79 @@ void mpeg_playback(const std::vector<std::uint8_t>& bytes){
     std::cout<<"Original MPEG HLE: "<<probe.video_frames<<" colored AVC frames, "<<probe.audio_frames<<" ATRAC frames with nonzero PCM, blocking native callbacks, ring wrap and a skipped-movie restart passed\n";movie_probe=nullptr;
 }
 }
+// Every host decoder must return the owned pictures unchanged, in output order and with their own timestamps.
+void avc_contract(const PcmStream& stream,unsigned waits) {
+    struct Expected {unsigned order,left,right,cb,cr;std::int64_t stamp;};
+    std::vector<Expected> expected;std::vector<pspnative::VideoFrame> frames;pspnative::H264Decoder decoder(480,272);
+    std::int64_t stamp=100;unsigned frame=0,base=0;std::size_t submitted=0;
+    auto submit=[&](PcmPicture kind,unsigned order) {
+        const auto n=static_cast<unsigned>(submitted);const Expected picture{base+order,1+(n*37)%254,255-(n*11)%200,90+n,200-n,++stamp};
+        const auto unit=pcm_picture(stream,kind,frame,order,picture.left,picture.right,picture.cb,picture.cr);
+        if(kind==PcmPicture::idr) {
+            const auto units=pspnative::h264_units(unit);require(units.size()==3&&units[0][0]==0x67&&units[1][0]==0x68&&units[2][0]==0x65,"H.264 units were split wrongly");
+            const auto header=pspnative::h264_sequence(units[0]);
+            require(header.width==stream.width&&header.height==stream.height&&header.order_type==stream.order_type&&header.reorder==waits&&
+                    header.full_range==stream.full_range&&header.matrix==(stream.bt709?1u:2u)&&!header.cropped&&header.frames_only,"H.264 sequence header was read wrongly");
+            const auto slice=pspnative::h264_slice(units[2],header);require(slice.idr&&slice.reference&&slice.order_lsb==(order&15),"H.264 slice header was read wrongly");
+        }
+        expected.push_back(picture);++submitted;
+        for(auto& output:decoder.submit(unit,picture.stamp))frames.push_back(std::move(output));
+#ifndef _WIN32
+        // Media Foundation returns pictures when its worker has them; the other hosts wait only for the output order.
+        if(waits<submitted)require(frames.size()>=submitted-waits,"H.264 picture came out late");
+#endif
+    };
+    for(unsigned sequence=0;sequence<2;++sequence) {
+        frame=0;submit(PcmPicture::idr,0);
+        // More than sixteen positions, so the transmitted low bits wrap.
+        for(unsigned group=1;group<=6;++group){++frame;submit(PcmPicture::reference,group*4);if(!stream.order_type){++frame;submit(PcmPicture::between,group*4-2);--frame;}}
+        base+=1000;
+    }
+    for(auto& output:decoder.drain())frames.push_back(std::move(output));
+    if(!stream.order_type)std::sort(expected.begin(),expected.end(),[](const auto& a,const auto& b){return a.order<b.order;});
+    require(frames.size()==expected.size(),"H.264 decoder lost or repeated a picture");
+    for(std::size_t i=0;i<frames.size();++i) {
+        const auto& f=frames[i];const auto& e=expected[i];
+        require(f.timestamp==e.stamp,"H.264 pictures left output order or lost their timestamps");
+        require(f.width==stream.width&&f.height==stream.height&&f.matrix==(stream.bt709?1u:2u),"H.264 picture geometry or colour matrix is wrong");
+        for(unsigned y=0;y<f.height;++y)for(unsigned x=0;x<f.width;++x)require(f.nv12[y*f.stride+x]==(x<16?e.left:e.right),"H.264 luma changed");
+        for(unsigned y=0;y<f.height/2;++y)for(unsigned x=0;x<f.width;++x)require(f.nv12[std::size_t(f.stride)*f.height+y*f.stride+x]==(x&1?e.cr:e.cb),"H.264 chroma changed");
+    }
+}
+// Decodes a whole original movie and prints what every host decoder must reproduce: the pictures, their
+// order and timestamps, and after which access unit each one comes out.
+int avc_digest(const std::filesystem::path& path) {
+    const auto movie=read(path);require(movie.size()>=16&&std::string(movie.begin(),movie.begin()+4)=="PSMF","Invalid original PSMF fixture");
+    const auto first=be32(movie,8),length=be32(movie,12);require(first<=movie.size()&&length<=movie.size()-first,"PSMF stream exceeds file");
+    std::uint64_t pictures=0xcbf29ce484222325u,delivery=pictures;
+    auto mix=[](std::uint64_t& hash,std::uint64_t value){for(unsigned i=0;i<8;++i){hash^=(value>>(8*i))&255;hash*=0x100000001b3u;}};
+    pspnative::H264Decoder decoder(480,272);pspnative::MpegDemux stream;pspnative::AvcAssembler assembler;unsigned frames=0,units=0,first_unit=0;
+    auto take=[&](const std::vector<pspnative::VideoFrame>& output) {
+        mix(delivery,output.size());
+        for(const auto& frame:output) {
+            if(!frames++){first_unit=units;std::cout<<frame.width<<'x'<<frame.height<<" matrix="<<frame.matrix;}
+            mix(pictures,static_cast<std::uint64_t>(frame.timestamp));mix(pictures,(std::uint64_t(frame.width)<<32)|frame.height);mix(pictures,frame.matrix);
+            for(unsigned y=0;y<frame.height*3/2;++y)for(unsigned x=0;x<frame.width;++x){pictures^=frame.nv12[std::size_t(y)*frame.stride+x];pictures*=0x100000001b3u;}
+        }
+    };
+    auto submit=[&](const pspnative::AvcUnit& unit){++units;take(decoder.submit(unit.bytes,units));};
+    for(std::size_t at=first;at<std::size_t(first)+length;) {
+        const auto size=std::min<std::size_t>(65536,std::size_t(first)+length-at);
+        for(const auto& packet:stream.push(std::span(movie).subspan(at,size)))if(packet.stream==0xe0)for(const auto& unit:assembler.push(packet))submit(unit);
+        at+=size;
+    }
+    take(decoder.drain());require(frames>0,"Original AVC produced no decoded frames");
+    std::cout<<" units="<<units<<" pictures="<<frames<<" first after unit "<<first_unit<<std::hex<<" digest="<<pictures<<" delivery="<<delivery<<std::dec<<'\n';
+    return 0;
+}
+#ifdef _WIN32
 int wmain(int argc,wchar_t** argv) {
+#else
+int main(int argc,char** argv) {
+#endif
     try {
-        require(argc>=1&&argc<=4,"Usage: media_decode_tests [original.AT3 [original.PMF [looping.AT3]]]");
+        if(argc==3&&std::filesystem::path(argv[1])=="--avc")return avc_digest(argv[2]);
+        require(argc>=1&&argc<=4,"Usage: media_decode_tests [--avc original.PMF | original.AT3 [original.PMF [looping.AT3]]]");
         bool rejected=false;try{(void)pspnative::atrac_format({});}catch(const std::exception&){rejected=true;}
         require(rejected,"Empty RIFF accepted");
         std::vector<std::uint8_t> riff;auto word=[&](unsigned value){for(unsigned i=0;i<4;++i)riff.push_back(static_cast<std::uint8_t>(value>>(8*i)));};auto tag=[&](const char* text){riff.insert(riff.end(),text,text+4);};
@@ -188,8 +261,10 @@ int wmain(int argc,wchar_t** argv) {
         const auto flushed=avc_units.push(avc_packet(4000,{},{0,0,0,1,9,0xf0,0x41,4}),true);
         require(stamped.size()==1&&stamped[0].pts==1000&&stamped[0].dts==900&&unstamped.size()==1&&!unstamped[0].pts&&!unstamped[0].dts&&flushed.size()==2&&!flushed[0].pts&&flushed[1].pts==4000,"AVC timestamps must belong only to the first access unit commencing in a PES packet");
         fragment.payload[4]=0;rejected=false;try{audio_frames.push(fragment);}catch(const std::exception&){rejected=true;}require(rejected,"Invalid PSMF frame sync accepted");
+        avc_contract({},0);avc_contract({.order_type=0,.reorder=1},1);avc_contract({.width=96,.height=80,.order_type=0},16);
+        avc_contract({.width=64,.full_range=true,.bt709=true},0);
         pspnative::H264Decoder decoder(480,272);
-        if(argc==1){std::cout<<"RIFF rejection, ATRAC halfway buffer, split PES framing and Windows H.264 initialization passed\n";return 0;}
+        if(argc==1){std::cout<<"RIFF rejection, ATRAC halfway buffer, split PES framing and H.264 pictures, order and range passed\n";return 0;}
         const auto atrac=read(argv[1]);const auto format=pspnative::atrac_format(atrac);
         require(std::uint64_t(format.data_offset)+format.data_bytes<=atrac.size(),"Truncated ATRAC fixture");
         if(argc==2){atrac_loops(atrac,static_cast<unsigned>(atrac.size()));atrac_loops(atrac,65536,-1);return 0;}

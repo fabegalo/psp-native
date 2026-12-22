@@ -13,14 +13,14 @@ Execute software do PlayStation Portable no Windows, no Linux e no macOS com rec
 
 ## Compatibilidade
 
-LEGO Batman, GTA: Vice City Stories e Chains of Olympus chegaram ao gameplay pela XMB original no perfil PSP-1000. Os jogos completos ainda aguardam validação. Esses testes foram no Windows x64; o Linux x64 já iniciou a XMB original, e Windows ARM64, Linux ARM64 e macOS só passaram pelos testes automáticos. No Linux e no macOS, o software que reproduz um vídeo H.264 para nesse ponto, e ainda não há salvamento pelo diálogo original, arquivos protegidos do disco nem RetroAchievements. Cada [versão](https://github.com/fabegalo/psp-native/releases) lista o que foi medido.
+LEGO Batman, GTA: Vice City Stories e Chains of Olympus chegaram ao gameplay pela XMB original no perfil PSP-1000. Os jogos completos ainda aguardam validação. Esses testes foram no Windows x64; o Linux x64 já iniciou a XMB original, e Windows ARM64, Linux ARM64 e macOS só passaram pelos testes automáticos. No Linux e no macOS ainda não há salvamento pelo diálogo original, arquivos protegidos do disco nem RetroAchievements. Cada [versão](https://github.com/fabegalo/psp-native/releases) lista o que foi medido.
 
 ## Compilar a partir do código-fonte
 
 Baixe o pacote do seu sistema em [Releases](https://github.com/fabegalo/psp-native/releases) ou compile você mesmo com as instruções abaixo. Preparar um jogo o compila no seu computador, então instale antes as ferramentas de C++:
 
 - **Windows x64 e ARM64:** ferramentas de C++ do Visual Studio 2022 com o Windows SDK.
-- **Linux:** `sudo apt install clang cmake ninja-build python3 libssl-dev zlib1g-dev libxcb-cursor0` (Ubuntu 24.04 ou posterior; use os pacotes equivalentes em outras distribuições).
+- **Linux:** `sudo apt install clang cmake ninja-build python3 libssl-dev zlib1g-dev libavcodec-dev libxcb-cursor0` (Ubuntu 24.04 ou posterior; use os pacotes equivalentes em outras distribuições).
 - **macOS 12 ou posterior:** `xcode-select --install` e depois `brew install cmake ninja python openssl@3`. O aplicativo não é notarizado: antes de abri-lo pela primeira vez, execute `xattr -dr com.apple.quarantine` na pasta extraída.
 
 <details>

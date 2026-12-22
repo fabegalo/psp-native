@@ -439,7 +439,7 @@ sessions embed each user's own translated module).
 Linux and macOS sessions use one SDL 3 adapter (`src/host_sdl.cpp`, the audio worker in
 `src/psp_audio.cpp`) for the window, keyboard, gamepad and PCM; Windows keeps Win32, waveOut and
 XInput. Key codes, gamepad mapping, letterbox and captures are shared (`src/host_common.cpp`).
-H.264 stays Media Foundation only (A4), as do the KIRK reference tools and achievements.
+The KIRK reference tools and achievements stay Windows only.
 
 A Windows package holds the launcher, a static-runtime `psp-content` importer, the
 project sources a preparation compiles, the pinned PSPRecomp sparse cone with the locked
@@ -497,10 +497,17 @@ MSVC with a precompiled header only, or more jobs only.
 
 A4 approved on 2026-12-07: codec HLE may use a separately built, replaceable
 LGPL-2.1-or-later ATRAC3/ATRAC3+ DLL, with corresponding source/notices, and the
-Windows Media Foundation H.264 decoder; hosts without it report H.264 decoding as
-unsupported at the first access unit. This does not authorize PPSSPP's GPL core,
+Windows Media Foundation H.264 decoder. This does not authorize PPSSPP's GPL core,
 CPU execution, HLE or renderer code. Own code remains BSD-3-Clause. Codec buffers,
 guest memory, timing, audio and display remain owned by the one console runtime.
+
+A4 extended on 2026-12-21: macOS decodes H.264 with the system's VideoToolbox, and Linux with
+the FFmpeg libavcodec installed on the user's computer. That library is linked when a session
+is prepared there and is never packaged, so its LGPL or GPL build does not reach a release.
+VideoToolbox returns pictures in decoding order; `src/h264_headers.cpp` reads the few headers
+needed to restore output order. Both adapters return a picture as soon as output order allows.
+Media Foundation returns the same pictures about twelve access units later, and not after the
+same unit on every run. The alternatives were OpenH264 (no B slices) and a packaged FFmpeg.
 
 A4 extended on 2026-12-14: the avcodec.prx boundary (sceVideocodec, sceAudiocodec,
 sceMpegbase) is low-level HLE in MediaServices, so original callers such as

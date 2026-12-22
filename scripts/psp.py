@@ -469,6 +469,9 @@ def require_tools():
     if missing:
         raise ValueError('Missing preparation tools: ' + ', '.join(missing) + ' (' +
                          ('install the Microsoft C++ Build Tools; ' if os.name == 'nt' else '') + 'see Requirements in the README)')
+    if sys.platform == 'linux' and not ffmpeg_library():
+        raise ValueError('Missing the FFmpeg development files that sessions decode H.264 movies with '
+                         '(libavcodec-dev on Ubuntu; see Requirements in the README)')
     machine = HOST.split('-')[1]
     if os.name == 'nt' and os.environ.get('VSCMD_ARG_TGT_ARCH', machine) != machine:
         # Its LIB and INCLUDE paths are the C++ library and SDK that prepared code links.
@@ -571,6 +574,13 @@ def llvm_toolchain(install=True):
             shutil.rmtree(target)  # an incomplete or altered install of this pinned version
         install_llvm(pin, target)
     raise ValueError(f"LLVM {pin['version']} is not installed; run a preparation online once")
+
+
+def ffmpeg_library():
+    """The system libavcodec a Linux session links, by its exact release; '' when its development files are missing."""
+    found = Path(subprocess.run([shutil.which('clang++') or 'clang++', '-print-file-name=libavcodec.so'],
+                                capture_output=True, text=True, errors='replace').stdout.strip())
+    return found.resolve().name if found.is_absolute() and found.exists() else ''
 
 
 def compiler_args():
@@ -790,6 +800,8 @@ def install_session(cmake, library, jobs, fresh, source_module_sha=''):
                     source_module_sha256=source_module_sha)
     if os.environ.get('PSP_NATIVE_VULKAN') == '1':
         identity['vulkan'] = True
+    if sys.platform == 'linux':
+        identity['ffmpeg'] = ffmpeg_library()  # a system upgrade that replaces it needs a new link
     sdk = achievements_sdk()
     if sdk:
         identity['achievements'] = achievements_inputs(sdk)

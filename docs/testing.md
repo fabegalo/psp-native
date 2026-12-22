@@ -99,8 +99,10 @@ six targets; `release.yml` publishes only from a tag of the computed version on 
 original-software evidence. Neither uses games, firmware or keys.
 Outside CI, Linux x64 can be configured, built and tested with clang under WSL; Linux ARM64,
 macOS Intel, macOS Apple Silicon and Windows ARM64 are built and tested only by the runners.
-Hosts without the Media Foundation decoder refuse H.264 access units with an explicit error,
-which `psp_media_services` checks there instead of the decoded picture.
+`media_format_contracts` decodes owned H.264 streams on every host and compares each sample,
+the output order, timestamps, sample range and colour matrix. `media_decode_tests --avc
+<movie.pmf>` prints a digest of a whole user-owned movie; its `digest` must match between
+hosts, while `delivery` (when each picture came out) varies on Windows.
 
 ## Controller automation
 

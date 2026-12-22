@@ -13,14 +13,14 @@ Run PlayStation Portable software on Windows, Linux and macOS by compiling Alleg
 
 ## Compatibility
 
-LEGO Batman, GTA: Vice City Stories and Chains of Olympus have reached gameplay from the original XMB on the PSP-1000 profile. Full games remain unverified. Those runs were on Windows x64; Linux x64 has started the original XMB, and Windows ARM64, Linux ARM64 and macOS have only run the automated tests. On Linux and macOS, software that plays an H.264 movie stops at it, and saving through the original dialog, protected disc files and RetroAchievements are not available yet. Each [release](https://github.com/fabegalo/psp-native/releases) lists what was measured.
+LEGO Batman, GTA: Vice City Stories and Chains of Olympus have reached gameplay from the original XMB on the PSP-1000 profile. Full games remain unverified. Those runs were on Windows x64; Linux x64 has started the original XMB, and Windows ARM64, Linux ARM64 and macOS have only run the automated tests. On Linux and macOS, saving through the original dialog, protected disc files and RetroAchievements are not available yet. Each [release](https://github.com/fabegalo/psp-native/releases) lists what was measured.
 
 ## Build from source
 
 Download the package for your system from [Releases](https://github.com/fabegalo/psp-native/releases), or build it yourself with the instructions below. Preparing a game compiles it on your computer, so install the C++ tools first:
 
 - **Windows x64 and ARM64:** Visual Studio 2022 C++ Build Tools with the Windows SDK.
-- **Linux:** `sudo apt install clang cmake ninja-build python3 libssl-dev zlib1g-dev libxcb-cursor0` (Ubuntu 24.04 or later; use the equivalent packages elsewhere).
+- **Linux:** `sudo apt install clang cmake ninja-build python3 libssl-dev zlib1g-dev libavcodec-dev libxcb-cursor0` (Ubuntu 24.04 or later; use the equivalent packages elsewhere).
 - **macOS 12 or later:** `xcode-select --install`, then `brew install cmake ninja python openssl@3`. The app is not notarized: before opening it the first time, run `xattr -dr com.apple.quarantine` on the extracted folder.
 
 <details>
