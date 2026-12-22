@@ -301,7 +301,7 @@ class Containers(unittest.TestCase):
                     out.addfile(info, io.BytesIO(data))
             pin = dict(version='23.1.7', url='https://invalid.example/llvm.tar.xz', sha256=psp.sha_file(archive))
             user = tmp / 'user'
-            target = user / 'tools/llvm-23.1.7-x64'
+            target = user / 'tools' / ('llvm-23.1.7-' + psp.HOST.split('-')[1])
             with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
                 psp.install_llvm(dict(pin, sha256='0' * 64), target, archive)
             self.assertFalse(target.exists())
