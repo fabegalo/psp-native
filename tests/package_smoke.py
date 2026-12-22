@@ -47,6 +47,7 @@ def main():
     cli = [*python, str(package / 'scripts/psp.py')]
 
     def run(*arguments, timeout=3600, code=0):
+        print('+ psp.py', *arguments, flush=True)
         result = subprocess.run([*cli, *arguments], cwd=work, env=env, capture_output=True, text=True, timeout=timeout)
         with (work / 'log.txt').open('a', encoding='utf-8') as log:
             log.write(result.stdout + result.stderr)
@@ -70,6 +71,7 @@ def main():
             gui['QT_QPA_FONTDIR'] = os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Fonts')
 
         def launcher(*arguments):
+            print('+ launcher', *arguments, flush=True)
             result = subprocess.run([str(executable), '--automate', '--data-dir', str(work / 'launcher'), *arguments],
                                     env=gui, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=2400)
             output = result.stdout + result.stderr

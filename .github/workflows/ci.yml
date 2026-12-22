@@ -263,8 +263,10 @@ jobs:
       # The launcher installs what is missing; the package is read-only and a virtual display shows the windows.
       - name: Install and use the archive on a clean Debian 13
         if: runner.os == 'Linux'
+        timeout-minutes: 25
         run: |
-          docker run --rm -e PSP_PACKAGE -v "$GITHUB_WORKSPACE:/repo:ro" -v "$RUNNER_TEMP/clean:/clean:ro" -v "$RUNNER_TEMP/smoke:/smoke" \
+          # --init: xvfb-run waits forever for its server's signal when it is the container's first process.
+          docker run --rm --init -e PSP_PACKAGE -v "$GITHUB_WORKSPACE:/repo:ro" -v "$RUNNER_TEMP/clean:/clean:ro" -v "$RUNNER_TEMP/smoke:/smoke" \
             debian:trixie-slim bash -euc '
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends ca-certificates fonts-dejavu-core xkb-data xvfb xauth \
