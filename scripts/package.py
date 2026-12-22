@@ -285,7 +285,8 @@ def deploy_qt(build, output, cache_values, target):
     return found[0] if found else ''
 
 
-X11_HELPERS = r'libxcb-(cursor|icccm|image|keysyms|render-util|util|xkb)\.so\.\d+|libxkbcommon(-x11)?\.so\.\d+'
+# X11 helpers and WebP (the launcher's own artwork; Qt for ARM64 uses the system's), which a desktop may lack.
+BUNDLED_LIBRARIES = r'libxcb-(cursor|icccm|image|keysyms|render-util|util|xkb)\.so\.\d+|libxkbcommon(-x11)?\.so\.\d+|lib(webp(demux|mux)?|sharpyuv)\.so\.\d+'
 
 
 def deploy_qt_linux(binary, output, qt):
@@ -305,15 +306,16 @@ def deploy_qt_linux(binary, output, qt):
     for folder in plugins:
         for library in folder.glob('*.so'):
             # Only the X11 and offscreen platforms: the others need a display stack Qt does not ship.
-            if folder.name != 'platforms' or library.name in {'libqxcb.so', 'libqoffscreen.so'}:
+            # The launcher shows no TIFF image, whose plugin needs more system libraries.
+            if library.name != 'libqtiff.so' and (folder.name != 'platforms' or library.name in {'libqxcb.so', 'libqoffscreen.so'}):
                 copy(library, output / 'plugins' / folder.name / library.name)
                 sources.append(library)
-    # Every Qt library (and Qt's ICU) these binaries resolve, and the X11 helpers a desktop may lack;
+    # Every Qt library (and Qt's ICU) these binaries resolve, and those of BUNDLED_LIBRARIES;
     # the other system libraries stay with the system.
     qt_lib = (qt / 'lib').resolve()
     for source in sources:
         for name, resolved in re.findall(r'^\s*(\S+) => (/\S+|not found)', subprocess.check_output(['ldd', str(source)], text=True), re.M):
-            helper = re.fullmatch(X11_HELPERS, name)
+            helper = re.fullmatch(BUNDLED_LIBRARIES, name)
             if resolved == 'not found':
                 if helper:
                     raise ValueError('install the library to package: ' + name)

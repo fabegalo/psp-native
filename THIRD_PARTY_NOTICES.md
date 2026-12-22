@@ -32,7 +32,7 @@ games, firmware, saves, captures, caches and AOT translations.
 | SDL 3.4.22 (Linux and macOS packages) | Zlib; shared library and headers in `sdl3/`, built by CI from the pinned source. `licenses/SDL3/LICENSE.txt`. |
 | FFmpeg libavcodec (Linux) | LGPL-2.1-or-later. Not in any package: the user's computer downloads the pinned FFmpeg 8.1.4 source and compiles a shared, replaceable library with only the H.264 decoder; its license text goes with each session. |
 | Clang, binutils and development files of Ubuntu 24.04 (Linux) | Not in any package. The user's computer downloads the pinned packages from Ubuntu's archive into a private folder that keeps each package's `copyright` file. |
-| X11 helper libraries (Linux packages): libxcb-cursor, -icccm, -image, -keysyms, -render-util, -util, -xkb, libxkbcommon | MIT/X11 terms; shared, from Ubuntu 24.04, each with its `copyright` file under `licenses/`. |
+| X11 helper libraries (Linux packages): libxcb-cursor, -icccm, -image, -keysyms, -render-util, -util, -xkb, libxkbcommon; on ARM64 also libwebp | MIT/X11 terms, libwebp BSD-3-Clause; shared, from Ubuntu 24.04, each with its `copyright` file under `licenses/`. |
 | Python 3.15.3 (embeddable on Windows; python-build-standalone 20261215 on Linux and macOS) | PSF-2.0; `licenses/Python/LICENSE.txt`. The portable build also contains OpenSSL (Apache-2.0), expat, libffi, ncurses (MIT), zlib (Zlib), bzip2, libedit, libmpdec, libuuid, Zstandard (BSD), XZ (0BSD) and SQLite (public domain); `licenses/Python/incorporated-software.rst` holds the texts CPython publishes. |
 | CMake 3.31.12 | BSD-3-Clause; `licenses/CMake`. |
 | Ninja 1.13.2 | Apache-2.0; `licenses/Ninja/LICENSE.txt`. |

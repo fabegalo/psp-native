@@ -80,7 +80,7 @@ jobs:
             libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libegl-dev \
             libgles-dev libdbus-1-dev libudev-dev libwayland-dev wayland-protocols libdecor-0-dev \
             libavcodec-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
-            libxcb-util1 libxcb-xkb1 libxkbcommon-x11-0
+            libxcb-util1 libxcb-xkb1 libxkbcommon-x11-0 libwebp7 libwebpdemux2 libwebpmux3
 
       - name: Install Ninja (Homebrew)
         if: runner.os == 'macOS'
