@@ -275,6 +275,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='new package directory')
     parser.add_argument('--platform', choices=PLATFORMS)
     parser.add_argument('--archive', type=Path, help='also write this .zip/.tar.gz and its .sha256')
+    parser.add_argument('--require-clean', action='store_true', help='refuse modified or untracked project sources, as a release does')
     parser.add_argument('--cache', type=Path, default=ROOT / '.local/release-cache', help='pinned download cache')
     args = parser.parse_args()
     host = {'Windows': 'windows', 'Linux': 'linux', 'Darwin': 'macos'}[platform.system()]
@@ -293,6 +294,9 @@ def main():
         parser.error('a Release build with the launcher (Qt 6) is required')
     if output.is_relative_to(ROOT) and not output.is_relative_to(ROOT / '.local'):
         parser.error('stage the package outside the source tree (or under .local)')
+    changes = git('status', '--porcelain', '--', *SOURCES, *SOURCE_DIRS).strip()
+    if args.require_clean and changes:
+        parser.error('modified project sources:\n' + changes)
     version = compute_version.current()
     output.mkdir(parents=True, exist_ok=False)
     project_sources(output)
@@ -308,7 +312,7 @@ def main():
     files = {p.relative_to(output).as_posix(): sha(p) for p in sorted(output.rglob('*')) if p.is_file() and not p.is_symlink()}
     manifest = dict(format=1, name='psp-native', version=version, platform=target,
                     source_commit=git('rev-parse', 'HEAD').strip(),
-                    source_dirty=bool(git('status', '--porcelain', '--', *SOURCES, *SOURCE_DIRS).strip()),
+                    source_dirty=bool(changes),
                     psprecomp_revision=revision, qt_version=qt_version, bundled_tools=tools,
                     # Native sessions need the Windows x64 host adapters (window, waveOut, XInput, Media Foundation).
                     interactive_host=target == 'windows-x64', execution_validated=target in EXECUTION_VALIDATED,

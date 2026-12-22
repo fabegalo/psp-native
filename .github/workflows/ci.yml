@@ -221,7 +221,7 @@ jobs:
         run: |
           py=python3; [ "$RUNNER_OS" = Windows ] && py=python
           mkdir -p "$RUNNER_TEMP/stage" "$RUNNER_TEMP/out"
-          "$py" scripts/package.py --build build --output "$RUNNER_TEMP/stage/$PSP_PACKAGE" \
+          "$py" scripts/package.py --build build --require-clean --output "$RUNNER_TEMP/stage/$PSP_PACKAGE" \
             --archive "$RUNNER_TEMP/out/$PSP_PACKAGE.${{ matrix.extension }}" --cache "$RUNNER_TEMP/release-cache"
           "$py" scripts/verify_package.py "$RUNNER_TEMP/stage/$PSP_PACKAGE"
 
