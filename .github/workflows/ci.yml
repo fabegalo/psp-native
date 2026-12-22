@@ -272,7 +272,11 @@ jobs:
               apt-get install -y -qq --no-install-recommends ca-certificates fonts-dejavu-core xkb-data xvfb xauth \
                 libegl1 libgl1 libopengl0 libfontconfig1 libglib2.0-0t64 libdbus-1-3 libx11-xcb1 libxcb-glx0 libxcb-randr0 \
                 libxcb-render0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-xinerama0 libxcb-xinput0 \
-                libxext6 libxcursor1 libxi6 libxrandr2 libxss1 libxfixes3 > /dev/null
+                libxext6 libxcursor1 libxi6 libxrandr2 libxss1 libxfixes3 libsm6 libice6 libgssapi-krb5-2 > /dev/null
+              # Every library the launcher loads comes with the package or with any desktop (the GTK theme is optional).
+              missing=$(find "/clean/$PSP_PACKAGE/psp-native" "/clean/$PSP_PACKAGE"/{lib,plugins,qml,bin,sdl3/lib} -type f \
+                ! -path "*/platformthemes/*" \( -name "*.so*" -o -perm -100 \) -exec ldd {} + 2>/dev/null | grep "not found" | sort | uniq -c || true)
+              [ -z "$missing" ] || { echo "Missing: $missing"; exit 1; }
               for tool in clang gcc cc make cmake ninja python3 python; do ! command -v $tool || exit 1; done
               xvfb-run -a "/clean/$PSP_PACKAGE/tools/python/bin/python3" -B /repo/tests/package_smoke.py "/clean/$PSP_PACKAGE" --work /smoke --launcher'
 
