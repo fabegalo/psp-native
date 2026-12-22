@@ -171,17 +171,29 @@ void Automation::check_saves() {
     update.kind = QStringLiteral("firmware");
     update.role = QStringLiteral("system-update");
     update.headerTitle = QStringLiteral("6.61");
-    update.reasonCode = QStringLiteral("firmware-not-bootable");
+    update.status = QStringLiteral("ready");
+    update.path = data.filePath(QStringLiteral("EBOOT.PBP"));
     update.sha256 = QString(64, QLatin1Char('b'));
     const auto install = [&](const QString& profile) {
         const QString folder = data.filePath(profile + QStringLiteral("/firmware/%1/F0").arg(update.sha256));
         return put(data.filePath(profile + QStringLiteral("/build/prx-abi.txt")), "test") &&
+               QDir().mkpath(folder + QStringLiteral("/../F1")) &&
                put(folder + QStringLiteral("/kd/registry.prx"), "test") && put(folder + QStringLiteral("/vsh/module/vshmain.prx"), "test") &&
                put(folder + QStringLiteral("/vsh/etc/version.txt"), "release:6.61:");
     };
     if (!install(QStringLiteral("first")) || console::installed_flash(fixture.path(), {update}).isEmpty() ||
         !install(QStringLiteral("second")) || !console::installed_flash(fixture.path(), {update}).isEmpty())
         fail(QStringLiteral("XMB: installed flash discovery or ambiguity"));
+    // The update file alone is a system source; an unsupported package or a vanished file is not.
+    Entry other = update;
+    other.status = QStringLiteral("unsupported");
+    if (!console::system_update({update}, {}).isEmpty() || !put(update.path, "pbp") ||
+        console::system_update({other, update}, {}) != update.path || !console::system_update({other}, {}).isEmpty())
+        fail(QStringLiteral("XMB: system update selection"));
+    const auto fresh = console::command(nullptr, QStringLiteral("play"), true, {{QStringLiteral("xmbUpdate"), update.path}},
+                                        fixture.path(), fixture.path());
+    if (!fresh.error.isEmpty() || fresh.arguments.value(2) != update.path)
+        fail(QStringLiteral("XMB: first start from the update file"));
     const QString flash = data.filePath(QStringLiteral("test flash0"));
     Entry disc;
     disc.system = QStringLiteral("psp");
@@ -198,6 +210,8 @@ void Automation::check_saves() {
     if (request(nullptr, "play").error.isEmpty()) fail(QStringLiteral("XMB: accepted missing flash"));
     if (!put(flash + QStringLiteral("/kd/registry.prx"), "prx") || !put(flash + QStringLiteral("/vsh/module/vshmain.prx"), "prx") ||
         !put(disc.path, "iso")) return fail(QStringLiteral("XMB: fixture"));
+    if (request(nullptr, "play").error.isEmpty() || !data.mkpath(QStringLiteral("F1")))
+        fail(QStringLiteral("XMB: accepted flash0 without its flash1"));
     const auto empty = request(nullptr, "play");
     const auto refused = [&] { return !request(&disc, "play").error.isEmpty(); };
     if (!empty.error.isEmpty() || empty.arguments.contains(QStringLiteral("--umd")) ||

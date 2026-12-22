@@ -106,11 +106,13 @@ preparation, before the existing generic AOT pipeline; preserve originals and th
 shared runtime. Verify implementation licensing and the no-protection-bypass
 constraint before integration. This approval does not qualify gameplay, authorize
 committing keys or proprietary translations, or replace original firmware boot.
-The initial adapter invokes an explicitly configured, hash-verified standalone
-`pspdecrypt` 1.0 executable (GPLv3) offline. The configuration is `PSP_NATIVE_DECRYPT_TOOL`
-or, for the launcher and CLI alike, the user's `psp-native/tools/pspdecrypt.json` registration
-(a child folder and the pinned SHA-256, as for A14's reader). It is not linked or distributed with
-psp-native; no GPL implementation or key table is copied into the BSD sources.
+The adapter invokes a hash-verified standalone `pspdecrypt` 1.0 executable (GPLv3) offline:
+`PSP_NATIVE_DECRYPT_TOOL` or, for the launcher and CLI alike, the user's
+`psp-native/tools/pspdecrypt.json` registration (a child folder and the pinned SHA-256, as for A14's
+reader). Without either, the first use downloads the upstream release archive into that folder and
+accepts only the pinned executable. The same tool extracts the user's 6.61 update package once into the
+profile (`firmware/<package SHA-256>/F0`, `F1` and a receipt of every file); reuse verifies the receipt and
+keeps an altered folder aside. It is not linked or distributed with psp-native; no GPL implementation or key table is copied into the BSD sources.
 Catalog provenance binds encrypted-module, tool and output hashes; invalid headers,
 tool changes, failed preparation and non-MIPS output cannot replace a valid module.
 The session embeds the encrypted original's hash and checks the mounted disc against
@@ -644,8 +646,7 @@ do not prove clipping. Voice taps can span multiple key-ons.
 Keyboard/XInput feed controller
 sampling. Display reads physical VRAM. Kernel waits, controller sampling and vblank
 currently derive from one monotonic host clock, with a common vblank ratio. Calibrated
-hardware-cycle timing and performance remain unqualified. Firmware PSAR/module
-preparation, original VSH/reset boot, physical Media Engine execution, persistent
+hardware-cycle timing and performance remain unqualified. Original reset/IPL boot, physical Media Engine execution, persistent
 Memory Stick/saves and other hardware profiles remain additional integration work.
 
 Generated units span 4 KiB of guest code. At 16 KiB, MSVC skipped its optimizer for

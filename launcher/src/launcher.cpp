@@ -518,6 +518,9 @@ QString Launcher::launch_target(const QString& id) const {
 QJsonObject Launcher::xmb_settings() const {
     auto options = settings_;
     if (!options.contains(QStringLiteral("xmbFlash"))) options.insert(QStringLiteral("xmbFlash"), detected_flash_);
+    // Without an extracted flash0 the CLI installs the user's update package before preparing or starting.
+    options.insert(QStringLiteral("xmbUpdate"), console::system_update(
+        model_.entries(), settings_.value(QStringLiteral("activeFirmware")).toObject().toVariantMap()));
     if (automated_ && !console::session_settings(options).value(QStringLiteral("xmbSeconds")).toInt()) {
         auto session = options.value(QStringLiteral("session")).toObject();
         session.insert(QStringLiteral("xmbSeconds"), 20);
@@ -582,7 +585,7 @@ QVariantMap Launcher::xmb() const {
     for (const Entry& e : model_.entries())
         if (e.isDisc() && e.viaXmb)
             discs << QVariantMap{{QStringLiteral("id"), kXmbPrefix + e.id}, {QStringLiteral("title"), e.displayTitle()}};
-    return {{QStringLiteral("flash"), QDir::toNativeSeparators(settings_.value(QStringLiteral("xmbFlash")).toString(detected_flash_))},
+    return {{QStringLiteral("flash"), QDir::toNativeSeparators(console::system_source(xmb_settings()))},
             {QStringLiteral("data"), QDir::toNativeSeparators(data)}, {QStringLiteral("discs"), discs}};
 }
 
@@ -672,8 +675,8 @@ QVariantMap Launcher::actions(const QString& requested) const {
             return result(false, QStringLiteral("Direct boot unavailable. Import the UMD into the active console profile first."));
         return result(false, QStringLiteral("This game cannot be prepared"));
     }
-    if (xmb && !console::flash_available(xmb_settings().value(QStringLiteral("xmbFlash")).toString())) {
-        auto state = result(false, QStringLiteral("Choose an extracted PSP-1000 6.61 flash0 folder"));
+    if (xmb && console::system_source(xmb_settings()).isEmpty()) {
+        auto state = result(false, QStringLiteral("Add the PSP 6.61 update file (EBOOT.PBP)"));
         state.insert(QStringLiteral("needsFlash"), true);
         return state;
     }
@@ -1042,7 +1045,8 @@ void Launcher::on_job_finished(int code, QProcess::ExitStatus status) {
     }
     log_.append(QStringLiteral("# exit code %1").arg(code));
     const bool discJob = job_entry_.startsWith(kXmbPrefix) && job_entry_ != kXmbPrefix;
-    if (discJob) refresh_disc_routes();
+    // A console job may also have installed the system software from the update package.
+    if (job_entry_.startsWith(kXmbPrefix)) refresh_disc_routes();
     if (const Entry* e = model_.find(discJob ? job_entry_.mid(kXmbPrefix.size()) : job_entry_)) {
         Entry copy = *e;
         copy.lastResult = result;

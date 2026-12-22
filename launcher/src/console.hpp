@@ -39,6 +39,10 @@ struct Command {
 // mode: "prepare" or "play".
 // An XMB request has its own identity, independent of the UMD (which may be absent).
 bool flash_available(const QString& flash);
+// The usable 6.61 update package (the chosen one first), or empty.
+QString system_update(const QVector<Entry>& entries, const QVariantMap& active);
+// What the CLI boots: the extracted flash0 ("xmbFlash") or the update it installs ("xmbUpdate").
+QString system_source(const QJsonObject& settings);
 bool catalogued_umd(const Entry& entry, const QString& data);
 bool prepared_umd(const Entry& entry, const QString& data, const QString& root, const QString& optimization);
 QString installed_flash(const QString& data, const QVector<Entry>& entries);

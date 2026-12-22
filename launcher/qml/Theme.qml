@@ -92,7 +92,8 @@ QtObject {
     }
     function reasonText(code, arg) {
         switch (code) {
-        case "firmware-not-bootable": return qsTr("PSP update %1. Select your flash0 folder in Console.").arg(arg)
+        case "firmware-not-bootable": return qsTr("PSP update %1 is not supported. Use the 6.61 update.").arg(arg)
+        case "firmware-other-model": return qsTr("This update is for the PSP Go. Use the 6.61 update for PSP-1000/2000/3000.")
         case "encrypted-executable": return qsTr("The game needs a verified preparation of its protected executable.")
         case "no-boot-module": return qsTr("No supported startup executable was found in this image.")
         }

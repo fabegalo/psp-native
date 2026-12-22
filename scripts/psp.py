@@ -51,9 +51,12 @@ FP_MODEL = 'strict'
 MODELS = {'psp-1000': True, 'psp-2000': False, 'psp-3000': False, 'psp-go': False, 'psp-street': False}
 UMD_EXECUTABLE = 'PSP_GAME/SYSDIR/EBOOT.BIN'
 DIRECT_EXECUTABLE = 'PSP_GAME/SYSDIR/BOOT.BIN'
-# Optional, separately installed GPLv3 CLI; never linked, bundled or downloaded by psp-native.
-# John-K/pspdecrypt 1.0, source e1c1dd6adccc84e0b95c0036d5343237fb06d7d5, official Windows asset.
+# Separate GPLv3 CLI, never linked or redistributed: the first preparation that needs it installs the
+# official Windows asset of John-K/pspdecrypt 1.0 (source e1c1dd6adccc84e0b95c0036d5343237fb06d7d5)
+# from its own release into the user's tools folder, and only this executable is ever accepted.
 DECRYPT_TOOL_SHA256 = '6eea3ad4003718e36fb8655f74f30101553d97fe95f01ebe09c1d4f66741e756'
+DECRYPT_TOOL_URL = 'https://github.com/John-K/pspdecrypt/releases/download/1.0/pspdecrypt-1.0-windows.zip'
+DECRYPT_TOOL_LIMIT = 16 * 1024 * 1024
 CLOSED_NORMALLY = ('Host requested session close', 'Original software requested ExitGame', 'All PSP threads exited')
 
 
@@ -174,11 +177,54 @@ def decryption_tool():
     return tool
 
 
-def unpack_psp(source, output):
-    """Only a bounded boot module reaches the external offline tool, never an ISO or updater."""
+def install_decryption_tool(archive=None):
+    """Install the pinned executable from its author's release (or a given copy of that archive) and register it."""
+    import io
+    import urllib.request
+    import zipfile
+    if os.name != 'nt':
+        raise ValueError('This host needs a decrypted game or an extracted flash0: pspdecrypt 1.0 is pinned for Windows only')
+    tools = user_data() / 'tools'
+    target = tools / 'pspdecrypt-1.0'
+    tools.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix='pspdecrypt.', suffix='.partial', dir=tools))
+    try:
+        if archive is None:
+            step('Downloading pspdecrypt 1.0')
+            with urllib.request.urlopen(DECRYPT_TOOL_URL, timeout=60) as response:
+                data = response.read(DECRYPT_TOOL_LIMIT + 1)
+        else:
+            data = Path(archive).read_bytes()
+        if len(data) > DECRYPT_TOOL_LIMIT:
+            raise ValueError('the archive is larger than expected')
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            members = [m for m in package.infolist() if PurePosixPath(m.filename).name == 'pspdecrypt.exe']
+            if len(members) != 1 or members[0].file_size > DECRYPT_TOOL_LIMIT:
+                raise ValueError('the archive does not hold one pspdecrypt.exe')
+            (staging / 'pspdecrypt.exe').write_bytes(package.read(members[0]))
+        # The executable is the pin; the archive around it is only transport.
+        if sha_file(staging / 'pspdecrypt.exe') != DECRYPT_TOOL_SHA256:
+            raise ValueError('SHA-256 mismatch')
+        target.mkdir(exist_ok=True)
+        os.replace(staging / 'pspdecrypt.exe', target / 'pspdecrypt.exe')
+        write_json(tools / 'pspdecrypt.json', dict(folder=target.name, sha256=DECRYPT_TOOL_SHA256))
+    except (OSError, ValueError, zipfile.BadZipFile) as error:
+        raise ValueError(f'Could not install pspdecrypt 1.0: {error}. Connect to the internet and try again') from error
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     tool = decryption_tool()
     if tool is None:
-        raise ValueError('Encrypted boot module: register pspdecrypt 1.0 (see the README)')
+        raise ValueError('The installed pspdecrypt 1.0 does not verify')
+    return tool
+
+
+def require_decryption_tool():
+    return decryption_tool() or install_decryption_tool()
+
+
+def unpack_psp(source, output):
+    """One bounded boot module through the external offline tool."""
+    tool = require_decryption_tool()
     if not 0x150 <= source.stat().st_size <= MODULE_LIMIT:
         raise ValueError('Invalid PSP container size')
     with source.open('rb') as stream:
@@ -226,8 +272,13 @@ def identify(path):
                   entry_count=len(entries), sfo=sfo, module=None, kind='game', status='ready', reason=None,
                   icon=dict(offset=icon['offset'], size=icon['size']) if icon and icon['size'] <= ICON_LIMIT else None)
     if record['container'] == 'pbp' and 'DATA.PSAR' in by_path:
-        # A system update package: identified, but the original firmware/XMB does not boot yet.
-        record.update(kind='firmware', status='unsupported', reason='firmware-not-bootable')
+        # A system update package. The 6.61 one for disc models (BOOTABLE 1; the PSP Go's has 2) installs the
+        # flash0 the PSP-1000 boots; every other release or model is only identified.
+        record['kind'] = 'firmware'
+        if sfo.get('UPDATER_VER') != VSH_RELEASE:
+            record.update(status='unsupported', reason='firmware-not-bootable')
+        elif sfo.get('BOOTABLE') != 1:
+            record.update(status='unsupported', reason='firmware-other-model')
         return record
     # The container determines which entry can start. In particular, a plain
     # BOOT.BIN cannot make a disc ready when VSH requests EBOOT.BIN.
@@ -250,15 +301,17 @@ def import_content(path, *, umd_digest=None):
     """Catalog entry plus the boot module extracted (and verified) once per source hash."""
     step('Identifying the game')
     record = identify(path)
+    if record['kind'] == 'firmware':
+        raise ValueError('This is a PSP system update, not a game: use install-firmware')
+    if record['reason'] == 'encrypted-executable':
+        require_decryption_tool()
+        record = identify(path)
     if umd_digest is not None and record['sha256'] != umd_digest:
         raise ValueError('The UMD changed during identification')
     if record['container'] == 'iso9660' and record['status'] != 'ready':
-        if record['reason'] == 'encrypted-executable':
-            raise ValueError('The UMD contains a protected EBOOT.BIN: register pspdecrypt 1.0 (see the README)')
         raise ValueError('The UMD has no supported EBOOT.BIN for the PSP menu')
     if record['status'] != 'ready':
-        raise ValueError({'encrypted-executable': 'Encrypted boot module: register pspdecrypt 1.0 (see the README)',
-                          'firmware-not-bootable': 'Firmware update packages cannot boot yet: the original XMB is not functional',
+        raise ValueError({'encrypted-executable': 'Encrypted boot module: pspdecrypt 1.0 is not available',
                           'no-boot-module': 'No plain ELF boot module was found'}[record['reason']])
     if umd_digest is not None:
         if record['container'] != 'iso9660' or record['module']['path'] != UMD_EXECUTABLE:
@@ -902,6 +955,77 @@ INDEX_VERSION_TXT = {}  # (model, container sha256) -> sha256 of the plaintext p
 INDEX_FIELDS = ('release', 'build', 'system', 'vsh', 'target')
 
 
+def flash_files(root):
+    """flash0 files and the flash1 skeleton (empty folders included) that a new console starts from."""
+    return {path.relative_to(root).as_posix(): sha_file(path) if path.is_file() else None
+            for partition in ('F0', 'F1') for path in sorted((root / partition).rglob('*'))}
+
+
+def check_flash(flash):
+    """The files a PSP-1000 boot and its savedata dialog map, in the release the runtime implements."""
+    for relative in sorted({path for _, path in VSH_661_01G + GAME_SAVEDATA_661_01G}):
+        path = flash / relative
+        if not path.is_file():
+            raise ValueError(f'The system software has no {relative}')
+        with path.open('rb') as stream:
+            if stream.read(4) != b'\x7fELF':
+                raise ValueError(f'{relative} was not prepared')
+    if vsh_index(flash) is None:
+        raise ValueError('The system index does not match version.txt')
+
+
+def install_firmware(package):
+    """flash0 of the user's 6.61 update package (flash1 beside it), extracted once per profile and verified on reuse."""
+    package = package.resolve(strict=True)
+    record = identify(package)
+    if record['kind'] != 'firmware':
+        raise ValueError('Expected the PSP 6.61 update file (EBOOT.PBP)')
+    if record['status'] != 'ready':
+        raise ValueError('This update is for the PSP Go: use the 6.61 update for PSP-1000/2000/3000'
+                         if record['reason'] == 'firmware-other-model' else
+                         f"PSP update {record['sfo'].get('UPDATER_VER', '?')} is not supported: use the 6.61 update")
+    root = LOCAL / 'firmware'
+    target = root / record['sha256']
+    receipt = target / 'firmware.json'
+    if receipt.is_file():
+        stored = read_json(receipt)
+        if stored.get('source_sha256') == record['sha256'] and stored.get('files') == flash_files(target):
+            print('Reusing verified PSP system software:', target / 'F0', flush=True)
+            return target / 'F0'
+    tool = require_decryption_tool()
+    step('Installing the PSP system software')
+    root.mkdir(parents=True, exist_ok=True)
+    # Relative ASCII arguments also work when the user's data directory contains Unicode.
+    with tempfile.TemporaryDirectory(prefix='install-', dir=root) as temporary:
+        work = Path(temporary)
+        shutil.copyfile(package, work / 'update.pbp')
+        if sha_file(work / 'update.pbp') != record['sha256']:
+            raise ValueError('The PSP update changed during installation')
+        result = subprocess.run([str(tool), '-A', '-O', 'out', 'update.pbp'], cwd=work,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+        if result.returncode or not all((work / 'out' / name).is_dir() for name in ('F0', 'F1')):
+            raise ValueError('The PSP update could not be extracted')
+        check_flash(work / 'out/F0')
+        ready = work / 'ready'
+        ready.mkdir()
+        for name in ('F0', 'F1'):
+            os.replace(work / 'out' / name, ready / name)
+        write_json(ready / 'firmware.json', dict(
+            schema_version=1, release=VSH_RELEASE, model=VSH_MODEL, source_sha256=record['sha256'],
+            tool='John-K/pspdecrypt 1.0', tool_sha256=DECRYPT_TOOL_SHA256, files=flash_files(ready)))
+        if target.exists():
+            # Never overwrite an altered or manually supplied folder; keep it beside the new installation.
+            os.replace(target, root / f"{record['sha256']}.previous-{uuid.uuid4().hex[:8]}")
+        os.replace(ready, target)
+    print('Installed PSP system software:', target / 'F0', flush=True)
+    return target / 'F0'
+
+
+def system_flash(source):
+    """An extracted flash0 folder as given, or the one an update package installs."""
+    return install_firmware(source) if source.is_file() else source
+
+
 def index_container(flash):
     path = flash / 'vsh/etc' / f'index_{VSH_MODEL}.dat'
     data = path.read_bytes()
@@ -1373,12 +1497,17 @@ def route_disc(args):
         profiles = {LOCAL, *(p.parent.parent for p in LOCAL.glob('*/build/prx-abi.txt'))}
         candidates = {p / 'firmware' / h / 'F0' for h in updates for p in profiles}
         matches = [p for p in candidates if p.is_dir() and p.resolve() == p and
-                   (p/'vsh/module/vshmain.prx').is_file() and (p/'kd/registry.prx').is_file()]
-        if len(matches) != 1:
-            raise ValueError('Select your PSP 6.61 flash0 in Console or pass --flash0 PATH')
-        flash = matches[0]
+                   (p/'vsh/module/vshmain.prx').is_file() and (p/'kd/registry.prx').is_file() and (p.parent/'F1').is_dir()]
+        packages = [Path(e['path']) for e in entries if e.get('sha256') in updates and e.get('status') == 'ready'
+                    and Path(e.get('path', '')).is_file()]
+        if len(matches) != 1 and not packages:
+            raise ValueError('Add your PSP 6.61 update (EBOOT.PBP) in Console, or pass it or a flash0 folder with --flash0')
+        flash = matches[0] if len(matches) == 1 else packages[0]
+    flash = system_flash(flash)
     if not (flash / 'vsh/module/vshmain.prx').is_file() or not (flash / 'kd/registry.prx').is_file():
         raise ValueError('Invalid PSP flash0')
+    if not (flash.parent / 'F1').is_dir():
+        raise ValueError('This flash0 folder has no flash1 (F1) beside it; use the 6.61 update file instead')
     # Only a direct child of the active data root may supply a profile build.
     if flash.is_relative_to(LOCAL):
         parts = flash.relative_to(LOCAL).parts
@@ -1400,7 +1529,7 @@ def route_disc(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--version', action='version', version='psp-native ' + VERSION)
-    parser.add_argument('command', choices=['identify', 'import', 'prepare', 'prepare-prx', 'check-prx', 'play'])
+    parser.add_argument('command', choices=['identify', 'import', 'install-firmware', 'prepare', 'prepare-prx', 'check-prx', 'play'])
     parser.add_argument('--prepare-missing', action='store_true',
                         help='check-prx --vsh-set --start-vsh: prepare missing modules before boot')
     lifecycle = parser.add_mutually_exclusive_group()
@@ -1423,7 +1552,7 @@ def main():
     parser.add_argument('--decrypted-index', type=Path,
                         help='prepare-prx --vsh-set: import index_<model>.dat decrypted elsewhere, checked against the flash container')
     parser.add_argument('--vsh-set', action='store_true',
-                        help='prepare-prx/check-prx: CONTENT is an extracted 6.61 flash0 root; use the VSH module set')
+                        help='prepare-prx/check-prx: CONTENT is the 6.61 update (EBOOT.PBP) or an extracted flash0; use the VSH module set')
     parser.add_argument('--prx', nargs=2, action='append', default=[], metavar=('BASE', 'PATH'),
                         help='additional image to validate together with prepare-prx')
     parser.add_argument('content', type=Path, help='ISO, PBP, ELF or PRX file')
@@ -1442,7 +1571,7 @@ def main():
     parser.add_argument('--seconds', type=int, help='session limit 0-3600 seconds, 0 is unlimited. Default 20 for --start-vsh, 0 for play')
     parser.add_argument('--captures', action='store_true', help='keep periodic frame captures (diagnostics)')
     parser.add_argument('--input-file', type=Path, help='timed controller automation file (docs/testing.md)')
-    parser.add_argument('--flash0', type=Path, help='prepare/play ISO: extracted PSP 6.61 flash0 directory')
+    parser.add_argument('--flash0', type=Path, help='prepare/play ISO: PSP 6.61 update (EBOOT.PBP) or extracted flash0 directory')
     args = parser.parse_args()
     route_disc(args)
     if not args.start_vsh:
@@ -1453,9 +1582,9 @@ def main():
         if args.scale is None:
             args.scale = 2
     if args.vsh_set:
-        if args.command not in ('prepare-prx', 'check-prx') or args.prx or not args.content.is_dir():
-            raise ValueError('--vsh-set needs prepare-prx or check-prx with a flash0 directory and no --prx')
-        flash = args.vsh_flash = args.content
+        if args.command not in ('prepare-prx', 'check-prx') or args.prx or not args.content.exists():
+            raise ValueError('--vsh-set needs prepare-prx or check-prx with the 6.61 update or a flash0 directory and no --prx')
+        flash = args.vsh_flash = system_flash(args.content)
         if args.decrypted_index:
             if args.command != 'prepare-prx':
                 raise ValueError('--decrypted-index needs prepare-prx')
@@ -1508,6 +1637,9 @@ def main():
     if args.command == 'identify':
         print(json.dumps(identify(args.content), indent=2))
         return 0
+    if args.command == 'install-firmware':
+        install_firmware(args.content)
+        return 0
     if args.command == 'import':
         import_content(args.content)
         return 0
@@ -1520,6 +1652,11 @@ def main():
 if __name__ == '__main__':
     try:
         sys.exit(main())
+    except subprocess.CalledProcessError as error:
+        # The program already printed its reason and run() its command line; repeating 90 arguments hides both.
+        name = Path(error.cmd[0] if isinstance(error.cmd, list) else error.cmd).stem
+        print(f'Blocked: {name} stopped with code {error.returncode}. The reason is above', file=sys.stderr, flush=True)
+        sys.exit(1)
     except (ValueError, OSError, subprocess.SubprocessError, KeyError) as error:
         print('Blocked:', error, file=sys.stderr, flush=True)
         sys.exit(1)

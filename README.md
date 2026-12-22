@@ -34,8 +34,8 @@ Build Tools still supply the C++ library and Windows SDK. In an x64 developer sh
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=<Qt 6.8 msvc2022_64>
 cmake --build build --config Release --parallel 3
 ctest --test-dir build -C Release --output-on-failure
-python scripts/psp.py prepare content/games/your-game.iso --flash0 F0
-python scripts/psp.py play content/games/your-game.iso --flash0 F0
+python scripts/psp.py prepare content/games/your-game.iso --flash0 content/firmware/EBOOT.PBP
+python scripts/psp.py play content/games/your-game.iso --flash0 content/firmware/EBOOT.PBP
 ```
 
 Optional [RetroAchievements SDK](https://github.com/fabegalo/native-achievements) (Windows x64 Release). Configure the launcher and the session's Ninja build with
@@ -46,18 +46,16 @@ The XMB, timed runs and input scripts stay offline. Sign out to disable.
 `scripts/psp.py` (`identify`, `import`, `prepare`, `play`) is the same automation the
 launcher drives; preparations use their own Ninja build under `.local/build`. Put local games
 in `content/games`, homebrew in `content/homebrew` and firmware in `content/firmware`; these
-folders are ignored. The importer accepts files, not directory trees. A protected
-EBOOT.BIN needs your own copy of the separate [pspdecrypt 1.0](https://github.com/John-K/pspdecrypt)
-Windows executable (GPLv3, not included): place it as
-`%LOCALAPPDATA%\psp-native\tools\pspdecrypt-1.0\pspdecrypt.exe` and register it in
-`tools\pspdecrypt.json` as `{"folder": "pspdecrypt-1.0", "sha256": "<its SHA-256>"}`.
-The launcher and the CLI accept only the pinned build; `PSP_NATIVE_DECRYPT_TOOL` overrides
-the registration. PSAR firmware extraction remains unsupported. `python scripts/psp.py --help` lists
+folders are ignored. The importer accepts files, not directory trees. Installing the system
+update and preparing a protected EBOOT.BIN use the separate
+[pspdecrypt 1.0](https://github.com/John-K/pspdecrypt) (GPLv3, not included). The first use
+downloads it from its own release (768 KB) into the user's `tools` folder; only the pinned
+executable is accepted. `PSP_NATIVE_DECRYPT_TOOL` selects your own copy. `python scripts/psp.py --help` lists
 session options (`--seconds` limits a measured run; `--ge sync`, `--lanes`, `--captures`).
 `scripts/package.py` stages a release package outside the source tree and
 `scripts/verify_package.py` checks one; see [release process](docs/testing.md#release-packages).
 
-Choose the extracted 6.61 flash0 in **Console**. In the library, **Prepare** a game before using **Insert disc**. Select **Start PSP** and choose **Game → UMD**. Eject the disc to start the PSP with an empty drive. A direct-only boot module cannot be inserted.
+Add the official PSP-1000/2000/3000 6.61 update (`EBOOT.PBP`) in **Console**: the first start installs the PSP system from it. No extracted flash0 is needed. In the library, **Prepare** a game before using **Insert disc**. Select **Start PSP** and choose **Game → UMD**. Eject the disc to start the PSP with an empty drive. A direct-only boot module cannot be inserted.
 
 Windows packages include [NativeAchievements](https://github.com/fabegalo/native-achievements). Sign in under **Settings → RetroAchievements** for casual play on supported editions. Original media stays local.
 

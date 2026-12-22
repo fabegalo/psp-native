@@ -166,9 +166,9 @@ QVariantList firmware_slots(const QVector<Entry>& entries, const QVariantMap& ac
         {QStringLiteral("title"), QStringLiteral("PSP system software update")},
         {QStringLiteral("icon"), QStringLiteral("chip")},
         {QStringLiteral("description"),
-         QStringLiteral("Update packages are identified read-only. Use an extracted flash0 folder to start the XMB.")},
+         QStringLiteral("The 6.61 update installs the original PSP system. Your file is only read.")},
         {QStringLiteral("expected"), QStringLiteral("EBOOT.PBP · DATA.PSAR")},
-        {QStringLiteral("requiredFor"), QStringLiteral("Package identification")},
+        {QStringLiteral("requiredFor"), QStringLiteral("PSP menu and games")},
         {QStringLiteral("folder"), QDir::toNativeSeparators(QDir(root).filePath(QStringLiteral("content/firmware")))},
         {QStringLiteral("ready"), update != nullptr},
         {QStringLiteral("optional"), true},
@@ -190,11 +190,11 @@ QString installed_flash(const QString& data, const QVector<Entry>& entries) {
     QString candidate;
     for (const auto& update : entries) {
         if (update.kind != QLatin1String("firmware") || update.role != kUpdate || update.headerTitle != QLatin1String("6.61") ||
-            update.reasonCode != QLatin1String("firmware-not-bootable") || !digest.match(update.sha256).hasMatch()) continue;
+            !update.ready() || !digest.match(update.sha256).hasMatch()) continue;
         for (const QString& profile : profiles) {
             const QDir flash(QDir(profile).filePath(QStringLiteral("firmware/%1/F0").arg(update.sha256)));
             if (!flash.exists() || flash.canonicalPath() != flash.absolutePath() ||
-                !flash.exists(QStringLiteral("kd/registry.prx")) || !flash.exists(QStringLiteral("vsh/module/vshmain.prx"))) continue;
+                !flash_available(flash.absolutePath())) continue;
             QFile version(flash.filePath(QStringLiteral("vsh/etc/version.txt")));
             if (!version.open(QIODevice::ReadOnly) || !version.readLine(80).startsWith("release:6.61:")) continue;
             if (!candidate.isEmpty() && candidate != flash.absolutePath()) return {};
@@ -268,17 +268,35 @@ bool prepared_umd(const Entry& entry, const QString& data, const QString& root, 
     return false;
 }
 
+// flash1's folders come beside flash0 in every extraction; a new console starts from them.
 bool flash_available(const QString& flash) {
-    return QDir::isAbsolutePath(flash) && QFileInfo(QDir(flash).filePath(QStringLiteral("vsh/module/vshmain.prx"))).isFile() &&
+    return QFileInfo(QDir(flash).filePath(QStringLiteral("../F1"))).isDir() &&
+           QDir::isAbsolutePath(flash) && QFileInfo(QDir(flash).filePath(QStringLiteral("vsh/module/vshmain.prx"))).isFile() &&
            QFileInfo(QDir(flash).filePath(QStringLiteral("kd/registry.prx"))).isFile();
+}
+
+QString system_update(const QVector<Entry>& entries, const QVariantMap& active) {
+    const QString chosen = active.value(kUpdate).toString();
+    QString first;
+    for (const auto& e : entries) {
+        if (e.kind != QLatin1String("firmware") || e.role != kUpdate || !e.ready() || !QFileInfo(e.path).isFile()) continue;
+        if (e.id == chosen) return e.path;
+        if (first.isEmpty()) first = e.path;
+    }
+    return first;
+}
+
+QString system_source(const QJsonObject& settings) {
+    const QString flash = settings.value(QStringLiteral("xmbFlash")).toString();
+    return flash_available(flash) ? flash : settings.value(QStringLiteral("xmbUpdate")).toString();
 }
 
 Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonObject& settings,
                 const QString& root, const QString& data) {
-    const QString flash = settings.value(QStringLiteral("xmbFlash")).toString();
+    const QString system = system_source(settings);
     if (xmb) {
-        if (!flash_available(flash))
-            return {{}, QStringLiteral("Choose an extracted PSP-1000 6.61 flash0 folder")};
+        if (system.isEmpty())
+            return {{}, QStringLiteral("Add the PSP 6.61 update file (EBOOT.PBP)")};
         // Preparation inspects the actual disc with the current profile. A previous
         // probe cannot determine what the importer can prepare now.
         if (entry && (!entry->isDisc() || !QFileInfo(entry->path).isFile() ||
@@ -295,7 +313,7 @@ Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonOb
     QStringList args{QDir(root).filePath(QStringLiteral("scripts/psp.py"))};
     if (xmb) {
         args << (mode == QLatin1String("play") ? QStringLiteral("check-prx") : QStringLiteral("prepare-prx"))
-             << flash << QStringLiteral("--vsh-set");
+             << system << QStringLiteral("--vsh-set");
         if (entry) args << QStringLiteral("--umd") << entry->path;
         if (mode == QLatin1String("play")) {
             args << QStringLiteral("--start-vsh") << QStringLiteral("--seconds") << session.value(QStringLiteral("xmbSeconds")).toString();

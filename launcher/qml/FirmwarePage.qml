@@ -42,9 +42,9 @@ Flickable {
         PageHeader {
             Layout.fillWidth: true
             title: qsTr("Console")
-            subtitle: qsTr("Choose the system folder and manage your PSP.")
+            subtitle: qsTr("Add the system update and manage your PSP.")
             AppButton { text: qsTr("Rescan"); iconName: "refresh"; variant: "ghost"; onClicked: Launcher.rescan() }
-            AppButton { text: qsTr("Add firmware"); iconName: "plus"; variant: "primary"; onClicked: page.requestImport() }
+            AppButton { text: qsTr("Add update file"); iconName: "plus"; variant: "primary"; onClicked: page.requestImport() }
         }
 
         Card {
@@ -62,15 +62,16 @@ Flickable {
                         Layout.fillWidth: true
                     }
                     AppButton {
-                        text: qsTr("Choose flash0")
+                        text: qsTr("Use extracted flash0")
                         iconName: "folder"
+                        variant: "ghost"
                         available: !Launcher.jobRunning
                         onClicked: flashDialog.open()
                     }
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: page.bootActions.needsFlash ? qsTr("Select the flash0 folder from your PSP to use the original menu.")
+                    text: page.bootActions.needsFlash ? qsTr("Add the PSP 6.61 update file (EBOOT.PBP) to use the original menu.")
                         : qsTr("Insert a disc in Home or Library, then start the PSP from Home.")
                     color: Theme.textMuted
                     font.pixelSize: Theme.bodySize - 1

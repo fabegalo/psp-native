@@ -21,7 +21,7 @@ Flickable {
     readonly property string bootId: "xmb:" + Launcher.insertedDisc
     readonly property var disc: Launcher.revision >= 0 ? Launcher.entry(Launcher.insertedDisc) : ({})
     readonly property var consoleAction: Launcher.revision >= 0 ? Launcher.actions(bootId) : ({})
-    readonly property bool configured: Launcher.xmb.flash.length > 0 && !consoleAction.needsFlash
+    readonly property bool configured: !consoleAction.needsFlash
     readonly property bool checking: !Launcher.toolchain.checked || Launcher.toolchainChecking
     readonly property bool blocked: configured && !checking && !Launcher.jobRunning && !consoleAction.canPlay
 
@@ -106,7 +106,7 @@ Flickable {
                     wrapMode: Text.Wrap
                     font.pixelSize: Theme.bodySize
                     color: Theme.highlight
-                    text: !page.configured ? qsTr("Select the flash0 folder from your PSP to use the original menu.")
+                    text: !page.configured ? qsTr("Add the PSP 6.61 update file (EBOOT.PBP) to use the original menu.")
                         : page.blocked ? Theme.tr(page.consoleAction.reason)
                         : page.disc.id ? page.disc.title : qsTr("System 6.61 · No disc")
                     textFormat: Text.PlainText

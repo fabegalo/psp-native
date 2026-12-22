@@ -131,6 +131,93 @@ class Containers(unittest.TestCase):
                 tool.write_bytes(b'changed')
                 self.assertIsNone(psp.decryption_tool())
 
+    def test_decryption_tool_installs_only_the_pinned_executable(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            user = Path(tmp).resolve() / 'user'
+            archive = Path(tmp) / 'tool.zip'
+
+            def pack(**members):
+                with zipfile.ZipFile(archive, 'w') as out:
+                    for name, data in members.items():
+                        out.writestr(name.replace('_', '/') + '.exe', data)
+            pin = hashlib.sha256(b'pinned').hexdigest()
+            with patch.object(psp, 'user_data', return_value=user), patch.object(psp, 'DECRYPT_TOOL_SHA256', pin), \
+                    patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('PSP_NATIVE_DECRYPT_TOOL', None)
+                if os.name != 'nt':
+                    with self.assertRaisesRegex(ValueError, 'Windows only'):
+                        psp.install_decryption_tool(archive)
+                    return
+                for members in (dict(pspdecrypt=b'other'), dict(other=b'pinned'),
+                                dict(a_pspdecrypt=b'pinned', b_pspdecrypt=b'pinned')):
+                    pack(**members)
+                    with self.assertRaisesRegex(ValueError, 'Could not install'):
+                        psp.install_decryption_tool(archive)
+                    self.assertIsNone(psp.decryption_tool())
+                archive.write_bytes(b'not a zip')
+                with self.assertRaisesRegex(ValueError, 'Could not install'):
+                    psp.install_decryption_tool(archive)
+                pack(release_pspdecrypt=b'pinned')
+                tool = psp.install_decryption_tool(archive)
+                self.assertEqual(tool.read_bytes(), b'pinned')
+                self.assertEqual(psp.require_decryption_tool(), tool)
+                self.assertEqual(sorted(p.name for p in (user / 'tools').iterdir()), ['pspdecrypt-1.0', 'pspdecrypt.json'])
+
+    def test_update_package_installs_one_verified_flash(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(tmp).resolve()
+            package = root / 'EBOOT.PBP'
+            package.write_bytes(b'synthetic update')
+            sfo = dict(UPDATER_VER='6.61', BOOTABLE=1)
+            inventory = dict(container='pbp', entries=[dict(path='PARAM.SFO', offset=0, size=4), dict(path='DATA.PSAR')])
+            missing = []
+
+            def extract(args, **kwargs):
+                self.assertEqual(args[1:], ['-A', '-O', 'out', 'update.pbp'])
+                flash = Path(kwargs['cwd']) / 'out/F0'
+                for relative in {path for _, path in psp.VSH_661_01G + psp.GAME_SAVEDATA_661_01G} - set(missing):
+                    (flash / relative).parent.mkdir(parents=True, exist_ok=True)
+                    (flash / relative).write_bytes(b'\x7fELF' + relative.encode())
+                (flash.parent / 'F1/registry').mkdir(parents=True)
+                return subprocess.CompletedProcess(args, 0)
+
+            with patch.object(psp, 'LOCAL', root / 'data'), patch.object(psp, 'inspect', return_value=inventory), \
+                    patch.object(psp, 'read_range', return_value=b''), patch.object(psp, 'parse_sfo', return_value=sfo), \
+                    patch.object(psp, 'decryption_tool', return_value=Path('tool')), \
+                    patch.object(psp, 'vsh_index', return_value=('container', 'text', 'basis')), \
+                    patch.object(psp.subprocess, 'run', side_effect=extract) as tool:
+                self.assertEqual(psp.identify(package)['status'], 'ready')
+                for key, value, message in (('UPDATER_VER', '6.60', '6.60 is not supported'), ('BOOTABLE', 2, 'PSP Go')):
+                    with patch.dict(sfo, {key: value}), self.assertRaisesRegex(ValueError, message):
+                        psp.install_firmware(package)
+                tool.assert_not_called()
+                missing.append('kd/registry.prx')
+                with self.assertRaisesRegex(ValueError, 'kd/registry.prx'):
+                    psp.install_firmware(package)
+                self.assertEqual(list((root / 'data/firmware').iterdir()), [])
+                missing.clear()
+                flash = psp.system_flash(package)
+                self.assertEqual(flash, root / 'data/firmware' / psp.sha_file(package) / 'F0')
+                # A new console seeds its flash1 from the package's empty folders.
+                self.assertTrue((flash.parent / 'F1/registry').is_dir())
+                calls = tool.call_count
+                self.assertEqual(psp.install_firmware(package), flash)
+                self.assertEqual(tool.call_count, calls)
+                # An altered installation is kept aside and installed again.
+                (flash / 'kd/registry.prx').write_bytes(b'altered')
+                self.assertEqual(psp.install_firmware(package), flash)
+                self.assertEqual(tool.call_count, calls + 1)
+                self.assertTrue((flash / 'kd/registry.prx').read_bytes().startswith(b'\x7fELF'))
+                self.assertEqual(len(list((root / 'data/firmware').iterdir())), 2)
+                (flash.parent / 'F1/registry').rmdir()
+                psp.install_firmware(package)
+                self.assertTrue((flash.parent / 'F1/registry').is_dir())
+                with self.assertRaisesRegex(ValueError, 'not a game'):
+                    psp.import_content(package)
+                self.assertEqual(psp.system_flash(flash), flash)
+                self.assertEqual(package.read_bytes(), b'synthetic update')
+
     def test_iso_commands_share_vsh_and_never_fall_through_to_direct(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)), \
                 patch.object(psp, 'play') as direct, patch.object(psp, 'prepare') as standalone, \
@@ -144,6 +231,10 @@ class Containers(unittest.TestCase):
             for rel in ('vsh/module/vshmain.prx', 'kd/registry.prx'):
                 (flash / rel).parent.mkdir(parents=True, exist_ok=True)
                 (flash / rel).touch()
+            with patch.object(sys, 'argv', ['psp.py', 'play', str(iso), '--flash0', str(flash)]), \
+                    self.assertRaisesRegex(ValueError, 'flash1'):
+                psp.main()
+            (root / 'F1').mkdir()
             for mode in ('prepare', 'play'):
                 with patch.object(sys, 'argv', ['psp.py', mode, str(iso), '--flash0', str(flash)]):
                     self.assertEqual(psp.main(), 0)
@@ -772,7 +863,8 @@ class Containers(unittest.TestCase):
                 self.assertIsNone(unavailable['module'])
                 self.assertEqual(unavailable['umd_entry'], menu)
                 self.assertEqual(unavailable['reason'], 'encrypted-executable')
-                with self.assertRaisesRegex(ValueError, 'EBOOT.BIN'):
+                offline = patch.object(psp, 'install_decryption_tool', side_effect=ValueError('no connection'))
+                with offline, self.assertRaisesRegex(ValueError, 'no connection'):
                     psp.import_content(iso)
                 self.assertFalse(index.exists())
                 extraction.assert_not_called()
@@ -785,7 +877,7 @@ class Containers(unittest.TestCase):
                 old = index.read_bytes()
                 with self.assertRaisesRegex(psp.MissingPrx, 'BOOT.BIN'):
                     psp.umd_game(iso)
-                with self.assertRaisesRegex(ValueError, 'EBOOT.BIN'):
+                with offline, self.assertRaisesRegex(ValueError, 'no connection'):
                     psp.umd_game(iso, prepare=True)
                 self.assertEqual(index.read_bytes(), old)
                 extraction.assert_not_called()
