@@ -918,8 +918,9 @@ int main(int argc,char** argv){
                     require(runtime.has_function(modules.entry(main)),"Missing game entry");
                     reject([&]{modules.load(artifact,true);});
                     // The kernel predates the mapping; its boot thread must still start with the module's gp.
+                    // God of War: Ghost of Sparta is linked without small data: its gp is zero.
                     kernel.boot(modules.entry(main),"disc0:/PSP_GAME/SYSDIR/EBOOT.BIN",modules.start_thread(main));
-                    require(modules.global_pointer(main)&&runtime.cpu().gpr[28]==modules.global_pointer(main),
+                    require(runtime.cpu().gpr[28]==modules.global_pointer(main),
                             "Game boot thread without the module's gp");
                 }
                 require(runtime.function_count()==initial,"Game library left dispatch entries");

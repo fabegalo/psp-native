@@ -68,6 +68,7 @@ DECRYPT_TOOL_URL = 'https://github.com/John-K/pspdecrypt/releases/download/1.0/p
 # No pinned executable exists for the other hosts: there the same source is compiled on the user's computer
 # (release-tools.lock.json, pspdecrypt_source).
 DECRYPT_TOOL_LIMIT = 16 * 1024 * 1024
+ACCESS_WAIT = 15  # seconds
 CLOSED_NORMALLY = ('Host requested session close', 'Original software requested ExitGame', 'All PSP threads exited')
 
 
@@ -97,15 +98,52 @@ def session_stop():
         signal.signal(signal.SIGTERM, previous)
 
 
+def patiently(operation, *arguments, **options):
+    """On Windows an antivirus that is examining a new file or folder denies access to it for a moment."""
+    deadline = time.monotonic() + ACCESS_WAIT
+    while True:
+        try:
+            return operation(*arguments, **options)
+        except PermissionError:
+            if os.name != 'nt' or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
+def replace(source, target):
+    patiently(os.replace, source, target)
+
+
+def remove_tree(path):
+    # An interrupted attempt may have removed part of the folder, or all of it.
+    patiently(lambda: os.path.lexists(path) and shutil.rmtree(path))
+
+
+@contextlib.contextmanager
+def temporary_folder(**options):
+    """A leftover temporary folder is harmless; it must not undo the work done in it."""
+    folder = tempfile.mkdtemp(**options)
+    try:
+        yield folder
+    finally:
+        with contextlib.suppress(OSError):
+            remove_tree(folder)
+
+
+def execute(command, **options):
+    """subprocess.run, once Windows lets a program that was just built or installed start."""
+    return patiently(subprocess.run, command, **options)
+
+
 def run(args, **kw):
     print('+', subprocess.list2cmdline([str(a) for a in args]), flush=True)
-    return subprocess.run([str(a) for a in args], check=True, **kw)
+    return execute([str(a) for a in args], check=True, **kw)
 
 
 def write_json(path, value):
     pending = path.with_name(path.name + '.pending')
     pending.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8', newline='\n')
-    os.replace(pending, path)
+    replace(pending, path)
 
 
 def read_json(path):
@@ -125,7 +163,7 @@ def inspector():
 
 
 def inspect(path):
-    result = subprocess.run([str(inspector()), 'inspect', str(path)], capture_output=True, timeout=300)
+    result = execute([str(inspector()), 'inspect', str(path)], capture_output=True, timeout=300)
     if result.returncode or len(result.stdout) > 64 * 1024 * 1024:
         raise ValueError(result.stderr.decode('utf-8', 'replace').strip().removeprefix('psp-content: ') or 'Content inspection failed')
     return json.loads(result.stdout)
@@ -248,7 +286,7 @@ def build_decryption_tool(archive=None):
         if hashlib.sha256(listing.encode()).hexdigest() != pin['tree_sha256']:
             raise ValueError('source SHA-256 mismatch')
         step('Compiling pspdecrypt 1.0')
-        with tempfile.TemporaryDirectory(prefix='pspdecrypt.', suffix='.partial', dir=tools) as temporary:
+        with temporary_folder(prefix='pspdecrypt.', suffix='.partial', dir=tools) as temporary:
             work = Path(temporary)
             for name, content in sources.items():
                 (work / name).parent.mkdir(parents=True, exist_ok=True)
@@ -262,7 +300,7 @@ def build_decryption_tool(archive=None):
             digest = sha_file(work / 'pspdecrypt')
             target.mkdir(exist_ok=True)
             (target / 'LICENSE.TXT').write_bytes(sources['LICENSE.TXT'])
-            os.replace(work / 'pspdecrypt', target / 'pspdecrypt')
+            replace(work / 'pspdecrypt', target / 'pspdecrypt')
         write_json(tools / 'pspdecrypt.json', dict(folder=target.name, sha256=digest, source_sha256=pin['tree_sha256']))
     except (OSError, ValueError, tarfile.TarError) as error:
         raise ValueError(f'Could not install pspdecrypt 1.0: {error}') from error
@@ -273,7 +311,7 @@ def build_decryption_tool(archive=None):
 
 
 def compile_quietly(command, work):
-    result = subprocess.run(command, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    result = execute(command, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     if result.returncode:
         print(result.stdout, flush=True)
         raise ValueError('its compilation stopped')
@@ -308,7 +346,7 @@ def install_decryption_tool(archive=None):
         if sha_file(staging / 'pspdecrypt.exe') != DECRYPT_TOOL_SHA256:
             raise ValueError('SHA-256 mismatch')
         target.mkdir(exist_ok=True)
-        os.replace(staging / 'pspdecrypt.exe', target / 'pspdecrypt.exe')
+        replace(staging / 'pspdecrypt.exe', target / 'pspdecrypt.exe')
         write_json(tools / 'pspdecrypt.json', dict(folder=target.name, sha256=DECRYPT_TOOL_SHA256))
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         raise ValueError(f'Could not install pspdecrypt 1.0: {error}. Connect to the internet and try again') from error
@@ -337,10 +375,10 @@ def unpack_psp(source, output):
         raise ValueError('Invalid PSP container header')
     source_sha, tool_sha = sha_file(source), sha_file(tool)
     # Relative ASCII arguments also work when the user's data directory contains Unicode.
-    with tempfile.TemporaryDirectory(prefix='unpack-', dir=output.parent) as temporary:
+    with temporary_folder(prefix='unpack-', dir=output.parent) as temporary:
         work = Path(temporary)
         shutil.copyfile(source, work / 'module.psp')
-        result = subprocess.run([str(tool), '-o', 'module.elf', 'module.psp'], cwd=work,
+        result = execute([str(tool), '-o', 'module.elf', 'module.psp'], cwd=work,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
         candidate = work / 'module.elf'
         if result.returncode or not candidate.is_file() or candidate.stat().st_size != elf_size:
@@ -354,7 +392,7 @@ def unpack_psp(source, output):
             raise ValueError('PSP preparation inputs changed; no module published')
         if output.exists():
             raise ValueError('PSP preparation destination already exists')
-        os.replace(candidate, output)
+        replace(candidate, output)
     return dict(source_sha256=source_sha, tool='John-K/pspdecrypt 1.0', tool_sha256=tool_sha,
                 tag=header[0xd0:0xd4][::-1].hex(), artifact_sha256=sha_file(output))
 
@@ -439,21 +477,21 @@ def import_content(path, *, umd_digest=None):
     pending = directory / (uuid.uuid4().hex + '.tmp')
     unpacked = directory / (uuid.uuid4().hex + '.tmp')
     try:
-        result = subprocess.run([str(inspector()), 'extract', record['path'], record['module']['path'], str(pending)],
+        result = execute([str(inspector()), 'extract', record['path'], record['module']['path'], str(pending)],
                                 capture_output=True, timeout=300)
         if result.returncode:
             raise ValueError('Module extraction failed')
         if record['module']['format'] == 'encrypted_or_compressed_psp':
             step('Preparing the PSP container offline')
             record['module']['preparation'] = unpack_psp(pending, unpacked)
-            os.replace(unpacked, pending)
+            replace(unpacked, pending)
         digest = sha_file(pending)
         if module.exists():
             # Re-import verifies the exact source range instead of trusting an old extraction.
             if sha_file(module) != digest:
                 raise ValueError('Existing module differs; preserved it for investigation: ' + str(module))
         else:
-            os.replace(pending, module)
+            replace(pending, module)
     finally:
         pending.unlink(missing_ok=True)
         unpacked.unlink(missing_ok=True)
@@ -480,7 +518,7 @@ def linux_toolset():
 
 def apple_tools():
     """Whether Apple's Command Line Tools (or Xcode) are selected; without them /usr/bin/clang++ only opens a dialog."""
-    selected = subprocess.run(['/usr/bin/xcode-select', '-p'], capture_output=True, text=True)
+    selected = execute(['/usr/bin/xcode-select', '-p'], capture_output=True, text=True)
     folder = Path(selected.stdout.strip() or '/nonexistent')
     return selected.returncode == 0 and any((folder / name).is_file() for name in (
         'usr/bin/clang++', 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++'))
@@ -489,7 +527,7 @@ def apple_tools():
 def install_apple_tools():
     """Apple's own dialog installs its Command Line Tools and shows its license; this waits for it."""
     step("Waiting for Apple's installer")
-    subprocess.run(['/usr/bin/xcode-select', '--install'], capture_output=True)
+    execute(['/usr/bin/xcode-select', '--install'], capture_output=True)
     deadline = time.monotonic() + 2 * 3600
     while not apple_tools():
         if time.monotonic() > deadline:
@@ -501,14 +539,14 @@ def microsoft_tools():
     """Whether a Visual Studio installation has the C++ tools for this computer."""
     vswhere = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / 'Microsoft Visual Studio/Installer/vswhere.exe'
     component = 'Microsoft.VisualStudio.Component.VC.Tools.' + ('ARM64' if HOST.endswith('arm64') else 'x86.x64')
-    return bool(shutil.which('cl') or vswhere.is_file() and subprocess.run(
+    return bool(shutil.which('cl') or vswhere.is_file() and execute(
         [vswhere, '-latest', '-products', '*', '-requires', component, '-property', 'installationPath'],
         capture_output=True, text=True, errors='replace').stdout.strip())
 
 
 def install_microsoft_tools():
     step("Waiting for Microsoft's installer")
-    with tempfile.TemporaryDirectory(prefix='psp-native-') as folder:
+    with temporary_folder(prefix='psp-native-') as folder:
         run([Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe', '-NoProfile', '-NonInteractive',
              '-ExecutionPolicy', 'Bypass', '-File', ROOT / 'scripts/install-build-tools.ps1', '-Folder', folder])
     if not microsoft_tools():
@@ -613,7 +651,7 @@ def install_llvm(pin, target, archive=None):
         if len(files) != len(LLVM_FILES) or not (root / f'lib/clang/{major}/include').is_dir():
             raise ValueError(f"LLVM {pin['version']} archive lacks the preparation tools")
         write_json(root / 'llvm.json', dict(version=pin['version'], archive_sha256=pin['sha256'], files=files))
-        os.replace(root, target)
+        replace(root, target)
     except (OSError, lzma.LZMAError, tarfile.TarError) as error:
         raise ValueError(f"Could not install LLVM {pin['version']}: {error}") from error
     finally:
@@ -626,7 +664,7 @@ def llvm_toolchain(install=True):
     if 'PSP_NATIVE_LLVM_DIR' in os.environ:
         # An explicit LLVM folder (for example x360-native's) must hold the pinned release.
         folder = Path(os.environ['PSP_NATIVE_LLVM_DIR']) / 'bin'
-        banner = subprocess.run([folder / 'clang-cl.exe', '--version'], capture_output=True, text=True,
+        banner = execute([folder / 'clang-cl.exe', '--version'], capture_output=True, text=True,
                                 errors='replace').stdout if (folder / 'clang-cl.exe').is_file() else ''
         if f"clang version {pin['version']} " not in banner or not (folder / 'lld-link.exe').is_file():
             raise ValueError(f"PSP_NATIVE_LLVM_DIR must hold LLVM {pin['version']}")
@@ -644,7 +682,7 @@ def llvm_toolchain(install=True):
         if attempt or not install:
             break
         if target.exists():
-            shutil.rmtree(target)  # an incomplete or altered install of this pinned version
+            remove_tree(target)  # an incomplete or altered install of this pinned version
         install_llvm(pin, target)
     raise ValueError(f"LLVM {pin['version']} is not installed; run a preparation online once")
 
@@ -653,7 +691,7 @@ def ffmpeg_library():
     """The libavcodec a Linux session links, by its exact release; '' when its development files are missing."""
     if linux_toolset():
         return (linux_toolset() / 'ffmpeg/lib/libavcodec.so').resolve().name
-    found = Path(subprocess.run([shutil.which('clang++') or 'clang++', '-print-file-name=libavcodec.so'],
+    found = Path(execute([shutil.which('clang++') or 'clang++', '-print-file-name=libavcodec.so'],
                                 capture_output=True, text=True, errors='replace').stdout.strip())
     return found.resolve().name if found.is_absolute() and found.exists() else ''
 
@@ -675,19 +713,30 @@ def compiler_args():
 def compiler_identity():
     if os.name != 'nt':
         clang = Path(shutil.which('clang++') or 'clang++')
-        banner = subprocess.run([clang, '--version'], capture_output=True, text=True, errors='replace').stdout
+        banner = execute([clang, '--version'], capture_output=True, text=True, errors='replace').stdout
         if not re.search(r'clang version \d+', banner):
             raise ValueError('Clang is required')
         return dict(path=str(clang.resolve()), version=banner.splitlines()[0].strip())
     clang = llvm_toolchain() / 'clang-cl.exe'
-    banner = subprocess.run([clang, '--version'], capture_output=True, text=True, errors='replace').stdout
+    banner = execute([clang, '--version'], capture_output=True, text=True, errors='replace').stdout
     version = re.search(r'clang version (\d+\.\d+\.\d+)', banner)
     if not version or ('aarch64' if HOST.endswith('arm64') else 'x86_64') + '-pc-windows-msvc' not in banner:
         raise ValueError('The pinned LLVM compiler is required')
     return dict(path=str(clang.resolve()), version=version[1], sdk=os.environ.get('WindowsSDKVersion', '').strip('\\'))
 
 
+def leave_older_package():
+    """CMake refuses a build folder configured from another source folder, which each new version's package is."""
+    cache = BUILD / 'CMakeCache.txt'
+    home = re.search(r'^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$', cache.read_text(encoding='utf-8', errors='replace'),
+                     re.MULTILINE) if cache.is_file() else None
+    if home and not (os.path.isdir(home[1]) and os.path.samefile(home[1], ROOT)):
+        print('Continuing the build folder of', home[1], flush=True)
+        patiently(cache.unlink)
+
+
 def configure(cmake, aot='', reuse=False, optimization='release', source_module_sha=''):
+    leave_older_package()
     cache = BUILD / 'CMakeCache.txt'
     args = [cmake, '-S', ROOT, '-B', BUILD, *package_achievement_args()]
     if cache.is_file():
@@ -771,14 +820,14 @@ def sync_generated(pending, generated):
     fresh = {p.name for p in pending.iterdir() if p.is_file()}
     for old in generated.iterdir():
         if old.is_file() and old.name not in fresh:
-            old.unlink()
+            patiently(old.unlink)
     for name in fresh:
         target = generated / name
         if target.is_file() and target.read_bytes() == (pending / name).read_bytes():
-            (pending / name).unlink()
+            patiently((pending / name).unlink)
         else:
-            os.replace(pending / name, target)
-    shutil.rmtree(pending)
+            replace(pending / name, target)
+    remove_tree(pending)
 
 
 def prepare_library(cmake, module, module_sha, optimization, load_base, jobs, source_module_sha=''):
@@ -814,7 +863,7 @@ def prepare_library(cmake, module, module_sha, optimization, load_base, jobs, so
     run([tools[0], work / 'module.elf', work / 'analysis.json', load_base])
     step('Translating Allegrex/VFPU code')
     pending = work / 'generated.pending'
-    shutil.rmtree(pending, ignore_errors=True)
+    remove_tree(pending)
     # MSVC skips /O2 for functions as large as 16 KiB units (C4883); 4 KiB units stay optimized.
     run([tools[1], work / 'module.elf', '--auto', pending, load_base, '0x1000'])
     sync_generated(pending, work / 'generated')
@@ -898,7 +947,7 @@ def install_session(cmake, library, jobs, fresh, source_module_sha=''):
         configure(cmake, aot=library / 'generated', reuse=True, source_module_sha=source_module_sha)
         build(cmake, jobs, 'psp-session', 'psp_atrac')
     pending = directory.with_name(directory.name + '.pending')
-    shutil.rmtree(pending, ignore_errors=True)
+    remove_tree(pending)
     pending.mkdir(parents=True)
     # SDL 3 is the window, audio and input library of the Linux and macOS sessions.
     sdl = [] if os.name == 'nt' else sorted(p.name for p in BUILD.glob('libSDL3.*'))
@@ -922,7 +971,7 @@ def install_session(cmake, library, jobs, fresh, source_module_sha=''):
         shutil.copyfile(dll, pending / dll.name)
     files = {p.name: sha_file(p) for p in sorted(pending.iterdir())}
     write_json(pending / 'session.json', dict(identity=identity, files=files, library=str(library)))
-    os.replace(pending, directory)
+    replace(pending, directory)
     print('Native session:', directory, flush=True)
     return directory
 
@@ -1203,12 +1252,12 @@ def install_firmware(package):
     step('Installing the PSP system software')
     root.mkdir(parents=True, exist_ok=True)
     # Relative ASCII arguments also work when the user's data directory contains Unicode.
-    with tempfile.TemporaryDirectory(prefix='install-', dir=root) as temporary:
+    with temporary_folder(prefix='install-', dir=root) as temporary:
         work = Path(temporary)
         shutil.copyfile(package, work / 'update.pbp')
         if sha_file(work / 'update.pbp') != record['sha256']:
             raise ValueError('The PSP update changed during installation')
-        result = subprocess.run([str(tool), '-A', '-O', 'out', 'update.pbp'], cwd=work,
+        result = execute([str(tool), '-A', '-O', 'out', 'update.pbp'], cwd=work,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
         if result.returncode or not all((work / 'out' / name).is_dir() for name in ('F0', 'F1')):
             raise ValueError('The PSP update could not be extracted')
@@ -1216,14 +1265,14 @@ def install_firmware(package):
         ready = work / 'ready'
         ready.mkdir()
         for name in ('F0', 'F1'):
-            os.replace(work / 'out' / name, ready / name)
+            replace(work / 'out' / name, ready / name)
         write_json(ready / 'firmware.json', dict(
             schema_version=1, release=VSH_RELEASE, model=VSH_MODEL, source_sha256=record['sha256'],
             tool='John-K/pspdecrypt 1.0', tool_sha256=sha_file(tool), files=flash_files(ready)))
         if target.exists():
             # Never overwrite an altered or manually supplied folder; keep it beside the new installation.
-            os.replace(target, root / f"{record['sha256']}.previous-{uuid.uuid4().hex[:8]}")
-        os.replace(ready, target)
+            replace(target, root / f"{record['sha256']}.previous-{uuid.uuid4().hex[:8]}")
+        replace(ready, target)
     print('Installed PSP system software:', target / 'F0', flush=True)
     return target / 'F0'
 
@@ -1273,7 +1322,7 @@ def import_index(flash, source):
     root.mkdir(parents=True, exist_ok=True)
     pending = root / (container.name + '.pending')
     pending.write_bytes(text)
-    os.replace(pending, root / container.name)
+    replace(pending, root / container.name)
     equal = text == version
     write_json(root / 'receipt.json', dict(
         model=VSH_MODEL, release=VSH_RELEASE, container=container.name, container_sha256=digest, tag=f'0x{INDEX_TAG:08X}',
@@ -1397,7 +1446,7 @@ def import_idstorage(console, source):
             for key, data in leaves.items():
                 (pending / f'{key:04X}.bin').write_bytes(data)
             write_json(pending / 'manifest.json', manifest)
-            os.replace(pending, console / 'idstorage')
+            replace(pending, console / 'idstorage')
         except BaseException:
             shutil.rmtree(pending, ignore_errors=True)
             raise
@@ -1461,7 +1510,7 @@ def generate_prx_inputs(generator, jobs, parallelism):
         base = identity['base']
         root = prx_cache(identity)
         root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as stage:
+        with temporary_folder(dir=root) as stage:
             # MSVC skips /O2 for functions as large as 16 KiB units (C4883); 4 KiB units stay optimized.
             unit = '0x1000' if identity['optimization'] == 'release' else '0x4000'
             run([generator, source, '--auto', stage, base, unit])
@@ -1511,6 +1560,7 @@ def prepare_prxs(args):
     if not checking:
         require_tools()
         config += compiler_args()
+        leave_older_package()
         run(config + ['-DPSP_NATIVE_PRX_DIRS='])
         build(cmake, args.jobs, 'psp_recomp', 'psp-aot-check')
     generator = BUILD / 'external/psprecomp' / ('psp_recomp' + EXE)
@@ -1550,12 +1600,12 @@ def prepare_prxs(args):
             root = prx_cache(identity)
             binary = BUILD / (prefix + target + extension)
             digest = sha_file(binary)
-            with tempfile.TemporaryDirectory(dir=root) as stage:
+            with temporary_folder(dir=root) as stage:
                 copy = Path(stage) / binary.name
                 shutil.copyfile(binary, copy)
                 if sha_file(copy) != digest:
                     raise ValueError('PRX changed during publication')
-                os.replace(copy, root / (digest + extension))
+                replace(copy, root / (digest + extension))
             candidates[root] = (root / (digest + extension), digest)
     command = [BUILD / ('psp-aot-check' + EXE)]
     game_env = {}
@@ -1606,7 +1656,7 @@ def prepare_prxs(args):
         binary, digest = artifact
         command.extend([source, binary, identity['source'], digest, identity['base']])
     if args.savedata_catalog:
-        with tempfile.TemporaryDirectory(dir=LOCAL) as stick:
+        with temporary_folder(dir=LOCAL) as stick:
             command.insert(stick_index, stick)
             if args.savedata_roundtrip:
                 env = dict(os.environ, PSP_NATIVE_PROBE_STICK=str(Path(stick).resolve()))
@@ -1671,7 +1721,7 @@ def prepare_prxs(args):
             else:
                 env.update(PSP_NATIVE_CONSOLE_REGION=region)
                 print('Console IdStorage: regional configuration,', CONSOLE_REGIONS[region], flush=True)
-            with tempfile.TemporaryDirectory(dir=LOCAL) as stick:
+            with temporary_folder(dir=LOCAL) as stick:
                 command.insert(3, stick)
                 with session_stop():
                     run(command, env=env)

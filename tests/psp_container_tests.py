@@ -483,6 +483,52 @@ class Containers(unittest.TestCase):
                 psp.start_prepared_vsh(args)
             check.assert_called_once_with(args)
 
+    def test_a_package_in_another_folder_continues_the_build_folder(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'BUILD', Path(tmp)):
+            cache = Path(tmp) / 'CMakeCache.txt'
+            psp.leave_older_package()
+            for home, kept in ((psp.ROOT, True), (Path(tmp), False), (Path(tmp) / 'deleted', False)):
+                cache.write_text(f'CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_HOME_DIRECTORY:INTERNAL={home.as_posix()}\n', encoding='utf-8')
+                psp.leave_older_package()
+                self.assertEqual(cache.exists(), kept, home)
+
+    @unittest.skipUnless(os.name == 'nt', 'only Windows denies access to a file another program holds')
+    def test_publication_waits_for_a_scanner_that_holds_a_new_file(self):
+        import ctypes
+        import threading
+        import time
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+
+        def hold(path, seconds=0.3):
+            """Open a file or folder without sharing deletion, as an antivirus may, and close it later."""
+            handle = kernel32.CreateFileW(str(path), 0x80000000, 1, None, 3, 0x02000000, None)
+            self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
+            timer = threading.Timer(seconds, lambda: kernel32.CloseHandle(ctypes.c_void_p(handle)))
+            timer.start()
+            return timer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'ready').mkdir()
+            (root / 'ready/module').write_bytes(b'new')
+            hold(root / 'ready/module')
+            with self.assertRaises(PermissionError):
+                os.replace(root / 'ready', root / 'installed')
+            psp.replace(root / 'ready', root / 'installed')
+            self.assertEqual((root / 'installed/module').read_bytes(), b'new')
+            hold(root / 'installed')
+            psp.remove_tree(root / 'installed')
+            self.assertFalse((root / 'installed').exists())
+            with patch.object(psp, 'ACCESS_WAIT', 0):
+                with psp.temporary_folder(dir=root) as folder:
+                    timer = hold(folder)  # the folder stays behind, but the work done in it counts
+            timer.join()
+            started = time.monotonic()
+            with patch.object(psp.subprocess, 'run', side_effect=[PermissionError(5, 'denied'), 'ran']):
+                self.assertEqual(psp.execute(['new.exe']), 'ran')
+            self.assertLess(time.monotonic() - started, 5)
+
     def test_prx_optimization_modes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
