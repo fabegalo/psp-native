@@ -79,7 +79,7 @@ jobs:
             libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
             libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libegl-dev \
             libgles-dev libdbus-1-dev libudev-dev libwayland-dev wayland-protocols libdecor-0-dev \
-            libssl-dev zlib1g-dev
+            libssl-dev zlib1g-dev xvfb
 
       - name: Install Ninja (Homebrew)
         if: runner.os == 'macOS'
@@ -256,7 +256,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clean" "$RUNNER_TEMP/smoke"
           "$py" -c "import sys; sys.path.insert(0, 'scripts'); from release_manifest import extract; from pathlib import Path; extract(Path(sys.argv[1]), Path(sys.argv[2]))" \
             "$RUNNER_TEMP/out/$PSP_PACKAGE.${{ matrix.extension }}" "$RUNNER_TEMP/clean"
-          "$py" tests/package_smoke.py "$RUNNER_TEMP/clean/$PSP_PACKAGE" --work "$RUNNER_TEMP/smoke" --launcher
+          # The Linux runners have no display; the session opens a real X11 window on a virtual one.
+          display=(); [ "$RUNNER_OS" != Linux ] || display=(xvfb-run -a)
+          "${display[@]}" "$py" tests/package_smoke.py "$RUNNER_TEMP/clean/$PSP_PACKAGE" --work "$RUNNER_TEMP/smoke" --launcher
 
       # What a first preparation does with an update file: the pinned executable on Windows, the pinned
       # source compiled on Linux and macOS. The tool must start; no console content is involved.
