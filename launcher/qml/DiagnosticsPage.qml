@@ -18,7 +18,6 @@ Flickable {
     readonly property string report: [
         Launcher.brand.name + " " + Launcher.version,
         qsTr("Host") + ": " + Launcher.platformName,
-        qsTr("Native sessions on this host") + ": " + (Launcher.hostSupported ? qsTr("supported") : qsTr("not supported")),
     ].concat((tools.tools || []).map(t => t.name + ": " + (t.found ? t.version : qsTr("missing"))))
      .concat([qsTr("Problem") + ": " + (tools.problem || "-")]).join("\n")
 
@@ -60,7 +59,6 @@ Flickable {
                     AppButton { text: qsTr("Copy report"); iconName: "copy"; compact: true; variant: "ghost"; onClicked: Launcher.copyText(page.report) }
                 }
                 InfoRow { Layout.fillWidth: true; labelWidth: 190; label: qsTr("System"); value: Launcher.platformName }
-                InfoRow { Layout.fillWidth: true; labelWidth: 190; label: qsTr("Native sessions"); value: Launcher.hostSupported ? qsTr("Supported (Windows x64)") : qsTr("Not available on this host yet: library and identification only") }
                 InfoRow { Layout.fillWidth: true; labelWidth: 190; label: qsTr("Graphics"); value: qsTr("Software GE renderer (no GPU driver needed)") }
                 InfoRow { Layout.fillWidth: true; labelWidth: 190; label: qsTr("Build folder"); value: Launcher.buildDir; mono: true; copyable: true }
             }
@@ -146,6 +144,14 @@ Flickable {
                         checked: Launcher.devEnvironment !== "inherit"
                         onToggled: Launcher.devEnvironment = checked ? "auto" : "inherit"
                     }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: Qt.platform.os !== "windows" && page.tools.checked === true && !page.tools.buildReady
+                    text: qsTr("Install CMake, Ninja and Clang, with the OpenSSL 3 and zlib development files, from this system's package manager, then choose Check again. The README lists the commands.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.bodySize - 1
+                    wrapMode: Text.WordWrap
                 }
                 SettingRow {
                     Layout.fillWidth: true

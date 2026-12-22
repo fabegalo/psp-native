@@ -146,7 +146,7 @@ Flickable {
                 SectionTitle { text: qsTr("Status"); iconName: "alert"; Layout.fillWidth: true }
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("Experimental research. Imported, prepared, rendered and playable are separate states; no commercial game is certified. Interactive native sessions currently run on Windows; gameplay was validated on Windows x64 only. See the dated evidence for what was actually measured.")
+                    text: qsTr("Experimental research. Imported, prepared, rendered and playable are separate states; no commercial game is certified. Native sessions run on Windows, Linux and macOS; gameplay was validated on Windows x64 only. See the dated evidence for what was actually measured.")
                     color: Theme.textMuted
                     font.pixelSize: Theme.bodySize - 1
                     wrapMode: Text.WordWrap

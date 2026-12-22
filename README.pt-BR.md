@@ -2,7 +2,7 @@
 
 [English](README.md) · [Tutorial](https://fabegalo.github.io/native-projects/pt-br/tutorials/#psp-native) · [Resultados](docs/testing.md)
 
-Execute software do PlayStation Portable no Windows x64 com recompilação local de código Allegrex pelo PSPRecomp.
+Execute software do PlayStation Portable no Windows, no Linux e no macOS com recompilação local de código Allegrex pelo PSPRecomp.
 
 <p align="center">
   <img src="docs/assets/screenshots/launcher-home.pt-BR.png" alt="Início do aplicativo" width="49%" />
@@ -13,11 +13,15 @@ Execute software do PlayStation Portable no Windows x64 com recompilação local
 
 ## Compatibilidade
 
-LEGO Batman, GTA: Vice City Stories e Chains of Olympus chegaram ao gameplay pela XMB original no perfil PSP-1000. Os jogos completos ainda aguardam validação. Cada [versão](https://github.com/fabegalo/psp-native/releases) lista o que foi medido.
+LEGO Batman, GTA: Vice City Stories e Chains of Olympus chegaram ao gameplay pela XMB original no perfil PSP-1000. Os jogos completos ainda aguardam validação. Esses testes foram no Windows x64; o Linux x64 já iniciou a XMB original, e Windows ARM64, Linux ARM64 e macOS só passaram pelos testes automáticos. No Linux e no macOS, o software que reproduz um vídeo H.264 para nesse ponto, e ainda não há salvamento pelo diálogo original, arquivos protegidos do disco nem RetroAchievements. Cada [versão](https://github.com/fabegalo/psp-native/releases) lista o que foi medido.
 
 ## Compilar a partir do código-fonte
 
-Baixe a prévia para Windows x64 em [Releases](https://github.com/fabegalo/psp-native/releases) ou compile você mesmo: instale as ferramentas de C++ do Visual Studio 2022 com o Windows SDK e siga as instruções abaixo.
+Baixe o pacote do seu sistema em [Releases](https://github.com/fabegalo/psp-native/releases) ou compile você mesmo com as instruções abaixo. Preparar um jogo o compila no seu computador, então instale antes as ferramentas de C++:
+
+- **Windows x64 e ARM64:** ferramentas de C++ do Visual Studio 2022 com o Windows SDK.
+- **Linux:** `sudo apt install clang cmake ninja-build python3 libssl-dev zlib1g-dev libxcb-cursor0` (Ubuntu 24.04 ou posterior; use os pacotes equivalentes em outras distribuições).
+- **macOS 12 ou posterior:** `xcode-select --install` e depois `brew install cmake ninja python openssl@3`. O aplicativo não é notarizado: antes de abri-lo pela primeira vez, execute `xattr -dr com.apple.quarantine` na pasta extraída.
 
 <details>
 <summary>Comandos de compilação</summary>
@@ -27,7 +31,9 @@ posterior C++ Build Tools com Windows SDK; Qt 6.8 para o launcher. Nenhum toolch
 instalado para compilar o próprio psp-native. A primeira preparação de jogo baixa o
 compilador LLVM 23.1.7 fixado (cerca de 900 MB, SHA-256 verificado, 217 MB instalados na
 pasta `tools` do usuário) e compila o código preparado com seus `clang-cl` e `lld-link`;
-as Build Tools continuam fornecendo a biblioteca C++ e o Windows SDK. Em um terminal de
+as Build Tools continuam fornecendo a biblioteca C++ e o Windows SDK. Linux e macOS preparam com
+o Clang do sistema e precisam do SDL 3.2 ou posterior para a janela
+(`-DCMAKE_PREFIX_PATH="<Qt>;<SDL3>"`). Em um terminal de
 desenvolvimento x64:
 
 ```powershell
@@ -51,7 +57,8 @@ pastas são ignoradas pelo Git. O importador aceita arquivos, ainda não árvore
 diretórios. A instalação da atualização do sistema e a preparação de um EBOOT.BIN protegido usam o
 [pspdecrypt 1.0](https://github.com/John-K/pspdecrypt), um programa separado (GPLv3, não incluído).
 O primeiro uso baixa-o da própria release dele (768 KB) para a pasta `tools` do usuário; só o
-executável fixado é aceito. `PSP_NATIVE_DECRYPT_TOOL` seleciona sua própria cópia. `python scripts/psp.py --help` lista as opções da sessão (`--seconds`
+executável fixado é aceito. No Linux e no macOS ele baixa o código-fonte da mesma versão, confere-o e
+compila-o no seu computador. No Windows, `PSP_NATIVE_DECRYPT_TOOL` seleciona sua própria cópia. `python scripts/psp.py --help` lista as opções da sessão (`--seconds`
 limita uma execução medida; `--ge sync`, `--lanes`, `--captures`). `scripts/package.py`
 monta um pacote de release fora da árvore de código e `scripts/verify_package.py` o
 verifica; veja o [processo de release](docs/testing.md#release-packages).

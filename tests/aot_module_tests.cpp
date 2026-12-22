@@ -15,17 +15,17 @@
 // of stack space as on Linux for the default 48 chained guest calls.
 #pragma comment(linker, "/STACK:8388608")
 #endif
-#include "psp_audio.hpp"
-#include "host_window.hpp"
-#include "psp_controls.hpp"
-#include "psp_display.hpp"
 #include "psp_achievements.hpp"
 #include "verified_exchange.hpp"
 #define NOMINMAX
 #include <windows.h>
-#include <bcrypt.h>
-#pragma comment(lib,"bcrypt.lib")
 #endif
+#include "disc_identity.hpp"
+#include "host_env.hpp"
+#include "host_window.hpp"
+#include "psp_audio.hpp"
+#include "psp_controls.hpp"
+#include "psp_display.hpp"
 #include <array>
 #include <charconv>
 #include <cstdio>
@@ -47,7 +47,6 @@ constexpr bool session_finished(std::string_view reason){
 }
 static_assert(session_finished("Host requested close")&&session_finished("VSH probe duration reached"));
 static_assert(!session_finished("PRX probe timeout")&&!session_finished("AOT_MISS"));
-#ifdef _WIN32
 // GE execution, raster lanes and memory as psp.py passes them; without them, threaded with one checked lane.
 struct GeOptions{bool direct=false,threaded=true;unsigned lanes=1;};
 GeOptions ge_options(){
@@ -57,6 +56,7 @@ GeOptions ge_options(){
     if(const auto* text=std::getenv("PSP_NATIVE_GE_EXECUTION"))options.threaded=std::string_view(text)!="sync";
     return options;
 }
+#ifdef _WIN32
 // chnnlsv's savedata KIRK commands, passed to the registered local reference (A16): the disposable roundtrip
 // and, since 2026-12-21, game sessions. Only the key slots chnnlsv 6.61 itself passes are accepted: its
 // header and PARAM.SFO MAC encryption (4: 0x3-0x5, 0xC-0xE, 0x10-0x12), their decryption (7: 0x4, 0xE, 0x12),
@@ -175,16 +175,10 @@ int main(int argc,char** argv){
         // Session supervisor state that survives LoadExec reboots: the host window, the UMD in the drive,
         // the console state on disk and the offline-prepared modules. Every boot gets a fresh Runtime
         // (RAM), Kernel and device services, as the original reboot reloads the kernel and clears memory.
-#ifdef _WIN32
         std::optional<HostWindow> host_window;
-#endif
         std::optional<Content> drive;
-#ifdef _WIN32
-        const auto* umd=vsh?_wgetenv(L"PSP_NATIVE_VSH_UMD"):nullptr;
-#else
-        const auto* umd=vsh?std::getenv("PSP_NATIVE_VSH_UMD"):nullptr;
-#endif
-        const auto disc_path=umd?std::filesystem::path(umd):std::filesystem::path{};
+        const auto disc_path=vsh?host::env_path("PSP_NATIVE_VSH_UMD"):std::filesystem::path{};
+        const bool umd=!disc_path.empty();
 
         std::optional<Kernel::LoadExecRequest> pending_exec;
         std::vector<std::uint8_t> vshmain_arguments,carried_game_info;
@@ -216,7 +210,6 @@ int main(int argc,char** argv){
         }
         const auto initial_artifacts=artifacts;
         auto game_generation=[&](const Kernel::LoadExecRequest& request)->int{
-#ifdef _WIN32
             require(vsh&&drive&&host_window,"LoadExec outside a VSH session with a UMD");
             require(request.api==0x120,"Only sceKernelLoadExecVSHDisc is modelled");
             const auto fields=game_fields();
@@ -229,14 +222,7 @@ int main(int argc,char** argv){
             require(entry&&!entry->directory&&entry->size<=64*1024*1024,"LoadExec module missing from the disc");
             std::vector<std::uint8_t> original(entry->size);
             require(drive->read_entry(*entry,0,original)==original.size(),"Short LoadExec module read");
-            auto digest=[](std::span<const std::uint8_t> bytes){
-                std::array<std::uint8_t,32> hash{};
-                if(BCryptHash(BCRYPT_SHA256_ALG_HANDLE,nullptr,0,const_cast<PUCHAR>(bytes.data()),static_cast<ULONG>(bytes.size()),hash.data(),32)<0)
-                    throw std::runtime_error("Cannot hash a disc module");
-                std::string text;for(const auto byte:hash){text+="0123456789abcdef"[byte>>4];text+="0123456789abcdef"[byte&15];}
-                return text;
-            };
-            require(digest(original)==fields[5],"The disc module differs from the prepared game");
+            require(module_digest(original)==fields[5],"The disc module differs from the prepared game");
             std::vector<std::uint8_t>().swap(original);
             psprecomp::Runtime runtime;
             const auto image=psprecomp::Elf32Image::from_file(artifact.image);
@@ -272,12 +258,12 @@ int main(int argc,char** argv){
                 if(prx->size>64*1024)throw psprecomp::Error("Unsupported disc PRX size");
                 std::vector<std::uint8_t> bytes(prx->size);
                 if(drive->read_entry(*prx,0,bytes)!=bytes.size())throw psprecomp::Error("Short PRX read");
-                return digest(bytes);
+                return module_digest(bytes);
             };
             services.bind_disc(disc_digest);
             services.bind_disc_descriptors([&](unsigned fd)->std::string{
                 const auto bytes=storage.disc_module(fd);
-                return bytes?digest(*bytes):std::string{};
+                return bytes?module_digest(*bytes):std::string{};
             });
             AudioServices audio(kernel);
             HostWindow& window=*host_window;
@@ -295,8 +281,11 @@ int main(int argc,char** argv){
             // A12/A16: with a registered savedata reference the game's savedata requests run the original utility
             // (game-mode pspbtcnf loads it before impose), which loads chnnlsv, PAF and the dialog itself; the
             // game's other sceUtility imports stay on HLE. Without it the HLE refuses the firmware dialogs explicitly.
-            const auto* savedata_tool=_wgetenv(L"PSP_NATIVE_SAVEDATA_TOOL");
-            const bool savedata_firmware=savedata_tool&&*savedata_tool;
+#ifdef _WIN32
+            const bool savedata_firmware=!host::env_path("PSP_NATIVE_SAVEDATA_TOOL").empty();
+#else
+            const bool savedata_firmware=false;  // the reference exchange (verified_exchange.hpp) is a Windows adapter
+#endif
             std::vector<const char*> game_mode{"registry.prx"};
             if(savedata_firmware)game_mode.push_back("utility.prx");
             game_mode.push_back("impose_01g.prx");
@@ -321,7 +310,11 @@ int main(int argc,char** argv){
                     files.insert_or_assign("flash0:/"+path.generic_string(),a);
                     rest=end==rest.npos?std::string_view{}:rest.substr(end+1);
                 }
-                modules.bind_firmware(services,devices,std::move(files),disc_digest,[&kernel]{reference_request(kernel);});
+                std::function<void()> exchange;
+#ifdef _WIN32
+                exchange=[&kernel]{reference_request(kernel);};
+#endif
+                modules.bind_firmware(services,devices,std::move(files),disc_digest,std::move(exchange));
             }
             std::vector<unsigned> firmware;
             for(const auto* name:game_mode){
@@ -339,8 +332,8 @@ int main(int argc,char** argv){
                 arguments.assign(request.arguments.begin(),request.arguments.end()-1);
             }
             (void)window.take_home();  // a HOME press from the VSH boot does not reach the game
-            const auto* capture_dir=_wgetenv(L"PSP_NATIVE_CAPTURE_DIR");
-            const bool capturing=capture_dir&&*capture_dir&&std::wstring_view(capture_dir)!=L"none";
+            const auto capture_dir=host::env_path("PSP_NATIVE_CAPTURE_DIR");
+            const bool capturing=!capture_dir.empty()&&capture_dir!="none";
             unsigned captures=0;auto next_capture=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             auto last_report=std::chrono::steady_clock::now();
             std::chrono::steady_clock::time_point last_flip{};std::vector<ControllerServices::Press> open_presses;
@@ -444,9 +437,6 @@ int main(int argc,char** argv){
             }
             std::cout<<kernel.thread_summary();
             return session_finished(runtime.stop_reason())?0:1;
-#else
-            (void)request;throw std::runtime_error("LoadExec needs the Windows host");
-#endif
         };
         auto vsh_generation=[&]()->int{
         auto artifacts=initial_artifacts;
@@ -554,14 +544,12 @@ int main(int argc,char** argv){
             // VSH-mode pspbtcnf entries /kd/avcodec.prx and /kd/libatrac3plus.prx are HLE providers.
             services.boot_resident(0x300);services.boot_resident(0x302);
         }
-#ifdef _WIN32
         AudioServices audio(kernel);
         if(!host_window)host_window.emplace();
         HostWindow& window=*host_window;
         ControllerServices controller(kernel,window);
         DisplayServices display(kernel,window);
         if(vsh)display.boot_mode();
-#endif
         // The XMB renders with the game's GE configuration; isolated utility checks keep the synchronous reference.
         const auto options=vsh?ge_options():GeOptions{false,false,1};
         GeServices ge(kernel,options.direct,options.lanes,options.threaded);
@@ -628,10 +616,10 @@ int main(int argc,char** argv){
                 require(files.emplace("flash0:/"+path.generic_string(),a).second,"Duplicate firmware path");
             }
 #ifdef _WIN32
-            if((save||reload)&&_wgetenv(L"PSP_NATIVE_SAVEDATA_TOOL")){
-                const auto* temp=_wgetenv(L"PSP_NATIVE_PROBE_STICK");
-                require(temp&&std::filesystem::equivalent(temp,argv[sfo+9])&&
-                        (!save||std::filesystem::is_empty(std::filesystem::path(temp)/"PSP"/"SAVEDATA")),
+            if((save||reload)&&!host::env_path("PSP_NATIVE_SAVEDATA_TOOL").empty()){
+                const auto temp=host::env_path("PSP_NATIVE_PROBE_STICK");
+                require(!temp.empty()&&std::filesystem::equivalent(temp,argv[sfo+9])&&
+                        (!save||std::filesystem::is_empty(temp/"PSP"/"SAVEDATA")),
                         "Reference requires the disposable roundtrip stick");
                 reference=[&kernel]{reference_request(kernel);};
             }
@@ -657,41 +645,32 @@ int main(int argc,char** argv){
             // Isolated diagnostic thread, using the same options as Kernel::boot.
             const auto count=std::stoul(std::filesystem::path(argv[2]).string());
             require(count&&count<=ids.size(),"Invalid startup count");
-#ifdef _WIN32
             bool captured=false;
-            const auto* capture_dir=_wgetenv(L"PSP_NATIVE_CAPTURE_DIR");
+            const auto capture_dir=host::env_path("PSP_NATIVE_CAPTURE_DIR");
+            const bool capturing=!capture_dir.empty()&&capture_dir!="none";
             auto capture=[&]{
-                if(!captured&&capture_dir&&*capture_dir&&display.nonzero_frames&&std::wstring_view(capture_dir)!=L"none"){
+                if(!captured&&capturing&&display.nonzero_frames){
                     window.capture(capture_dir);
                     captured=true;
                 }
             };
-#endif
             // After vshmain's module_start the firmware owns the session: run its
             // threads with display, GE, input, audio and storage until the bound.
             auto run_vsh=[&]()->int{
                 auto last_report=kernel.now();
-#ifdef _WIN32
-                std::uint64_t captures=0;
-                const bool capturing=capture_dir&&*capture_dir&&std::wstring_view(capture_dir)!=L"none";
-                std::uint64_t next_capture=0;
-#endif
+                std::uint64_t captures=0,next_capture=0;
                 kernel.pump=[&]{
-#ifdef _WIN32
                     window.pump();audio.pump();controller.pump();display.pump();
                     if(window.closing())runtime.stop("Host requested close");
                     if(capturing&&display.nonzero_frames&&kernel.now()>=next_capture&&captures<8){
                         window.capture(capture_dir);++captures;next_capture=kernel.now()+2500000;
                     }
-#endif
                     ge.pump();devices.pump();
                     if(storage)storage->pump();
                     if(kernel.now()-last_report>=1000000){
                         last_report=kernel.now();
                         std::cout<<"VSH t="<<(last_report/100000)/10.0<<" ge_lists="<<ge.completed_lists<<" draws="<<ge.draws
-#ifdef _WIN32
                                  <<" display="<<display.presentations<<" nonzero="<<display.nonzero_frames<<" changed="<<display.changed_images
-#endif
                                  <<" last_open="<<storage->last_open<<std::endl;
                     }
                     if(std::chrono::steady_clock::now()>=session_end)runtime.stop("VSH probe duration reached");
@@ -711,11 +690,9 @@ int main(int argc,char** argv){
                     std::cout<<std::endl;
                     return 0;
                 }
-#ifdef _WIN32
                 ge.drain();
                 if(capturing&&display.nonzero_frames)window.capture(capture_dir);
                 std::cout<<"Display nonzero frames="<<display.nonzero_frames<<" changed="<<display.changed_images<<" presented="<<display.presentations<<'\n'<<display.summary()<<'\n';
-#endif
                 std::cout<<"GE lists="<<ge.completed_lists<<" draws="<<ge.draws<<" triangles="<<ge.triangles
                          <<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<'\n'<<ge.queue_summary()<<'\n';
                 std::cout<<"Last storage request: "<<storage->last_open<<'\n'<<kernel.thread_summary();
@@ -728,12 +705,10 @@ int main(int argc,char** argv){
                 // Account for the separate, hash-verified reference process per request.
                 const auto deadline=kernel.now()+(reference?30000000:save||reload?12000000:5000000);
                 kernel.pump=[&,deadline]{
-#ifdef _WIN32
                     window.pump();audio.pump();controller.pump();display.pump();
                     // Capture before the back button starts the firmware's fade-out.
-                    if(savedata&&capture_dir&&(window.controls().buttons&0x2000))capture();
+                    if(savedata&&capturing&&(window.controls().buttons&0x2000))capture();
                     if(window.closing()){runtime.stop("Host requested close");if(vsh)return;}
-#endif
                     ge.pump();devices.pump();
                     if(storage)storage->pump();
                     if(kernel.now()>deadline)runtime.stop("PRX probe timeout");
@@ -766,10 +741,8 @@ int main(int argc,char** argv){
                     require(runtime.has_function(entry),"Unprepared init callback");
                     const auto uid=kernel.start_call("init_callback",entry,gp,0,0,0,32,0x4000,1);
                     kernel.pump=[&,uid]{
-#ifdef _WIN32
                         window.pump();audio.pump();controller.pump();display.pump();
                         if(window.closing()){runtime.stop("Host requested close");return;}
-#endif
                         ge.pump();devices.pump();storage->pump();
                         if(kernel.call_done(uid))runtime.stop("init callback returned");
                     };
@@ -825,7 +798,6 @@ int main(int argc,char** argv){
                 unsigned next=pc,last=~0u;
                 bool closing=false,completed=false;
                 kernel.boot(caller,"");
-#ifdef _WIN32
                 auto display_call=[&](unsigned nid,unsigned a,unsigned b,unsigned c,unsigned sync=0){
                     auto& cpu=runtime.cpu();
                     cpu.gpr[4]=a;cpu.gpr[5]=b;cpu.gpr[6]=c;cpu.gpr[7]=sync;cpu.gpr[31]=caller;
@@ -860,12 +832,10 @@ int main(int argc,char** argv){
                     ge.pump();ge.drain();
                     pending_frame=true;
                 };
-#endif
                 poll=[&]{
                     if(!next){
                         next=status;
                         runtime.cpu().gpr[31]=caller;
-#ifdef _WIN32
                         if(pending_frame){
                             ge.pump();ge.drain();
                             display_call(0x289D82FE,back,512,3,1);
@@ -873,15 +843,10 @@ int main(int argc,char** argv){
                             pending_frame=false;
                         }
                         runtime.invoke_import("sceDisplay",0x984C27E7,runtime.cpu());
-#else
-                        kernel.delay(16683);
-#endif
                         return;
                     }
                     const auto call=next;
-#ifdef _WIN32
                     if(call==update)begin_frame();
-#endif
                     kernel.invoke(call,call==pc?request:call==update?1:0,0,0,[&,call](unsigned value){
                         next=0;
                         if(call!=status){
@@ -899,18 +864,14 @@ int main(int argc,char** argv){
                 runtime.cpu().gpr[28]=modules.global_pointer(ids.front());
                 std::cout<<"Original sceUtilitySavedataInitStart at "<<psprecomp::hex32(pc)<<std::endl;
                 do{runtime.run(runtime.cpu().pc,1000000);}while(modules.service_request());
-#ifdef _WIN32
                 ge.drain();
                 kernel.release(list,256);
-#endif
                 std::cout<<"GE lists="<<ge.completed_lists<<" draws="<<ge.draws<<" triangles="<<ge.triangles
                          <<" pixels="<<ge.pixels<<" colored="<<ge.colored_pixels<<std::endl;
                 std::cout<<"Last storage request: "<<storage->last_open<<'\n';
-#ifdef _WIN32
                 std::cout<<"Display nonzero frames="<<display.nonzero_frames<<" changed="<<display.changed_images<<" presented="<<display.presentations<<'\n';
                 if(completed&&!display.nonzero_frames)throw std::runtime_error("Savedata closed without visible output");
                 capture();
-#endif
                 std::cout<<runtime.stop_reason()<<" pc="<<psprecomp::hex32(runtime.cpu().pc)<<std::endl;
                 if(!completed){std::cout<<"Savedata incomplete, no final result\n";return 1;}
                 std::cout<<"Savedata result "<<psprecomp::hex32(mem.load32(request+28))<<std::endl;

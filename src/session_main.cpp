@@ -29,10 +29,15 @@
 #include <optional>
 #include <sstream>
 #include <string_view>
+#include "host_env.hpp"
+#ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
 #include <mmsystem.h>
 #include <psapi.h>
+#else
+#include <sys/resource.h>
+#endif
 
 namespace {
 std::chrono::steady_clock::time_point deadline;
@@ -40,31 +45,60 @@ void heartbeat(std::uint64_t, std::uint32_t) {
     if (std::chrono::steady_clock::now() >= deadline)
         throw psprecomp::Error("Session duration limit reached");
 }
+struct ProcessUsage {std::uint64_t cpu_100ns{},resident{},committed{};};
+#ifdef _WIN32
+// Windows defaults to ~15.6 ms timer slices; 1 ms keeps idle vblank/device/audio polling near its requested period.
+struct TimerPeriod {TimerPeriod(){timeBeginPeriod(1);}~TimerPeriod(){timeEndPeriod(1);}};
+ProcessUsage process_usage() {
+    FILETIME created{},exited{},kernel_time{},user_time{};GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel_time,&user_time);
+    auto ticks=[](FILETIME time){return (std::uint64_t(time.dwHighDateTime)<<32)|time.dwLowDateTime;};
+    PROCESS_MEMORY_COUNTERS memory{};K32GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory));
+    return {ticks(kernel_time)+ticks(user_time),memory.WorkingSetSize,memory.PagefileUsage};
+}
+#else
+struct TimerPeriod {TimerPeriod(){}};
+// ru_maxrss is the peak resident size: kilobytes on Linux, bytes on macOS. No portable commit size exists.
+ProcessUsage process_usage() {
+    rusage usage{};getrusage(RUSAGE_SELF,&usage);
+    auto ticks=[](const timeval& time){return std::uint64_t(time.tv_sec)*10000000+std::uint64_t(time.tv_usec)*10;};
+#ifdef __APPLE__
+    const std::uint64_t resident=usage.ru_maxrss;
+#else
+    const std::uint64_t resident=std::uint64_t(usage.ru_maxrss)*1024;
+#endif
+    return {ticks(usage.ru_utime)+ticks(usage.ru_stime),resident,0};
+}
+#endif
 }
 
+#ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
+#else
+int main(int argc, char** argv) {
+#endif
     std::cout.setf(std::ios::unitbuf);
     try {
-        if (argc == 2 && std::wstring_view(argv[1]) == L"--version") { std::cout<<"psp-native "<<PSP_NATIVE_VERSION<<"\n";return 0; }
+        if (argc == 2 && std::filesystem::path(argv[1]) == "--version") { std::cout<<"psp-native "<<PSP_NATIVE_VERSION<<"\n";return 0; }
         if (argc < 2 || argc > 3) { std::cerr << "Usage: psp-session <prepared module.elf> [original UMD ISO]\n";return 2; }
         std::cout<<"psp-native "<<PSP_NATIVE_VERSION<<" native session\n";
         // 0 (the launcher's choice) runs until the window closes or the software exits; bring-up runs stay bounded.
         unsigned seconds=60;
         if(const auto* text=std::getenv("PSP_NATIVE_SESSION_SECONDS")){const std::string_view value{text};const auto parsed=std::from_chars(value.data(),value.data()+value.size(),seconds);if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||seconds>3600)throw psprecomp::Error("PSP_NATIVE_SESSION_SECONDS must be an integer from 0 (no limit) to 3600");}
         // A release package keeps the Memory Stick and diagnostics in the user's data folder; "none" disables captures.
-        // Wide reads keep non-ASCII user folders intact.
-        const auto* memory_stick=_wgetenv(L"PSP_NATIVE_MEMORY_STICK");
-        const auto* capture_text=_wgetenv(L"PSP_NATIVE_CAPTURE_DIR");
-        const std::filesystem::path memory_stick_root=memory_stick&&*memory_stick?std::filesystem::path(memory_stick):std::filesystem::path(pspnative::memory_stick_root);
-        const bool captures=!capture_text||std::wstring_view(capture_text)!=L"none";
-        const std::filesystem::path capture_root=capture_text&&*capture_text?std::filesystem::path(capture_text):std::filesystem::path(pspnative::capture_root);
+        const auto memory_stick=pspnative::host::env_path("PSP_NATIVE_MEMORY_STICK"),capture_text=pspnative::host::env_path("PSP_NATIVE_CAPTURE_DIR");
+        const auto memory_stick_root=memory_stick.empty()?std::filesystem::path(pspnative::memory_stick_root):memory_stick;
+        const bool captures=capture_text!="none";
+        const auto capture_root=capture_text.empty()?std::filesystem::path(pspnative::capture_root):capture_text;
         const std::filesystem::path input = argv[1];
         if (psprecomp::sha256_file(input) != pspnative::module_sha256)
             throw psprecomp::Error("Module differs from the compiled AOT source");
-        // Windows defaults to ~15.6 ms timer slices; 1 ms keeps idle vblank/device/audio polling near its requested period.
-        struct TimerPeriod {TimerPeriod(){timeBeginPeriod(1);}~TimerPeriod(){timeEndPeriod(1);}} timer_period;
+        const TimerPeriod timer_period;
         // shortcut: /Od corpus frames overflow a 1 MiB host stack at the SDK's 48-level default; qualify optimized chaining separately.
+        #ifdef _WIN32
         if(!std::getenv("PSPRECOMP_CHAIN_DEPTH"))_putenv_s("PSPRECOMP_CHAIN_DEPTH","1");
+#else
+        setenv("PSPRECOMP_CHAIN_DEPTH","1",0);
+#endif
         psprecomp::Runtime machine;
         auto image = psprecomp::Elf32Image::from_file(input);
         auto relocations = image.load_and_relocate(machine.memory(), pspnative::module_load_base);
@@ -132,10 +166,8 @@ int wmain(int argc, wchar_t** argv) {
         // One compact line per second: guest-visible frame rate plus exclusive host cost per component.
         struct PerfSample {std::chrono::steady_clock::time_point at;pspnative::CostClock::Totals costs,ge_costs;std::uint64_t frames,lists,pixels,triangles,ticks,vblank_waits,cpu,draws,pumps,stalls,avc,pictures,atrac,pcm_submitted,pcm_played,parallel_pixels;};
         auto perf_sample=[&](std::chrono::steady_clock::time_point at){
-            FILETIME created{},exited{},kernel_time{},user_time{};GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel_time,&user_time);
-            auto ticks100ns=[](FILETIME time){return (std::uint64_t(time.dwHighDateTime)<<32)|time.dwLowDateTime;};
             const auto pcm=audio.statistics();
-            return PerfSample{at,pspnative::CostClock::instance().snapshot(),ge.thread_costs(),display.changed_images,ge.completed_lists,ge.pixels,ge.triangles,kernel.ticks,display.vblank_waits,ticks100ns(kernel_time)+ticks100ns(user_time),ge.draws,ge.pumps,ge.stall_breaks,mpeg.avc_units,mpeg.avc_pictures,mpeg.atrac_units,pcm.submitted,pcm.played,ge.parallel_pixels};
+            return PerfSample{at,pspnative::CostClock::instance().snapshot(),ge.thread_costs(),display.changed_images,ge.completed_lists,ge.pixels,ge.triangles,kernel.ticks,display.vblank_waits,process_usage().cpu_100ns,ge.draws,ge.pumps,ge.stall_breaks,mpeg.avc_units,mpeg.avc_pictures,mpeg.atrac_units,pcm.submitted,pcm.played,ge.parallel_pixels};
         };
         const auto session_start=std::chrono::steady_clock::now();auto last_perf=perf_sample(session_start);
         // PSP_NATIVE_HLE_COUNTS prints the most frequent HLE imports of each Perf second.
@@ -155,7 +187,7 @@ int wmain(int argc, wchar_t** argv) {
 #endif
             if(now-last_perf.at>=std::chrono::seconds(1)){
                 const auto sample=perf_sample(now);const double wall=std::chrono::duration<double,std::milli>(sample.at-last_perf.at).count();
-                PROCESS_MEMORY_COUNTERS memory{};K32GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory));
+                const auto memory=process_usage();
                 std::ostringstream line;line<<std::fixed<<std::setprecision(1)<<"Perf: t="<<std::chrono::duration<double>(now-session_start).count()<<" wall_ms="<<wall
                     <<" fps="<<(sample.frames-last_perf.frames)*1000.0/wall<<" lists="<<sample.lists-last_perf.lists<<" vwaits="<<sample.vblank_waits-last_perf.vblank_waits
                     <<" kpixels="<<(sample.pixels-last_perf.pixels)/1000<<" parallel_kpixels="<<(sample.parallel_pixels-last_perf.parallel_pixels)/1000<<" triangles="<<sample.triangles-last_perf.triangles<<" ticks="<<sample.ticks-last_perf.ticks
@@ -175,7 +207,7 @@ int wmain(int argc, wchar_t** argv) {
                     for(std::size_t i=0;i<idle.size()&&i<4;++i)line<<(i?",":"")<<kernel.hle_names[idle[i].second].substr(kernel.hle_names[idle[i].second].find("::")+2)<<':'<<idle[i].first;
                     last_idle_waits=kernel.idle_waits;
                 }
-                line<<" proc_cpu="<<(sample.cpu-last_perf.cpu)/1e4/wall<<" ws_mb="<<(memory.WorkingSetSize>>20)<<" private_mb="<<(memory.PagefileUsage>>20)<<" last_open="<<storage->last_open<<" opened="<<storage->opened<<'\n';storage->opened.clear();
+                line<<" proc_cpu="<<(sample.cpu-last_perf.cpu)/1e4/wall<<" ws_mb="<<(memory.resident>>20)<<" private_mb="<<(memory.committed>>20)<<" last_open="<<storage->last_open<<" opened="<<storage->opened<<'\n';storage->opened.clear();
                 std::cout<<line.str();last_perf=sample;
                 if(hle_counts){
                     last_hle_calls.resize(kernel.hle_calls.size());std::vector<std::pair<std::uint64_t,std::size_t>> calls;

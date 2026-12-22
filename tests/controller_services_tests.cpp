@@ -4,6 +4,9 @@
 #include "psp_devices.hpp"
 #include <chrono>
 #include <cstdlib>
+#ifndef _WIN32
+static void _putenv_s(const char* name,const char* value){setenv(name,value,1);}
+#endif
 #include <fstream>
 #include <iostream>
 #include <source_location>

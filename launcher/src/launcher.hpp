@@ -43,7 +43,6 @@ class Launcher : public QObject {
     Q_PROPERTY(QVariantMap updateInfo READ updateInfo NOTIFY updateChanged)
     Q_PROPERTY(bool updateChecking READ updateChecking NOTIFY updateChanged)
     Q_PROPERTY(QString platformName READ platformName CONSTANT)
-    Q_PROPERTY(bool hostSupported READ hostSupported CONSTANT)
     Q_PROPERTY(QStringList fileFilters READ fileFilters CONSTANT)
     Q_PROPERTY(QString monoFamily READ monoFamily CONSTANT)
     Q_PROPERTY(bool loaded READ loaded NOTIFY loadedChanged)
@@ -116,7 +115,6 @@ public:
     QVariantMap updateInfo() const { return update_info_; }
     bool updateChecking() const { return update_ != nullptr; }
     QString platformName() const;
-    bool hostSupported() const;
     QStringList fileFilters() const;
     QString monoFamily() const;
     bool loaded() const { return loaded_; }

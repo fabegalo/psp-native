@@ -436,19 +436,26 @@ volume, key map, captures). Alternatives were a launcher-side reimplementation o
 PowerShell scripts (duplicated logic) and shipping prebuilt sessions (impossible:
 sessions embed each user's own translated module).
 
-A Windows x64 package holds the launcher, a static-runtime `psp-content` importer, the
+Linux and macOS sessions use one SDL 3 adapter (`src/host_sdl.cpp`, the audio worker in
+`src/psp_audio.cpp`) for the window, keyboard, gamepad and PCM; Windows keeps Win32, waveOut and
+XInput. Key codes, gamepad mapping, letterbox and captures are shared (`src/host_common.cpp`).
+H.264 stays Media Foundation only (A4), as do the KIRK reference tools and achievements.
+
+A Windows package holds the launcher, a static-runtime `psp-content` importer, the
 project sources a preparation compiles, the pinned PSPRecomp sparse cone with the locked
 patches applied (`external/psprecomp-source.json` records each file's SHA-256; CMake
 verifies it in place of the git revision check), pinned Python/CMake/Ninja and the
-Microsoft C++ runtime. Its pins live in `release-tools.lock.json`, apart from
+Microsoft C++ runtime. Linux and macOS packages hold the Qt runtime and SDL 3 (`sdl3/`)
+instead of those tools, and prepare with the system's Clang. Its pins live in `release-tools.lock.json`, apart from
 `deps.lock.json`, whose hash AOT receipts bind: updating a packaging tool must not
 invalidate a user's prepared libraries. A package never writes its own folder; user
 data lives in `%LOCALAPPDATA%\psp-native` (`PSP_NATIVE_DATA_DIR` overrides), so a newer
 package keeps the library, settings, firmware, Memory Stick, saves and compatible
 preparations. A newer version relinks session binaries; it does not retranslate a
 library whose lock and recompiler are unchanged. CI builds and tests all six
-targets; only platforms with session adapters and recorded original-software
-execution (Windows x64) are published, from a tag of the computed version.
+targets, each package preparing and running the owned module after a clean install; all
+six are published, from a tag of the computed version. The release notes and
+`docs/testing.md` say which of them also ran original software.
 
 The version comes from Conventional Commits: `scripts/compute_version.py` applies the
 rules of x360-native's `compute-version.ps1` to the whole history, since nothing was

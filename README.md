@@ -2,7 +2,7 @@
 
 [Português (Brasil)](README.pt-BR.md) · [Setup guide](https://fabegalo.github.io/native-projects/tutorials/#psp-native) · [Test results](docs/testing.md)
 
-Run PlayStation Portable software on Windows x64 by compiling Allegrex code locally with PSPRecomp.
+Run PlayStation Portable software on Windows, Linux and macOS by compiling Allegrex code locally with PSPRecomp.
 
 <p align="center">
   <img src="docs/assets/screenshots/launcher-home.en.png" alt="Launcher home" width="49%" />
@@ -13,11 +13,15 @@ Run PlayStation Portable software on Windows x64 by compiling Allegrex code loca
 
 ## Compatibility
 
-LEGO Batman, GTA: Vice City Stories and Chains of Olympus have reached gameplay from the original XMB on the PSP-1000 profile. Full games remain unverified. Each [release](https://github.com/fabegalo/psp-native/releases) lists what was measured.
+LEGO Batman, GTA: Vice City Stories and Chains of Olympus have reached gameplay from the original XMB on the PSP-1000 profile. Full games remain unverified. Those runs were on Windows x64; Linux x64 has started the original XMB, and Windows ARM64, Linux ARM64 and macOS have only run the automated tests. On Linux and macOS, software that plays an H.264 movie stops at it, and saving through the original dialog, protected disc files and RetroAchievements are not available yet. Each [release](https://github.com/fabegalo/psp-native/releases) lists what was measured.
 
 ## Build from source
 
-Download the Windows x64 preview from [Releases](https://github.com/fabegalo/psp-native/releases), or build it yourself: install Visual Studio 2022 C++ Build Tools with the Windows SDK and follow the build instructions below.
+Download the package for your system from [Releases](https://github.com/fabegalo/psp-native/releases), or build it yourself with the instructions below. Preparing a game compiles it on your computer, so install the C++ tools first:
+
+- **Windows x64 and ARM64:** Visual Studio 2022 C++ Build Tools with the Windows SDK.
+- **Linux:** `sudo apt install clang cmake ninja-build python3 libssl-dev zlib1g-dev libxcb-cursor0` (Ubuntu 24.04 or later; use the equivalent packages elsewhere).
+- **macOS 12 or later:** `xcode-select --install`, then `brew install cmake ninja python openssl@3`. The app is not notarized: before opening it the first time, run `xattr -dr com.apple.quarantine` on the extracted folder.
 
 <details>
 <summary>Build commands</summary>
@@ -27,7 +31,9 @@ or later C++ Build Tools with the Windows SDK; Qt 6.8 for the launcher. No toolc
 installed to build psp-native itself. The first game preparation downloads the pinned
 LLVM 23.1.7 compiler (about 900 MB, SHA-256 verified, 217 MB installed in the user's
 `tools` folder) and compiles prepared code with its `clang-cl` and `lld-link`; the
-Build Tools still supply the C++ library and Windows SDK. In an x64 developer shell:
+Build Tools still supply the C++ library and Windows SDK. Linux and macOS prepare with the
+system's Clang and need SDL 3.2 or later for the window (`-DCMAKE_PREFIX_PATH="<Qt>;<SDL3>"`).
+In an x64 developer shell:
 
 ```powershell
 ./scripts/bootstrap.ps1
@@ -50,7 +56,8 @@ folders are ignored. The importer accepts files, not directory trees. Installing
 update and preparing a protected EBOOT.BIN use the separate
 [pspdecrypt 1.0](https://github.com/John-K/pspdecrypt) (GPLv3, not included). The first use
 downloads it from its own release (768 KB) into the user's `tools` folder; only the pinned
-executable is accepted. `PSP_NATIVE_DECRYPT_TOOL` selects your own copy. `python scripts/psp.py --help` lists
+executable is accepted. On Linux and macOS it downloads the same version's source, checks it and
+compiles it on your computer. On Windows, `PSP_NATIVE_DECRYPT_TOOL` selects your own copy. `python scripts/psp.py --help` lists
 session options (`--seconds` limits a measured run; `--ge sync`, `--lanes`, `--captures`).
 `scripts/package.py` stages a release package outside the source tree and
 `scripts/verify_package.py` checks one; see [release process](docs/testing.md#release-packages).

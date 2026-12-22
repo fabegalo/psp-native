@@ -2,6 +2,7 @@
 #include "psp_audio.hpp"
 #include "psp_audio_mixer.hpp"
 #include "psprecomp/common.hpp"
+#ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
 #include <mmsystem.h>
@@ -9,8 +10,15 @@
 #include <audioclient.h>
 #include <audiopolicy.h>
 #include <wrl/client.h>
+#else
+#include <SDL3/SDL_audio.h>
+#include <SDL3/SDL_error.h>
+#include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_init.h>
+#endif
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cstdlib>
 #include <deque>
@@ -77,15 +85,24 @@ struct AudioServices::State {
         if(device_tap.begin("device"))for(unsigned i=0;i<frames*2;i+=2)device_tap.put(output[i],output[i+1]);
     }
     using Channel=AudioChannel;
+#ifdef _WIN32
     struct Buffer {WAVEHDR header{};std::array<std::int16_t,512> pcm{};bool submitted{};};
-    std::array<Channel,8> channels;
     std::array<Buffer,8> buffers;  // the Windows waveOut path sustains 44.1 kHz only with ~2048 queued frames
+#endif
+    std::array<Channel,8> channels;
     mutable std::mutex mutex;
+#ifdef _WIN32
     HWAVEOUT device{};
-    unsigned volume{100};  // host playback volume (PSP_NATIVE_VOLUME); guest PCM is unchanged
     std::jthread worker;
+#else
+    SDL_AudioStream* device{};
+    std::atomic<bool> stopping{};
+    std::thread worker;  // Apple's libc++ has no std::jthread
+#endif
+    unsigned volume{100};  // host playback volume (PSP_NATIVE_VOLUME); guest PCM is unchanged
     Statistics stats;
     std::string error;
+#ifdef _WIN32
     void open() {
         if(worker.joinable())return;
         WAVEFORMATEX format{};format.wFormatTag=WAVE_FORMAT_PCM;format.nChannels=2;format.nSamplesPerSec=44100;
@@ -205,6 +222,52 @@ struct AudioServices::State {
         worker.request_stop();if(worker.joinable())worker.join();
         if(device){waveOutReset(device);for(auto& buffer:buffers)if(buffer.header.dwFlags&WHDR_PREPARED)waveOutUnprepareHeader(device,&buffer.header,sizeof(WAVEHDR));waveOutClose(device);}
     }
+#else
+    bool initialized{};
+    void open() {
+        if(worker.joinable())return;
+        // Frames count as played when SDL's device takes them; short device periods keep that close to the 2048-frame lead.
+        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES,"512");
+        if(!SDL_InitSubSystem(SDL_INIT_AUDIO))throw psprecomp::Error(std::string("Cannot start SDL audio: ")+SDL_GetError());
+        initialized=true;
+        const SDL_AudioSpec format{SDL_AUDIO_S16,2,44100};
+        device=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&format,nullptr,nullptr);
+        if(!device||!SDL_ResumeAudioStreamDevice(device))
+            throw psprecomp::Error(std::string("Cannot open the PCM playback device: ")+SDL_GetError());
+        worker=std::thread([this]{run();});
+        std::cout<<"Audio host PCM opened: 44100 Hz, stereo S16\n";
+    }
+    // The waveOut loop over an SDL stream: at most eight 256-frame blocks queued, submitted without the mixer lock.
+    void run() {
+        std::array<std::int16_t,512> block{};
+        auto fail=[this]{std::lock_guard lock(mutex);error=std::string("PCM playback failed: ")+SDL_GetError();};
+        while(!stopping) {
+            const int queued=SDL_GetAudioStreamQueued(device);
+            if(queued<0){fail();return;}
+            unsigned free=8-std::min(8u,(static_cast<unsigned>(queued)+1023)/1024);
+            {std::lock_guard lock(mutex);
+                const auto played=stats.sent-static_cast<unsigned>(queued)/4;
+                if(played>stats.device&&!queued&&dma)++stats.drained;
+                stats.device=played;
+            }
+            while(free--) {
+                {std::lock_guard lock(mutex);
+                    if(!epoch||(!stats.sent&&dma&&queue.size()<lead*2))break;
+                    if(queue.size()<block.size()&&(dma||queue.empty()))break;
+                    take(block.data(),256);
+                }
+                if(!SDL_PutAudioStreamData(device,block.data(),sizeof block)){fail();return;}
+                {std::lock_guard lock(mutex);stats.sent+=256;}
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    ~State() {
+        stopping=true;if(worker.joinable())worker.join();
+        if(device)SDL_DestroyAudioStream(device);
+        if(initialized)SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    }
+#endif
 };
 AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_unique<State>()) {
     state_->event=kernel_.create_event("SceAudio",0x201,0);

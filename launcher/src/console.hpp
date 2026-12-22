@@ -51,6 +51,6 @@ Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonOb
 // Progress label for one line of CLI output, or empty to keep the current one.
 QString stage(const QString& line, const QString& mode);
 QString initial_stage(const QString& mode);
-// Native sessions need the Windows x64 host adapters (window, waveOut, XInput, Media Foundation).
-bool host_supported();
+// The file name of a program on this host.
+QString executable(const QString& name);
 } // namespace nl::console

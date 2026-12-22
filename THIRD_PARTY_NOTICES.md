@@ -18,7 +18,7 @@ and rebuild its complete source. No firmware or codec keys are included.
 
 ## Release packages
 
-A Windows x64 package redistributes only the following, with their texts under `licenses/`.
+A package redistributes only the following, with their texts under `licenses/`.
 Every archive is pinned by URL and SHA-256 in [release-tools.lock.json](release-tools.lock.json)
 and verified before use; [scripts/verify_package.py](scripts/verify_package.py) refuses
 games, firmware, saves, captures, caches and AOT translations.
@@ -27,11 +27,12 @@ games, firmware, saves, captures, caches and AOT translations.
 | --- | --- |
 | psp-native launcher, CLI, importer and runtime sources | BSD-3-Clause ([LICENSE](LICENSE)). |
 | PSPRecomp core (sparse source cone at the pinned revision, with the locked patches) | MIT; its `LICENSE` stays in `external/psprecomp`, and `external/psprecomp-source.json` records each file's SHA-256. Title profiles are excluded. |
-| ATRAC3/ATRAC3+ decoder | LGPL-2.1-or-later. Shipped as complete source (`third_party/atrac`) and built on the user's computer into the separate, replaceable `psp_atrac.dll`; no binary of it is in the package. |
-| Qt 6.8.3 (Core, Gui, Qml, Quick, Svg, image formats, platform plugins) | LGPL-3.0, dynamically linked DLLs the user can replace. `licenses/Qt` holds the license texts and third-party attributions of each module and `SOURCES.txt` the exact source archives and their SHA-256. |
-| Python 3.15.3 (embeddable) | PSF-2.0; `licenses/Python/LICENSE.txt`. |
-| CMake 3.31.12 | BSD-3-Clause; `licenses/CMake`. |
-| Ninja 1.13.2 | Apache-2.0; `licenses/Ninja/LICENSE.txt`. |
+| ATRAC3/ATRAC3+ decoder | LGPL-2.1-or-later. Shipped as complete source (`third_party/atrac`) and built on the user's computer into the separate, replaceable `psp_atrac` library; no binary of it is in the package. |
+| Qt 6.8.3 (Core, Gui, Qml, Quick, Svg, image formats, platform plugins) | LGPL-3.0, dynamically linked libraries the user can replace. `licenses/Qt` holds the license texts and third-party attributions of each module and `SOURCES.txt` the exact source archives and their SHA-256. |
+| SDL 3.4.22 (Linux and macOS packages) | Zlib; shared library and headers in `sdl3/`, built by CI from the pinned source. `licenses/SDL3/LICENSE.txt`. |
+| Python 3.15.3 (embeddable, Windows packages) | PSF-2.0; `licenses/Python/LICENSE.txt`. |
+| CMake 3.31.12 (Windows packages) | BSD-3-Clause; `licenses/CMake`. |
+| Ninja 1.13.2 (Windows packages) | Apache-2.0; `licenses/Ninja/LICENSE.txt`. |
 | Microsoft C/C++ runtime DLLs | Distributable code under the Visual Studio license terms; `licenses/Microsoft/Redist.txt`. The Microsoft C++ compiler itself is not redistributable and is installed by the user. |
 
 ## Sources and references

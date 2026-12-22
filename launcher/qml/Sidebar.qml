@@ -83,7 +83,7 @@ Rectangle {
             collapsed: sidebar.collapsed
             active: sidebar.currentIndex === page
             badge: page === 1 && Launcher.gameCount ? String(Launcher.gameCount)
-                 : page === 7 && Launcher.hostSupported && sidebar.tools.checked && !sidebar.toolsReady ? "!" : ""
+                 : page === 7 && sidebar.tools.checked && !sidebar.toolsReady ? "!" : ""
             onClicked: sidebar.navigate(page)
         }
         Link { page: 0 }

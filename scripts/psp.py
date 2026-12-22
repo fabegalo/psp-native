@@ -6,12 +6,15 @@ compiler offline; a session never compiles or interprets code. Content-supplied 
 are never executed or used as build scripts.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -40,6 +43,10 @@ LOCAL = (Path(DATA).resolve() if DATA else user_data() if (ROOT / 'package-manif
          else ROOT / '.local')
 BUILD = LOCAL / 'build'
 EXE = '.exe' if os.name == 'nt' else ''
+HOST = ('windows' if os.name == 'nt' else 'macos' if sys.platform == 'darwin' else 'linux') + (
+    '-arm64' if platform.machine().lower() in ('arm64', 'aarch64') else '-x64')
+SHARED = {'windows': '{}.dll', 'macos': 'lib{}.dylib', 'linux': 'lib{}.so'}[HOST.split('-')[0]]
+PREPARED_LIBRARY = 'psp_prepared_module.lib' if os.name == 'nt' else 'libpsp_prepared_module.a'
 MODULE_LIMIT = 64 * 1024 * 1024
 SFO_LIMIT = 64 * 1024
 ICON_LIMIT = 1024 * 1024
@@ -56,6 +63,8 @@ DIRECT_EXECUTABLE = 'PSP_GAME/SYSDIR/BOOT.BIN'
 # from its own release into the user's tools folder, and only this executable is ever accepted.
 DECRYPT_TOOL_SHA256 = '6eea3ad4003718e36fb8655f74f30101553d97fe95f01ebe09c1d4f66741e756'
 DECRYPT_TOOL_URL = 'https://github.com/John-K/pspdecrypt/releases/download/1.0/pspdecrypt-1.0-windows.zip'
+# No pinned executable exists for the other hosts: there the same source is compiled on the user's computer
+# (release-tools.lock.json, pspdecrypt_source).
 DECRYPT_TOOL_LIMIT = 16 * 1024 * 1024
 CLOSED_NORMALLY = ('Host requested session close', 'Original software requested ExitGame', 'All PSP threads exited')
 
@@ -71,6 +80,19 @@ def sha_text(value):
 
 def step(text):
     print('Stage:', text, flush=True)
+
+
+@contextlib.contextmanager
+def session_stop():
+    """On Linux and macOS a stop reaches the whole process group: the session saves and ends, this process waits for it."""
+    if os.name == 'nt':
+        yield
+        return
+    previous = signal.signal(signal.SIGTERM, lambda *_: None)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def run(args, **kw):
@@ -157,9 +179,11 @@ def registered_decryption_tool():
         folder, pin = config.get('folder'), config.get('sha256')
         if not isinstance(folder, str) or not re.fullmatch(r'pspdecrypt-[a-zA-Z0-9_.-]{1,64}', folder):
             return None
-        tool = tools / folder / 'pspdecrypt.exe'
-        if (pin != DECRYPT_TOOL_SHA256 or not tool.is_file() or tool.resolve() != tool
-                or sha_file(tool) != DECRYPT_TOOL_SHA256):
+        tool = tools / folder / ('pspdecrypt' + EXE)
+        # Elsewhere the pin is the executable this CLI built from the pinned source.
+        accepted = (pin == DECRYPT_TOOL_SHA256 if os.name == 'nt' else
+                    config.get('source_sha256') == decryption_source()['tree_sha256'])
+        if not accepted or not tool.is_file() or tool.resolve() != tool or sha_file(tool) != pin:
             return None
     except (OSError, ValueError, RuntimeError):
         return None
@@ -170,11 +194,86 @@ def decryption_tool():
     # An explicit override owns the choice, including a wrong path.
     chosen = os.environ.get('PSP_NATIVE_DECRYPT_TOOL')
     if not chosen:
-        return registered_decryption_tool() if os.name == 'nt' else None
+        return registered_decryption_tool()
     tool = Path(chosen)
     if not tool.is_absolute() or not tool.is_file() or sha_file(tool) != DECRYPT_TOOL_SHA256:
         raise ValueError('PSP_NATIVE_DECRYPT_TOOL must name the verified pspdecrypt 1.0 Windows executable')
     return tool
+
+
+def decryption_source():
+    return json.loads((ROOT / 'release-tools.lock.json').read_text(encoding='utf-8'))['pspdecrypt_source']
+
+
+def build_decryption_tool(archive=None):
+    """Compile the pinned pspdecrypt 1.0 source with the user's compiler and register the result (Linux and macOS)."""
+    import io
+    import tarfile
+    import urllib.request
+    pin = decryption_source()
+    compilers = shutil.which('clang'), shutil.which('clang++')
+    if not all(compilers):
+        raise ValueError('Installing pspdecrypt 1.0 needs Clang; see Requirements in the README')
+    include, link = [], []
+    if sys.platform == 'darwin':
+        brew = shutil.which('brew') or next((p for p in ('/opt/homebrew/bin/brew', '/usr/local/bin/brew') if Path(p).is_file()), None)
+        prefix = subprocess.run([brew, '--prefix', 'openssl@3'], capture_output=True, text=True).stdout.strip() if brew else ''
+        if prefix:
+            include, link = ['-I' + prefix + '/include'], ['-L' + prefix + '/lib']
+    tools = user_data() / 'tools'
+    target = tools / 'pspdecrypt-1.0'
+    tools.mkdir(parents=True, exist_ok=True)
+    try:
+        if archive is None:
+            step('Downloading the pspdecrypt 1.0 source')
+            with urllib.request.urlopen(pin['url'], timeout=60) as response:
+                data = response.read(DECRYPT_TOOL_LIMIT + 1)
+        else:
+            data = Path(archive).read_bytes()
+        if len(data) > DECRYPT_TOOL_LIMIT:
+            raise ValueError('the archive is larger than expected')
+        sources = {}
+        with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as package:
+            for member in package:
+                name = PurePosixPath(*PurePosixPath(member.name).parts[1:])
+                if member.isfile() and '..' not in name.parts and (name.suffix in ('.c', '.cpp', '.h') or str(name) == 'LICENSE.TXT'):
+                    if member.size > DECRYPT_TOOL_LIMIT:
+                        raise ValueError('a source file is larger than expected')
+                    sources[str(name)] = package.extractfile(member).read()
+        # The source files are the pin; the archive around them is only transport.
+        listing = ''.join(f'{hashlib.sha256(sources[name]).hexdigest()}  {name}\n' for name in sorted(sources))
+        if hashlib.sha256(listing.encode()).hexdigest() != pin['tree_sha256']:
+            raise ValueError('source SHA-256 mismatch')
+        step('Compiling pspdecrypt 1.0')
+        with tempfile.TemporaryDirectory(prefix='pspdecrypt.', suffix='.partial', dir=tools) as temporary:
+            work = Path(temporary)
+            for name, content in sources.items():
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                (work / name).write_bytes(content)
+            objects = []
+            for name in sorted(n for n in sources if n.endswith(('.c', '.cpp'))):
+                objects.append(name + '.o')
+                # The original targets have a signed char; ARM Linux does not.
+                compile_quietly([compilers[name.endswith('.cpp')], '-O3', '-fsigned-char', '-w', *include, '-c', name, '-o', name + '.o'], work)
+            compile_quietly([compilers[1], '-o', 'pspdecrypt', *objects, *link, '-lz', '-lcrypto'], work)
+            digest = sha_file(work / 'pspdecrypt')
+            target.mkdir(exist_ok=True)
+            (target / 'LICENSE.TXT').write_bytes(sources['LICENSE.TXT'])
+            os.replace(work / 'pspdecrypt', target / 'pspdecrypt')
+        write_json(tools / 'pspdecrypt.json', dict(folder=target.name, sha256=digest, source_sha256=pin['tree_sha256']))
+    except (OSError, ValueError, tarfile.TarError) as error:
+        raise ValueError(f'Could not install pspdecrypt 1.0: {error}') from error
+    tool = decryption_tool()
+    if tool is None:
+        raise ValueError('The installed pspdecrypt 1.0 does not verify')
+    return tool
+
+
+def compile_quietly(command, work):
+    result = subprocess.run(command, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    if result.returncode:
+        print(result.stdout, flush=True)
+        raise ValueError('its compilation stopped; the OpenSSL 3 and zlib development files are required (see Requirements in the README)')
 
 
 def install_decryption_tool(archive=None):
@@ -183,7 +282,7 @@ def install_decryption_tool(archive=None):
     import urllib.request
     import zipfile
     if os.name != 'nt':
-        raise ValueError('This host needs a decrypted game or an extracted flash0: pspdecrypt 1.0 is pinned for Windows only')
+        return build_decryption_tool(archive)
     tools = user_data() / 'tools'
     target = tools / 'pspdecrypt-1.0'
     tools.mkdir(parents=True, exist_ok=True)
@@ -233,7 +332,7 @@ def unpack_psp(source, output):
     if (header[:4] != b'~PSP' or int.from_bytes(header[0x2c:0x30], 'little') != source.stat().st_size
             or not 52 <= elf_size <= MODULE_LIMIT):
         raise ValueError('Invalid PSP container header')
-    source_sha = sha_file(source)
+    source_sha, tool_sha = sha_file(source), sha_file(tool)
     # Relative ASCII arguments also work when the user's data directory contains Unicode.
     with tempfile.TemporaryDirectory(prefix='unpack-', dir=output.parent) as temporary:
         work = Path(temporary)
@@ -248,12 +347,12 @@ def unpack_psp(source, output):
         if (elf[:7] != b'\x7fELF\x01\x01\x01' or elf[18:20] != b'\x08\x00'
                 or int.from_bytes(elf[16:18], 'little') not in (2, 0xffa0)):
             raise ValueError('PSP container preparation did not produce a MIPS ELF32 module')
-        if sha_file(source) != source_sha or sha_file(tool) != DECRYPT_TOOL_SHA256:
+        if sha_file(source) != source_sha or sha_file(tool) != tool_sha:
             raise ValueError('PSP preparation inputs changed; no module published')
         if output.exists():
             raise ValueError('PSP preparation destination already exists')
         os.replace(candidate, output)
-    return dict(source_sha256=source_sha, tool='John-K/pspdecrypt 1.0', tool_sha256=DECRYPT_TOOL_SHA256,
+    return dict(source_sha256=source_sha, tool='John-K/pspdecrypt 1.0', tool_sha256=tool_sha,
                 tag=header[0xd0:0xd4][::-1].hex(), artifact_sha256=sha_file(output))
 
 
@@ -365,23 +464,25 @@ def import_content(path, *, umd_digest=None):
 
 def require_tools():
     # Windows preparation compiles with the pinned LLVM (llvm_toolchain); MSVC supplies the C++ library, CRT and SDK.
-    missing = [name for name in ('cmake', 'ninja', 'cl') if not shutil.which(name)]
+    # Linux and macOS compile with the system's Clang.
+    missing = [name for name in ('cmake', 'ninja', 'cl' if os.name == 'nt' else 'clang++') if not shutil.which(name)]
     if missing:
-        raise ValueError('Missing preparation tools: ' + ', '.join(missing) +
-                         ' (install the Microsoft C++ Build Tools; see Requirements in the README)')
-    if os.name == 'nt' and os.environ.get('VSCMD_ARG_TGT_ARCH', 'x64') != 'x64':
-        # Its LIB and INCLUDE paths are the C++ library and SDK that x64 prepared code links.
-        raise ValueError('The x64 Microsoft C++ environment is required (use the x64 developer environment)')
+        raise ValueError('Missing preparation tools: ' + ', '.join(missing) + ' (' +
+                         ('install the Microsoft C++ Build Tools; ' if os.name == 'nt' else '') + 'see Requirements in the README)')
+    machine = HOST.split('-')[1]
+    if os.name == 'nt' and os.environ.get('VSCMD_ARG_TGT_ARCH', machine) != machine:
+        # Its LIB and INCLUDE paths are the C++ library and SDK that prepared code links.
+        raise ValueError(f'The {machine} Microsoft C++ environment is required (use the {machine} developer environment)')
     return shutil.which('cmake')
 
 
 # Windows preparation uses x360-native's compiler: the official LLVM release pinned in release-tools.lock.json,
-# targeting x86_64-pc-windows-msvc. Only the driver, linker, librarian, intrinsic headers and builtins are kept.
+# targeting this computer's architecture. Only the driver, linker, librarian, intrinsic headers and builtins are kept.
 LLVM_FILES = ('bin/clang-cl.exe', 'bin/lld-link.exe', 'bin/llvm-lib.exe')
 
 
 def llvm_pin():
-    return json.loads((ROOT / 'release-tools.lock.json').read_text(encoding='utf-8'))['windows-x64']['llvm']
+    return json.loads((ROOT / 'release-tools.lock.json').read_text(encoding='utf-8'))[HOST]['llvm']
 
 
 def llvm_member(name, major):
@@ -393,7 +494,7 @@ def llvm_member(name, major):
     text = relative.as_posix()
     if text in LLVM_FILES:
         return relative
-    if text.startswith(f'lib/clang/{major}/include/') or text == f'lib/clang/{major}/lib/windows/clang_rt.builtins-x86_64.lib':
+    if text.startswith(f'lib/clang/{major}/include/') or re.fullmatch(rf'lib/clang/{major}/lib/windows/clang_rt\.builtins-\w+\.lib', text):
         return relative
     return None
 
@@ -454,7 +555,7 @@ def llvm_toolchain(install=True):
         if f"clang version {pin['version']} " not in banner or not (folder / 'lld-link.exe').is_file():
             raise ValueError(f"PSP_NATIVE_LLVM_DIR must hold LLVM {pin['version']}")
         return folder
-    target = user_data() / 'tools' / f"llvm-{pin['version']}-x64"
+    target = user_data() / 'tools' / f"llvm-{pin['version']}-{HOST.split('-')[1]}"
     manifest = target / 'llvm.json'
     for attempt in range(2):
         try:
@@ -473,9 +574,9 @@ def llvm_toolchain(install=True):
 
 
 def compiler_args():
-    """CMake compiler settings for preparation: clang-cl and lld-link from the pinned LLVM on Windows."""
+    """CMake compiler settings for preparation: clang-cl and lld-link from the pinned LLVM on Windows, else Clang."""
     if os.name != 'nt':
-        return []
+        return ['-DCMAKE_CXX_COMPILER=' + str(shutil.which('clang++'))]
     bin_dir = llvm_toolchain()
     return ['-DCMAKE_CXX_COMPILER=' + (bin_dir / 'clang-cl.exe').as_posix(),
             '-DCMAKE_LINKER=' + (bin_dir / 'lld-link.exe').as_posix(),
@@ -483,11 +584,17 @@ def compiler_args():
 
 
 def compiler_identity():
+    if os.name != 'nt':
+        clang = Path(shutil.which('clang++') or 'clang++')
+        banner = subprocess.run([clang, '--version'], capture_output=True, text=True, errors='replace').stdout
+        if not re.search(r'clang version \d+', banner):
+            raise ValueError('Clang is required')
+        return dict(path=str(clang.resolve()), version=banner.splitlines()[0].strip())
     clang = llvm_toolchain() / 'clang-cl.exe'
     banner = subprocess.run([clang, '--version'], capture_output=True, text=True, errors='replace').stdout
     version = re.search(r'clang version (\d+\.\d+\.\d+)', banner)
-    if not version or 'x86_64-pc-windows-msvc' not in banner:
-        raise ValueError('The pinned x64 LLVM compiler is required')
+    if not version or ('aarch64' if HOST.endswith('arm64') else 'x86_64') + '-pc-windows-msvc' not in banner:
+        raise ValueError('The pinned LLVM compiler is required')
     return dict(path=str(clang.resolve()), version=version[1], sdk=os.environ.get('WindowsSDKVersion', '').strip('\\'))
 
 
@@ -558,7 +665,7 @@ def library_matches(directory, module_sha, optimization, load_base, lock_sha, re
     try:
         receipt = read_json(directory / 'receipt.json')
         lock = [i['sha256'] for i in receipt['integration_inputs'] if i['path'] == 'deps.lock.json']
-        return (receipt['schema_version'] == 1 and receipt['stage'] == 'compiled_module' and receipt['host'] == 'windows-x64'
+        return (receipt['schema_version'] == 1 and receipt['stage'] == 'compiled_module' and receipt['host'] == HOST
                 and receipt['configuration'] == 'Release' and receipt['source_module_sha256'] == module_sha
                 and receipt['load_base'] == load_base and receipt.get('aot_optimization') == optimization
                 and receipt.get('fp_model') == FP_MODEL
@@ -625,11 +732,11 @@ def prepare_library(cmake, module, module_sha, optimization, load_base, jobs, so
     step('Compiling native code')
     configure(cmake, aot=work / 'generated', optimization=optimization, source_module_sha=source_module_sha)
     build(cmake, jobs, 'psp_prepared_module', 'psp-session', 'psp_atrac')
-    shutil.copyfile(BUILD / 'psp_prepared_module.lib', work / 'module.lib')
+    shutil.copyfile(BUILD / PREPARED_LIBRARY, work / 'module.lib')
     if inputs != integration_inputs() or sha_file(work / 'module.elf') != module_sha:
         raise ValueError('Integration inputs changed while preparing; no receipt published')
     receipt = dict(schema_version=1, stage='compiled_module', runnable=False, source_module_sha256=module_sha,
-                   load_base=load_base, recompiler_revision=revision, host='windows-x64', configuration='Release',
+                   load_base=load_base, recompiler_revision=revision, host=HOST, configuration='Release',
                    integration_inputs=inputs, tools=[dict(path=t.name, sha256=sha_file(t)) for t in tools],
                    generated_outputs=[dict(path=p.name, sha256=sha_file(p)) for p in sorted((work / 'generated').iterdir()) if p.is_file()],
                    aot_optimization=optimization, fp_model=FP_MODEL, compiler=compiler_identity(), version=VERSION,
@@ -702,8 +809,10 @@ def install_session(cmake, library, jobs, fresh, source_module_sha=''):
     pending = directory.with_name(directory.name + '.pending')
     shutil.rmtree(pending, ignore_errors=True)
     pending.mkdir(parents=True)
-    for name in ('psp-session.exe', 'psp_atrac.dll', 'ATRAC-LGPL-2.1.txt'):
-        shutil.copyfile(BUILD / name, pending / name)
+    # SDL 3 is the window, audio and input library of the Linux and macOS sessions.
+    sdl = [] if os.name == 'nt' else sorted(p.name for p in BUILD.glob('libSDL3.*'))
+    for name in ('psp-session' + EXE, SHARED.format('psp_atrac'), 'ATRAC-LGPL-2.1.txt', *sdl):
+        shutil.copy(BUILD / name, pending / name)
     if sdk:
         if achievements_inputs(sdk) != identity['achievements']:
             raise ValueError('RetroAchievements SDK changed during session preparation')
@@ -711,7 +820,7 @@ def install_session(cmake, library, jobs, fresh, source_module_sha=''):
             shutil.copyfile(sdk / notice, pending / notice)
     # The C++ runtime of the compiler that built the session, so it starts without a system install.
     redist = os.environ.get('VCToolsRedistDir')
-    crts = sorted(Path(redist).glob('x64/Microsoft.VC*.CRT')) if redist else []
+    crts = sorted(Path(redist).glob(HOST.split('-')[1] + '/Microsoft.VC*.CRT')) if redist else []
     for dll in (crts[-1].glob('*.dll') if crts else []):
         shutil.copyfile(dll, pending / dll.name)
     files = {p.name: sha_file(p) for p in sorted(pending.iterdir())}
@@ -829,13 +938,14 @@ def play(args):
     memory_stick.mkdir(parents=True, exist_ok=True)
     env = session_environment(args)
     env['PSP_NATIVE_MEMORY_STICK'] = str(memory_stick)
-    command = [session / 'psp-session.exe', library / 'module.elf'] + ([record['path']] if record['container'] == 'iso9660' else [])
+    command = [session / ('psp-session' + EXE), library / 'module.elf'] + ([record['path']] if record['container'] == 'iso9660' else [])
     step('Running')
     print('+', subprocess.list2cmdline([str(a) for a in command]), flush=True)
-    process = subprocess.Popen([str(a) for a in command], env=env, cwd=session, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace', bufsize=1)
-    ending = session_ending(process.stdout)
-    code = process.wait()
+    with session_stop():
+        process = subprocess.Popen([str(a) for a in command], env=env, cwd=session, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace', bufsize=1)
+        ending = session_ending(process.stdout)
+        code = process.wait()
     # Closing the window, the software's own exit and a requested duration end a session normally.
     expected = CLOSED_NORMALLY + (('Session duration limit reached',) if args.seconds else ())
     if code and ending.startswith(expected):
@@ -1012,7 +1122,7 @@ def install_firmware(package):
             os.replace(work / 'out' / name, ready / name)
         write_json(ready / 'firmware.json', dict(
             schema_version=1, release=VSH_RELEASE, model=VSH_MODEL, source_sha256=record['sha256'],
-            tool='John-K/pspdecrypt 1.0', tool_sha256=DECRYPT_TOOL_SHA256, files=flash_files(ready)))
+            tool='John-K/pspdecrypt 1.0', tool_sha256=sha_file(tool), files=flash_files(ready)))
         if target.exists():
             # Never overwrite an altered or manually supplied folder; keep it beside the new installation.
             os.replace(target, root / f"{record['sha256']}.previous-{uuid.uuid4().hex[:8]}")
@@ -1302,9 +1412,8 @@ def prepare_prxs(args):
               '-DPSP_NATIVE_LAUNCHER=OFF', '-DPSP_NATIVE_SHARED_AOT=ON', '-DPSP_NATIVE_AOT_DIR=',
               '-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=OFF']
     if not checking:
-        if os.name == 'nt':
-            require_tools()
-            config += compiler_args()
+        require_tools()
+        config += compiler_args()
         run(config + ['-DPSP_NATIVE_PRX_DIRS='])
         build(cmake, args.jobs, 'psp_recomp', 'psp-aot-check')
     generator = BUILD / 'external/psprecomp' / ('psp_recomp' + EXE)
@@ -1456,7 +1565,8 @@ def prepare_prxs(args):
             else:
                 print('Console IdStorage: absent', flush=True)
             command.insert(3, console)
-            run(command, env=env)
+            with session_stop():
+                run(command, env=env)
         else:
             region = args.console_region or 'us'
             if region == 'none':
@@ -1466,7 +1576,8 @@ def prepare_prxs(args):
                 print('Console IdStorage: regional configuration,', CONSOLE_REGIONS[region], flush=True)
             with tempfile.TemporaryDirectory(dir=LOCAL) as stick:
                 command.insert(3, stick)
-                run(command, env=env)
+                with session_stop():
+                    run(command, env=env)
     else:
         run(command, env=dict(os.environ, **game_env))
     # Publish only after the host accepts the ABI, mappings and registration.

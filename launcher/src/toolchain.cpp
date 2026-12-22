@@ -149,6 +149,11 @@ Toolchain detect_toolchain(const QString& python_override, const QString& dev_en
     }
 #else
     Q_UNUSED(dev_environment)
+#ifdef Q_OS_MACOS
+    // An app opened from Finder does not get the shell's PATH, where Homebrew installs CMake and Ninja.
+    result.environment.insert(QStringLiteral("PATH"), result.environment.value(QStringLiteral("PATH")) +
+                                                          QStringLiteral(":/opt/homebrew/bin:/usr/local/bin"));
+#endif
 #endif
     // A release package carries pinned CMake and Ninja (and Python on Windows); they come first.
     QStringList path = result.environment.value(QStringLiteral("PATH")).split(QDir::listSeparator(), Qt::SkipEmptyParts);

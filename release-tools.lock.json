@@ -48,6 +48,13 @@
       "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-winarm64.zip",
       "filename": "ninja-1.13.2-winarm64.zip",
       "sha256": "e52f0bdef9dfb1003229dbd6508a508c4073fd017247002adc66e5e806cb0391"
+    },
+    "llvm": {
+      "version": "23.1.7",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-aarch64-pc-windows-msvc.tar.xz",
+      "sha256": "68c706884a3f12f1946affcb70f1b35563324a35c0a1c4b8daf1d50f2cb8fd9c",
+      "use": "Native preparation compiler, the release x360-native pins; installed on first preparation, not packaged"
     }
   },
   "qt_sources": {
@@ -71,5 +78,19 @@
       "sha256": "049bfb99845e4801672aca07c3c4fc4c140f932a3a33faa899419579e33ef1c8",
       "license": "LGPL-3.0-only"
     }
+  },
+  "sdl3": {
+    "version": "3.4.22",
+    "license": "Zlib",
+    "url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz",
+    "sha256": "60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427",
+    "use": "Window, audio and input of the Linux and macOS sessions; built by CI and packaged in sdl3/"
+  },
+  "pspdecrypt_source": {
+    "version": "1.0",
+    "license": "GPL-3.0",
+    "url": "https://github.com/John-K/pspdecrypt/archive/e1c1dd6adccc84e0b95c0036d5343237fb06d7d5.tar.gz",
+    "tree_sha256": "358b9045321ffe6e922d64d5047a01ca27d775462bd9ac657a0d84864cbeab8a",
+    "use": "Separate program compiled on the user's Linux or macOS computer when first needed; never packaged or linked"
   }
 }

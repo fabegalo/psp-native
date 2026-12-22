@@ -103,7 +103,7 @@ class Containers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             user = Path(tmp).resolve() / 'user'
             tools = user / 'tools'
-            tool = tools / 'pspdecrypt-test/pspdecrypt.exe'
+            tool = tools / ('pspdecrypt-test/pspdecrypt' + psp.EXE)
             tool.parent.mkdir(parents=True)
             tool.write_bytes(b'non-executable fixture')
             pin = psp.sha_file(tool)
@@ -146,9 +146,7 @@ class Containers(unittest.TestCase):
                     patch.dict(os.environ, {}, clear=False):
                 os.environ.pop('PSP_NATIVE_DECRYPT_TOOL', None)
                 if os.name != 'nt':
-                    with self.assertRaisesRegex(ValueError, 'Windows only'):
-                        psp.install_decryption_tool(archive)
-                    return
+                    return  # other hosts build it from source (the next test)
                 for members in (dict(pspdecrypt=b'other'), dict(other=b'pinned'),
                                 dict(a_pspdecrypt=b'pinned', b_pspdecrypt=b'pinned')):
                     pack(**members)
@@ -163,6 +161,45 @@ class Containers(unittest.TestCase):
                 self.assertEqual(tool.read_bytes(), b'pinned')
                 self.assertEqual(psp.require_decryption_tool(), tool)
                 self.assertEqual(sorted(p.name for p in (user / 'tools').iterdir()), ['pspdecrypt-1.0', 'pspdecrypt.json'])
+
+    @unittest.skipIf(os.name == 'nt', 'Windows installs the pinned executable')
+    def test_decryption_tool_builds_only_the_pinned_source(self):
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            user = Path(tmp).resolve() / 'user'
+            archive = Path(tmp) / 'source.tar.gz'
+            files = {'LICENSE.TXT': b'license', 'main.cpp': b'extern "C" int value(); int main() { return value(); }',
+                     'lib/value.c': b'int value(void) { return 0; }'}
+
+            def pack(members):
+                with tarfile.open(archive, 'w:gz') as out:
+                    for name, data in members.items():
+                        info = tarfile.TarInfo('pspdecrypt-commit/' + name)
+                        info.size = len(data)
+                        out.addfile(info, io.BytesIO(data))
+            listing = ''.join(f'{hashlib.sha256(files[n]).hexdigest()}  {n}\n' for n in sorted(files))
+            pin = dict(url='unused', tree_sha256=hashlib.sha256(listing.encode()).hexdigest())
+            real = subprocess.run
+
+            def compiler(command, **kwargs):
+                return real([a for a in command if a not in ('-lz', '-lcrypto')], **kwargs)
+            with patch.object(psp, 'user_data', return_value=user), patch.object(psp, 'decryption_source', return_value=pin), \
+                    patch.object(psp.subprocess, 'run', side_effect=compiler), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('PSP_NATIVE_DECRYPT_TOOL', None)
+                for members in (dict(files, **{'main.cpp': b'changed'}), dict(files, **{'added.h': b''})):
+                    pack(members)
+                    with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                        psp.install_decryption_tool(archive)
+                pack(dict(files, **{'Makefile': b'unused'}))
+                tool = psp.install_decryption_tool(archive)
+                self.assertEqual(real([tool]).returncode, 0)
+                self.assertEqual(psp.require_decryption_tool(), tool)
+                self.assertEqual(sorted(p.name for p in (user / 'tools').iterdir()), ['pspdecrypt-1.0', 'pspdecrypt.json'])
+                # A registration made from another source, or an altered executable, is not used.
+                with patch.object(psp, 'decryption_source', return_value=dict(pin, tree_sha256='0' * 64)):
+                    self.assertIsNone(psp.decryption_tool())
+                tool.write_bytes(b'changed')
+                self.assertIsNone(psp.decryption_tool())
 
     def test_update_package_installs_one_verified_flash(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
@@ -184,7 +221,7 @@ class Containers(unittest.TestCase):
 
             with patch.object(psp, 'LOCAL', root / 'data'), patch.object(psp, 'inspect', return_value=inventory), \
                     patch.object(psp, 'read_range', return_value=b''), patch.object(psp, 'parse_sfo', return_value=sfo), \
-                    patch.object(psp, 'decryption_tool', return_value=Path('tool')), \
+                    patch.object(psp, 'decryption_tool', return_value=package), \
                     patch.object(psp, 'vsh_index', return_value=('container', 'text', 'basis')), \
                     patch.object(psp.subprocess, 'run', side_effect=extract) as tool:
                 self.assertEqual(psp.identify(package)['status'], 'ready')
@@ -738,7 +775,7 @@ class Containers(unittest.TestCase):
                 library = directory / 'module.lib'
                 library.write_bytes(mode.encode())
                 psp.write_json(directory / 'receipt.json', dict(
-                    schema_version=1, stage='compiled_module', host='windows-x64',
+                    schema_version=1, stage='compiled_module', host=psp.HOST,
                     configuration='Release', source_module_sha256=digest, load_base=base,
                     aot_optimization=mode, fp_model=psp.FP_MODEL, artifact_sha256=psp.sha_file(library),
                     recompiler_revision=json.loads(lock.read_text(encoding='utf-8'))['dependencies'][0]['revision'],

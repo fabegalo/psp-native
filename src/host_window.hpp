@@ -21,6 +21,10 @@ private:
 struct Area {int left{},top{},right{},bottom{};};
 Area letterbox(int width,int height);
 std::array<Area,4> letterbox_bars(int width,int height);
+// Adapter helpers: XInput button bits and left-stick axes to PSP state, the initial scale, a private frame bitmap.
+void apply_gamepad(unsigned buttons,int x,int y,ControllerState& state);
+unsigned window_scale();
+void write_capture(const std::filesystem::path& directory,std::span<const std::uint32_t> pixels);
 class HostWindow {
 public:
     HostWindow();

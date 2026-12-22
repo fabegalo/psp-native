@@ -97,7 +97,20 @@ QVariantMap brand() {
 
 QStringList scan_suffixes() { return {QStringLiteral("iso"), QStringLiteral("pbp"), QStringLiteral("elf"), QStringLiteral("prx")}; }
 QStringList default_folders() { return {QStringLiteral("content/games"), QStringLiteral("content/homebrew"), QStringLiteral("content/firmware")}; }
-QStringList build_tools(bool) { return {QStringLiteral("cmake"), QStringLiteral("ninja"), QStringLiteral("cl")}; }
+QStringList build_tools(bool) {
+#ifdef Q_OS_WIN
+    return {QStringLiteral("cmake"), QStringLiteral("ninja"), QStringLiteral("cl")};
+#else
+    return {QStringLiteral("cmake"), QStringLiteral("ninja"), QStringLiteral("clang++")};
+#endif
+}
+QString executable(const QString& name) {
+#ifdef Q_OS_WIN
+    return name + QStringLiteral(".exe");
+#else
+    return name;
+#endif
+}
 QStringList file_filters() {
     return {QStringLiteral("PSP games, homebrew and system updates (*.iso *.pbp *.elf *.prx)"), QStringLiteral("All files (*)")};
 }
@@ -109,7 +122,7 @@ QVariantList models() {
                            {QStringLiteral("functional"), functional}, {QStringLiteral("note"), QString::fromUtf8(note)}};
     };
     return {model("psp-1000", "PSP-1000", "32 MiB", "UMD · Memory Stick PRO Duo", true,
-                  "Direct UMD boot and original 6.61 XMB on Windows x64."),
+                  "Direct UMD boot and original 6.61 XMB."),
             model("psp-2000", "PSP-2000", "64 MiB", "UMD · Memory Stick PRO Duo", false, "Revised memory and cache use; not implemented."),
             model("psp-3000", "PSP-3000", "64 MiB", "UMD · Memory Stick PRO Duo · microphone", false, "Generation-specific firmware modules; not implemented."),
             model("psp-go", "PSP Go (N1000)", "64 MiB", "16 GB internal storage · Memory Stick Micro M2", false, "No UMD; ef0:/ storage; not implemented."),
@@ -243,12 +256,13 @@ bool prepared_umd(const Entry& entry, const QString& data, const QString& root, 
     QFile abi(profile.filePath(QStringLiteral("build/prx-abi.txt")));
     if (!abi.open(QIODevice::ReadOnly) || abi.size() > 512) return false;
     const auto parts = QString::fromUtf8(abi.readAll()).split('|');
-    if (parts.size() != 3 || parts.first().size() != 64 || parts.last() != QLatin1String(".dll")) return false;
-    const auto generator = hash(profile.filePath(QStringLiteral("build/external/psprecomp/psp_recomp.exe")));
+    if (parts.size() != 3 || parts.first().size() != 64 ||
+        (parts.last() != QLatin1String(".dll") && parts.last() != QLatin1String(".so"))) return false;
+    const auto generator = hash(profile.filePath(executable(QStringLiteral("build/external/psprecomp/psp_recomp"))));
     const auto entryHash = hash(project.filePath(QStringLiteral("src/aot_entry.cpp")));
     const auto buildHash = hash(project.filePath(QStringLiteral("CMakeLists.txt")));
     if (generator.isEmpty() || entryHash.isEmpty() || buildHash.isEmpty() ||
-        !QFileInfo(profile.filePath(QStringLiteral("build/psp-aot-check.exe"))).isFile()) return false;
+        !QFileInfo(profile.filePath(executable(QStringLiteral("build/psp-aot-check")))).isFile()) return false;
     QJsonObject identity{{"abi", 1}, {"version", QStringLiteral(LAUNCHER_VERSION)}, {"core", parts.first()},
                          {"extension", parts.last()}, {"generator", generator}, {"entry", entryHash},
                          {"build", buildHash}, {"fp_model", "strict"}, {"configuration", "Release"},
@@ -358,13 +372,5 @@ QString stage(const QString& line, const QString& mode) {
     if (line.startsWith(QLatin1String("Prepared:")))
         return mode == QLatin1String("play") ? QStringLiteral("Starting the session") : QStringLiteral("Prepared");
     return {};
-}
-
-bool host_supported() {
-#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
-    return true;
-#else
-    return false;
-#endif
 }
 } // namespace nl::console

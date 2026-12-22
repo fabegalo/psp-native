@@ -596,7 +596,6 @@ QString Launcher::version() const { return QStringLiteral(LAUNCHER_VERSION); }
 QString Launcher::platformName() const {
     return QSysInfo::prettyProductName() + QStringLiteral(" · ") + QSysInfo::currentCpuArchitecture();
 }
-bool Launcher::hostSupported() const { return console::host_supported(); }
 QStringList Launcher::fileFilters() const { return console::file_filters(); }
 QString Launcher::monoFamily() const {
     static const QString family = [] {
@@ -680,8 +679,6 @@ QVariantMap Launcher::actions(const QString& requested) const {
         state.insert(QStringLiteral("needsFlash"), true);
         return state;
     }
-    if (!console::host_supported())
-        return result(false, QStringLiteral("Native sessions currently require Windows x64; this host's adapter is not implemented"));
     const auto mode = xmb && e && !e->viaXmb ? QStringLiteral("prepare") : QStringLiteral("play");
     const auto command = console::command(e, mode, xmb, xmb ? xmb_settings() : settings_, root_,
                                           xmb ? xmb_data() : cli_data_);
@@ -690,7 +687,7 @@ QVariantMap Launcher::actions(const QString& requested) const {
     if (process_) return result(false, QStringLiteral("Another job is running"));
     // Without build tools only verified, previously prepared modules can start.
     if (xmb && toolchain_.pythonReady()) {
-        const bool prepared = QFileInfo(QDir(xmb_data()).filePath(QStringLiteral("build/psp-aot-check.exe"))).isFile();
+        const bool prepared = QFileInfo(QDir(xmb_data()).filePath(console::executable(QStringLiteral("build/psp-aot-check")))).isFile();
         auto state = result(toolchain_.buildReady(), toolchain_.problem);
         const bool canPlay = e ? e->viaXmb && prepared : prepared || toolchain_.buildReady();
         state.insert(QStringLiteral("canPlay"), canPlay);
