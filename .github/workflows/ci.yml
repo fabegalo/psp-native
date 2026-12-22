@@ -6,9 +6,9 @@ name: Build, test and package (six targets)
 # owned test module (tests/owned_module.py). No game, firmware, key or AOT translation of a
 # game is used or published. Candidates are Actions artifacts; only release.yml publishes.
 #
-# Every target must build and pass every test: no failure is tolerated. Windows x64 is the
-# only target with native session adapters (window, waveOut, XInput, Media Foundation) and
-# recorded gameplay (docs/testing.md), so release_manifest.py publishes only its package.
+# Every target must build and pass every test, then prepare and run the owned module from its
+# installed package: no failure is tolerated. docs/testing.md records which platforms also ran
+# original software.
 
 on:
   push:
@@ -74,8 +74,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang ninja-build libarchive-tools \
-            libgl-dev libegl1 libxkbcommon0 libfontconfig1 libfreetype6 libdbus-1-3
+          sudo apt-get install -y --no-install-recommends clang ninja-build libarchive-tools patchelf \
+            libgl-dev libegl1 libxkbcommon0 libfontconfig1 libfreetype6 libdbus-1-3 \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libegl-dev \
+            libgles-dev libdbus-1-dev libudev-dev libwayland-dev wayland-protocols libdecor-0-dev
 
       - name: Install Ninja (Homebrew)
         if: runner.os == 'macOS'
@@ -111,6 +114,24 @@ jobs:
           # The ICU archive holds bare libraries for Qt's lib/ folder.
           [ -z "$icu" ] || fetch "qt.qt6.683.$kit" "$icu" "$prefix/lib"
           echo "QT_PREFIX=$prefix" >> "$GITHUB_ENV"
+
+      # SDL loads X11/Wayland/ALSA/PulseAudio/PipeWire at run time, so users need none of the -dev packages.
+      - name: Build SDL 3 (pinned source, SHA-256 verified, Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r url sum < <(python3 -c "import json; s = json.load(open('release-tools.lock.json'))['sdl3']; print(s['url'], s['sha256'])")
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/sdl3.tar.gz" "$url"
+          echo "$sum  $RUNNER_TEMP/sdl3.tar.gz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/sdl3-src"
+          tar -xzf "$RUNNER_TEMP/sdl3.tar.gz" -C "$RUNNER_TEMP/sdl3-src" --strip-components=1
+          cmake -S "$RUNNER_TEMP/sdl3-src" -B "$RUNNER_TEMP/sdl3-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/sdl3" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/sdl3-build" --parallel 3
+          cmake --install "$RUNNER_TEMP/sdl3-build"
+          echo "SDL3_PREFIX=$RUNNER_TEMP/sdl3" >> "$GITHUB_ENV"
 
       - name: Install Qt 6.8.3 (official archives, SHA-1 verified, Windows)
         if: runner.os == 'Windows'
@@ -208,7 +229,8 @@ jobs:
           elif [ "$RUNNER_OS" = Linux ]; then
             extra+=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
           fi
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSP_NATIVE_LAUNCHER=ON "-DCMAKE_PREFIX_PATH=$QT_PREFIX" "${extra[@]}"
+          [ "$RUNNER_OS" != macOS ] || extra+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0)  # Qt 6.8's minimum, not the runner's macOS
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSP_NATIVE_LAUNCHER=ON "-DCMAKE_PREFIX_PATH=$QT_PREFIX;${SDL3_PREFIX:-}" "${extra[@]}"
 
       - name: Build the runtime, tools and launcher
         run: cmake --build build --parallel 3
@@ -221,7 +243,8 @@ jobs:
         run: |
           py=python3; [ "$RUNNER_OS" = Windows ] && py=python
           mkdir -p "$RUNNER_TEMP/stage" "$RUNNER_TEMP/out"
-          "$py" scripts/package.py --build build --require-clean --output "$RUNNER_TEMP/stage/$PSP_PACKAGE" \
+          sdl=(); [ "$RUNNER_OS" = Windows ] || sdl=(--sdl3 "$SDL3_PREFIX")
+          "$py" scripts/package.py "${sdl[@]}" --build build --require-clean --output "$RUNNER_TEMP/stage/$PSP_PACKAGE" \
             --archive "$RUNNER_TEMP/out/$PSP_PACKAGE.${{ matrix.extension }}" --cache "$RUNNER_TEMP/release-cache"
           "$py" scripts/verify_package.py "$RUNNER_TEMP/stage/$PSP_PACKAGE"
 

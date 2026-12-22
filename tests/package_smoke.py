@@ -3,7 +3,7 @@ tools, a private data folder and only owned test inputs (no game, firmware or ke
 
 Verifies the package, imports and prepares an owned PSP module with the packaged CLI
 (analysis, offline Allegrex/VFPU AOT and native compilation with the user's Microsoft C++
-compiler), runs a session where the host can, prepares again to check the native library
+compiler, or Clang elsewhere), runs a session, prepares again to check the native library
 and session are reused, checks refusals of invalid content and the offline update logic,
 optionally drives the packaged launcher offscreen, and verifies the package again to prove
 nothing was written inside it.
@@ -69,11 +69,14 @@ def main():
         output = run('prepare', str(module)).stdout
         prepared = Path(next(line for line in output.splitlines() if line.startswith('Prepared:')).split(':', 1)[1].strip())
         assert prepared.is_relative_to(data), 'preparation must live in the data folder'
-        binary = next((data / 'sessions').glob('*/psp-session.exe'))
-        linked = binary.read_bytes()
-        assert b'CredReadW' in linked and b'WinHttpOpen' in linked, 'session missing achievements'
-        for notice in ('LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
-            assert (binary.parent / notice).read_bytes() == (package / 'tools/achievements' / notice).read_bytes()
+        binary = next((data / 'sessions').glob('*/psp-session' + exe))
+        if os.name == 'nt':
+            linked = binary.read_bytes()
+            assert b'CredReadW' in linked and b'WinHttpOpen' in linked, 'session missing achievements'
+            for notice in ('LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
+                assert (binary.parent / notice).read_bytes() == (package / 'tools/achievements' / notice).read_bytes()
+        else:
+            assert list(binary.parent.glob('libSDL3.*')), 'session missing its SDL 3 library'
         native = subprocess.run([str(binary), '--version'], capture_output=True, text=True, timeout=60)
         assert native.stdout.strip() == version, native
         stamp = binary.stat().st_mtime_ns

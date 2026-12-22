@@ -13,8 +13,9 @@ import struct
 import sys
 
 LAUNCHER = 'psp-native'
-# Platforms whose packaged sessions ran original software (docs/testing.md); no other inherits it.
-EXECUTION_VALIDATED = {'windows-x64'}
+# Platforms whose sessions ran original software (docs/testing.md); no other inherits it. The release
+# manifest records it; publishing needs the complete CI qualification of each platform's package.
+EXECUTION_VALIDATED = {'windows-x64', 'linux-x64'}
 MACHINES = {'windows-x64': ('pe', 0x8664), 'windows-arm64': ('pe', 0xaa64),
             'linux-x64': ('elf', 62), 'linux-arm64': ('elf', 183),
             'macos-x64': ('macho', 0x01000007), 'macos-arm64': ('macho', 0x0100000c)}
@@ -125,6 +126,9 @@ def verify(root):
         check_binary(path, name, manifest['platform'])
     if manifest['platform'].startswith('windows-'):
         verify_achievements(root)
+    elif manifest.get('interactive_host') and not {'sdl3/include/SDL3/SDL.h', 'sdl3/lib/cmake/SDL3/SDL3Config.cmake',
+                                                   'licenses/SDL3/LICENSE.txt'} <= expected:
+        raise ValueError('missing SDL 3 for the session window')
     if 'psprecomp_revision' in manifest:
         verify_psprecomp_export(root / 'external/psprecomp', manifest['psprecomp_revision'])
     return manifest

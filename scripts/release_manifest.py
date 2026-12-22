@@ -1,9 +1,9 @@
 """Check CI package candidates and write release-manifest.json (a CI record, not an asset).
 
 Every archive must match its .sha256, extract safely, pass verify_package and come from
-the tagged commit with the tagged version. A platform is published only when its package
-can run interactive sessions and that host ran original software (docs/testing.md); the
-others stay CI candidates with the reason recorded. The publishable set must equal --require.
+the tagged commit with the tagged version. A platform is published when its package passed
+the whole CI qualification and can run interactive sessions; the manifest also records which
+hosts ran original software (docs/testing.md). The publishable set must equal --require.
 Prints only the archives to upload, one per line; GitHub shows each asset's SHA-256.
 Publishes nothing itself.
 """
@@ -19,7 +19,7 @@ import tempfile
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verify_package import EXECUTION_VALIDATED, MACHINES, verify  # noqa: E402
+from verify_package import MACHINES, verify  # noqa: E402
 
 
 def sha(path):
@@ -87,13 +87,11 @@ def main():
         entry.update(compiled_and_tested=True, sha256=sha(archive), bytes=archive.stat().st_size,
                      qt=manifest['qt_version'], interactive_host=manifest['interactive_host'],
                      execution_validated=manifest['execution_validated'])
-        if manifest['interactive_host'] and manifest['execution_validated'] and platform in EXECUTION_VALIDATED:
+        if manifest['interactive_host']:
             entry['published'] = True
             uploads.append(archive)
-        elif not manifest['interactive_host']:
-            entry['reason'] = 'no native session backend on this platform yet (window, audio, input and video adapters are Windows x64 only)'
         else:
-            entry['reason'] = 'no recorded execution of original software on this platform'
+            entry['reason'] = 'no native session backend in this package'
         entries.append(entry)
     missing = [p for p in args.require if not any(e['platform'] == p and e['published'] for e in entries)]
     if missing:

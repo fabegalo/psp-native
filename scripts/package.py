@@ -5,7 +5,8 @@ project sources a preparation compiles on the user's computer: the runtime, the 
 LGPL ATRAC decoder source and the pinned, patched PSPRecomp core (only its verified sparse
 cone, with a per-file SHA-256 record). On Windows it also carries the pinned Python, CMake
 and Ninja and the Microsoft C++ runtime; the Microsoft C++ compiler is not redistributable
-and stays a user-installed requirement. Games, firmware, keys, saves, captures, caches and
+and stays a user-installed requirement. On Linux and macOS it carries the Qt runtime and
+SDL 3 for the session window; Clang, CMake and Ninja come from the user's system. Games, firmware, keys, saves, captures, caches and
 AOT translations of games are never included.
 """
 import argparse
@@ -29,6 +30,8 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import compute_version  # noqa: E402
 from verify_package import ACHIEVEMENTS, EXECUTION_VALIDATED, LAUNCHER, verify  # noqa: E402
 
+# Timestamp of every ZIP entry: before any build, in every time zone (see archive()).
+ZIP_TIME = (2020, 1, 1, 0, 0, 0)
 PLATFORMS = [f'{system}-{arch}' for system in ('windows', 'linux', 'macos') for arch in ('x64', 'arm64')]
 SOURCES = ['CMakeLists.txt', 'deps.lock.json', 'release-tools.lock.json', 'LICENSE', 'README.md', 'README.pt-BR.md',
            'THIRD_PARTY_NOTICES.md', 'launcher/probe.py']
@@ -232,11 +235,57 @@ def deploy_qt(build, output, cache_values, target):
             copy(offscreen, app / 'Contents/PlugIns/platforms/libqoffscreen.dylib')
             subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(app)], check=True)
     else:
-        # shortcut: the Linux candidate links the build's Qt instead of bundling it; it is never published.
-        copy(find_built(build, LAUNCHER), output / LAUNCHER)
+        deploy_qt_linux(find_built(build, LAUNCHER), output, qt)
     found = re.findall(r'set\(PACKAGE_VERSION "([^"]+)"\)', ''.join(
         p.read_text(encoding='utf-8') for p in Path(cache_values['Qt6_DIR']).glob('Qt6ConfigVersion*.cmake')))
     return found[0] if found else ''
+
+
+def deploy_qt_linux(binary, output, qt):
+    """Bundle the Qt libraries, plugins and QML modules the launcher loads, beside it."""
+    # The modules the launcher's QML imports, without nested duplicates.
+    scan = json.loads(subprocess.check_output([str(qt / 'libexec/qmlimportscanner'), '-rootPath', str(ROOT / 'launcher/qml'),
+                                               '-importPath', str(qt / 'qml')], text=True))
+    modules = sorted({Path(entry['path']).resolve() for entry in scan
+                      if entry.get('path') and Path(entry['path']).resolve().is_relative_to((qt / 'qml').resolve())})
+    modules = [m for m in modules if not any(m != other and m.is_relative_to(other) for other in modules)]
+    plugins = [d for d in (qt / 'plugins').iterdir() if d.name in
+               {'platforms', 'xcbglintegrations', 'imageformats', 'iconengines', 'platforminputcontexts', 'platformthemes', 'tls'}]
+    sources = [binary]
+    for module in modules:
+        shutil.copytree(module, output / 'qml' / module.relative_to((qt / 'qml').resolve()), symlinks=True)
+        sources += list(module.rglob('*.so'))
+    for folder in plugins:
+        for library in folder.glob('*.so'):
+            # Only the X11 and offscreen platforms: the others need a display stack Qt does not ship.
+            if folder.name != 'platforms' or library.name in {'libqxcb.so', 'libqoffscreen.so'}:
+                copy(library, output / 'plugins' / folder.name / library.name)
+                sources.append(library)
+    # Every Qt library (and Qt's ICU) these binaries resolve; system libraries stay with the system.
+    qt_lib = (qt / 'lib').resolve()
+    for source in sources:
+        for name, resolved in re.findall(r'^\s*(\S+) => (/\S+)', subprocess.check_output(['ldd', str(source)], text=True), re.M):
+            if Path(resolved).resolve().is_relative_to(qt_lib) and not (output / 'lib' / name).exists():
+                copy(Path(resolved).resolve(), output / 'lib' / name)
+    copy(binary, output / 'psp-native')
+    subprocess.run(['patchelf', '--set-rpath', '$ORIGIN/lib', str(output / 'psp-native')], check=True)
+    (output / 'qt.conf').write_text('[Paths]\nPrefix=.\nLibraries=lib\nPlugins=plugins\nQmlImports=qml\n', encoding='utf-8')
+
+
+def bundle_sdl3(prefix, output):
+    """SDL 3 headers, shared library and CMake package, for preparing and running sessions."""
+    target = output / 'sdl3'
+    shutil.copytree(prefix / 'include/SDL3', target / 'include/SDL3')
+    shutil.copytree(prefix / 'lib/cmake/SDL3', target / 'lib/cmake/SDL3')
+    for library in (prefix / 'lib').glob('libSDL3*'):
+        if library.is_symlink():
+            (target / 'lib' / library.name).symlink_to(os.readlink(library))
+        elif library.suffix != '.a':
+            copy(library, target / 'lib' / library.name)
+    license_file = next(prefix.glob('share/licenses/SDL3/LICENSE.txt'), None)
+    if license_file is None:
+        raise ValueError('SDL 3 license text not found in ' + str(prefix))
+    copy(license_file, output / 'licenses/SDL3/LICENSE.txt')
 
 
 def archive(output, destination):
@@ -259,7 +308,13 @@ def archive(output, destination):
                         item.external_attr = (0o120777) << 16
                         files.writestr(item, os.readlink(path))
                     elif path.is_file():
-                        files.write(path, top + '/' + path.relative_to(output).as_posix())
+                        # ZIP stores local time without a zone. The build time would lie in the future of a
+                        # user west of UTC, where CMake and Ninja regenerate forever; a fixed past time cannot.
+                        item = zipfile.ZipInfo.from_file(path, top + '/' + path.relative_to(output).as_posix())
+                        item.date_time = ZIP_TIME
+                        item.compress_type = zipfile.ZIP_DEFLATED
+                        with path.open('rb') as stream, files.open(item, 'w') as entry:
+                            shutil.copyfileobj(stream, entry, 1024 * 1024)
             with zipfile.ZipFile(pending) as files:
                 if files.testzip() is not None:
                     raise ValueError('ZIP verification failed')
@@ -277,6 +332,7 @@ def main():
     parser.add_argument('--archive', type=Path, help='also write this .zip/.tar.gz and its .sha256')
     parser.add_argument('--require-clean', action='store_true', help='refuse modified or untracked project sources, as a release does')
     parser.add_argument('--cache', type=Path, default=ROOT / '.local/release-cache', help='pinned download cache')
+    parser.add_argument('--sdl3', type=Path, help='installed SDL 3 prefix (Linux and macOS sessions)')
     args = parser.parse_args()
     host = {'Windows': 'windows', 'Linux': 'linux', 'Darwin': 'macos'}[platform.system()]
     target = args.platform or host + '-' + ('arm64' if platform.machine().lower() in {'arm64', 'aarch64'} else 'x64')
@@ -292,6 +348,8 @@ def main():
         values.update({k: v for k, v in launcher.items() if k in ('Qt6_DIR', 'QT_HOST_PATH')})
     if values.get('CMAKE_BUILD_TYPE', 'Release') != 'Release' or 'Qt6_DIR' not in values:
         parser.error('a Release build with the launcher (Qt 6) is required')
+    if host != 'windows' and not args.sdl3:
+        parser.error('Linux and macOS packages need --sdl3')
     if output.is_relative_to(ROOT) and not output.is_relative_to(ROOT / '.local'):
         parser.error('stage the package outside the source tree (or under .local)')
     changes = git('status', '--porcelain', '--', *SOURCES, *SOURCE_DIRS).strip()
@@ -308,14 +366,15 @@ def main():
         sdk = Path(values['NativeAchievements_DIR'])
         for name in ACHIEVEMENTS:
             copy(sdk / name, output / 'tools/achievements' / name)
+    else:
+        bundle_sdl3(args.sdl3.resolve(), output)
     qt_licenses(output, args.cache)
     files = {p.relative_to(output).as_posix(): sha(p) for p in sorted(output.rglob('*')) if p.is_file() and not p.is_symlink()}
     manifest = dict(format=1, name='psp-native', version=version, platform=target,
                     source_commit=git('rev-parse', 'HEAD').strip(),
                     source_dirty=bool(changes),
                     psprecomp_revision=revision, qt_version=qt_version, bundled_tools=tools,
-                    # Native sessions need the Windows x64 host adapters (window, waveOut, XInput, Media Foundation).
-                    interactive_host=target == 'windows-x64', execution_validated=target in EXECUTION_VALIDATED,
+                    interactive_host=True, execution_validated=target in EXECUTION_VALIDATED,
                     files=files,
                     links={p.relative_to(output).as_posix(): os.readlink(p) for p in sorted(output.rglob('*')) if p.is_symlink()})
     (output / 'package-manifest.json').write_text(json.dumps(manifest, indent=1) + '\n', encoding='utf-8', newline='\n')

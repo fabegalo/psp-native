@@ -2,8 +2,7 @@ name: Release (version tags only)
 
 # Pushing a tag vMAJOR.MINOR.PATCH[-preview|alpha|beta|rc.N] of the computed version, on a commit of
 # main, rebuilds and tests every target (ci.yml) and publishes only when all six pass. It
-# verifies each candidate again and uploads exactly the archives of the required platforms,
-# those whose package ran original software (Windows x64), to a draft; the draft becomes
+# verifies each candidate again and uploads the six archives to a draft; the draft becomes
 # public only after its stored assets match those archives byte for byte.
 # The title is the first line of docs/releases/<version>.md, which is also the body; the
 # equivalent docs/releases/<version>.pt-BR.md must exist. A suffixed version is a pre-release.
@@ -65,8 +64,9 @@ jobs:
       - name: Verify every candidate and write the release manifest
         run: |
           python3 scripts/release_manifest.py assets --version "$PSP_VERSION" --commit "$GITHUB_SHA" \
-            --require windows-x64 > uploads.txt
-          test "$(wc -l < uploads.txt)" -eq 1
+            --require windows-x64 --require windows-arm64 --require linux-x64 --require linux-arm64 \
+            --require macos-x64 --require macos-arm64 > uploads.txt
+          test "$(wc -l < uploads.txt)" -eq 6
           cat uploads.txt
           cat assets/release-manifest.json
 
