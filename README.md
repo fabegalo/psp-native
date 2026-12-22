@@ -13,7 +13,7 @@ Run PlayStation Portable software on Windows, Linux and macOS by compiling Alleg
 
 ## Compatibility
 
-LEGO Batman, GTA: Vice City Stories and Chains of Olympus have reached gameplay from the original XMB on the PSP-1000 profile. Full games remain unverified. Those runs were on Windows x64; Linux x64 has started the original XMB, and Windows ARM64, Linux ARM64 and macOS have only run the automated tests. On Linux and macOS, saving through the original dialog, protected disc files and RetroAchievements are not available yet. Each [release](https://github.com/fabegalo/psp-native/releases) lists what was measured.
+LEGO Batman, GTA: Vice City Stories and Chains of Olympus have reached gameplay from the original XMB on the PSP-1000 profile. Full games remain unverified. Those runs were on Windows x64; Linux x64 has started the original XMB and played LEGO Batman's opening movie, and Windows ARM64, Linux ARM64 and macOS have only run the automated tests. On Linux and macOS, saving through the original dialog, protected disc files and RetroAchievements are not available yet. Each [release](https://github.com/fabegalo/psp-native/releases) lists what was measured.
 
 ## Build from source
 
