@@ -5,11 +5,11 @@
 Execute software do PlayStation Portable no Windows, no Linux e no macOS com recompilação local de código Allegrex pelo PSPRecomp.
 
 <p align="center">
-  <img src="docs/assets/screenshots/launcher-home.pt-BR.png" alt="Início do aplicativo" width="49%" />
-  <img src="docs/assets/screenshots/launcher-library.pt-BR.png" alt="Biblioteca com conteúdo de teste" width="49%" />
+  <img src="docs/assets/screenshots/lego-batman.png" width="49%" alt="Batman e Robin nas ruas de Gotham" />
+  <img src="docs/assets/screenshots/chains-of-olympus.png" width="49%" alt="Kratos em combate na Ática" />
+  <br />
+  <sub>LEGO Batman e God of War: Chains of Olympus no perfil PSP-1000, em Windows x64.</sub>
 </p>
-
-*Aplicativo e biblioteca com conteúdo sintético de teste.*
 
 ## Compatibilidade
 

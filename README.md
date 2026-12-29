@@ -5,11 +5,11 @@
 Run PlayStation Portable software on Windows, Linux and macOS by compiling Allegrex code locally with PSPRecomp.
 
 <p align="center">
-  <img src="docs/assets/screenshots/launcher-home.en.png" alt="Launcher home" width="49%" />
-  <img src="docs/assets/screenshots/launcher-library.en.png" alt="Library with test content" width="49%" />
+  <img src="docs/assets/screenshots/lego-batman.png" width="49%" alt="Batman and Robin on the streets of Gotham" />
+  <img src="docs/assets/screenshots/chains-of-olympus.png" width="49%" alt="Kratos fighting in Attica" />
+  <br />
+  <sub>LEGO Batman and God of War: Chains of Olympus on the PSP-1000 profile in Windows x64.</sub>
 </p>
-
-*The launcher and library with synthetic test content.*
 
 ## Compatibility
 
