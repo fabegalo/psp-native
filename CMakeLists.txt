@@ -80,7 +80,10 @@ set(PSPRECOMP_MSVC_MP_JOBS 1 CACHE STRING "Bound compilation memory" FORCE)
 set(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH OFF CACHE BOOL "Keep checks" FORCE)
 set(PSPRECOMP_AOT_PRODUCTION_FASTPATHS OFF CACHE BOOL "Keep checks" FORCE)
 enable_testing()
-if(NOT MSVC)
+if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # clang-cl also enables contraction on ARM64. Keep GE products rounded before addition.
+    add_compile_options(/clang:-ffp-contract=off)
+elseif(NOT MSVC)
     # Clang and GCC fuse a*b+c into one rounding on AArch64 (and x64 with FMA), changing pinned GE and VFPU results.
     add_compile_options(-ffp-contract=off)
 endif()
