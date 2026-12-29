@@ -244,13 +244,20 @@ private:
     // Row range of each triangle a draw keeps, packed first|last<<16 beside its triangles: a lane job scans these words
     // and reads a triangle only when its rows meet the job's, in primitive order.
     static std::uint32_t packed_rows(int first,int last){return std::uint32_t(first)|std::uint32_t(last)<<16;}
+    // The registers a draw reads and their snapshots. Consecutive draws with the same values share one; like the
+    // triangles, each lives in the arena of its batch.
+    struct DrawState {std::array<unsigned,256> registers;FragmentState fragments;TextureState textures;};
+    std::array<std::deque<DrawState>,2> draw_states_;std::array<std::size_t,2> draw_states_used_{};
+    bool draw_state_changed_{true};
+    const DrawState& draw_state();
+    // Vertex and index addresses, list control and matrix loads reach a draw outside its register copy.
+    static constexpr bool draw_register(unsigned op){return op>=0x12&&!(op>=0x2a&&op<0x2c)&&!(op>=0x3a&&op<0x42);}
     // A batched draw whose geometry the lanes compute when its batch starts or flushes.
     struct DeferredDraw {
 #ifdef PSP_NATIVE_VULKAN
-        TextureState texture;
         unsigned texture_bytes{};
 #endif
-        std::array<unsigned,256> registers;std::array<float,148> matrices;VertexLayout layout;Carry carry;
+        const DrawState* state{};std::array<float,148> matrices;VertexLayout layout;Carry carry;
         const std::uint8_t* run{};unsigned run_stride{},lowest{},type{},count{};
         std::vector<std::uint8_t> bytes;  // the draw's own copy of a checked run
         std::vector<std::uint16_t> indices;std::vector<RasterTriangle> triangles;std::vector<std::uint32_t> rows;std::uint64_t triangle_count{},culled{};Bounds bounds{};
@@ -276,6 +283,12 @@ private:
     static unsigned relative(unsigned base,unsigned value,unsigned offset);
     unsigned relative(unsigned value) const;
     void prepare_raster_memory();
+    // The views above and the two register snapshots stand while no register they read changes; loads of the CLUT an
+    // indexed texture uses renew them too. Guest code may move the eDRAM translation between executions.
+    void resolve_raster_memory();
+    bool raster_state_changed_{true};
+    FragmentState fragments_;TextureState textures_;
+    static constexpr bool raster_register(unsigned op){return op==0x16||(op>=0x1e&&op<=0x28)||(op>=0x9c&&op<0xea&&op!=0xb0&&op!=0xb1&&op!=0xc4);}
     // Clear mode overrides the regular depth and texture enables.
     bool uses_depth()const{return (registers_[0xd3]&1)?(registers_[0xd3]&0x400):(registers_[0x23]&1);}
     bool uses_texture()const{return !(registers_[0xd3]&1)&&(registers_[0x1e]&1);}
@@ -342,6 +355,11 @@ private:
     static constexpr std::size_t max_latched_commands=256u*1024u;  // also ends the walk of a list that waits in a loop
     std::vector<ReplayCommand> latched_;std::size_t latched_next_{};
     void latch(const List& list,unsigned stall);
+    // Commands in VRAM, which draws may write, are read one 128-byte block at a time: the block's bytes land first,
+    // and any later draw, copy or list that may write or replace them drops it. host is where the block lives.
+    std::array<std::uint8_t,128> command_block_;unsigned command_block_first_{},command_block_size_{};std::uintptr_t command_block_host_{};
+    void read_command_block(unsigned address,unsigned stall);
+    void drop_command_block(std::uintptr_t first,std::uintptr_t last){if(first<command_block_host_+command_block_size_&&command_block_host_<last)command_block_size_=0;}
     const std::uint8_t* checked_run(std::vector<std::uint8_t>& snapshot,unsigned address,unsigned size){
         if(const auto* live=reads_.pointer(address,size)){hazard(address,size);return live;}
         if(size>0x10000)return nullptr;
@@ -378,7 +396,7 @@ private:
     template<class Body>void raster_rows(int first,int last,int left,int right,Body&& body,std::uint64_t work=0,const Span* sampled=nullptr){
         if(!work&&right>left&&last>first)work=std::uint64_t(right-left)*(last-first);
         if(batchable(first,last,left,right,sampled)){queue(first,last,left,right,work,std::forward<Body>(body),false,sampled);return;}
-        flush_raster();
+        flush_raster();command_block_size_=0;
         RasterCounters counts{};body(first,last,counts);
         fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;
     }
@@ -428,8 +446,11 @@ private:
     // they may throw) and reused for its later vertices.
     struct LightCache {std::array<float,3> view{};std::array<std::array<float,3>,4> direction{},halfway{},spot{};unsigned ready{};};
     std::pair<unsigned,unsigned> light(const DrawContext& draw,const Vertex& vertex,LightCache& cache,Transformed* shade) const;
-    FragmentState fragment_state() const;
-    TextureState texture_state() const;
+    // Snapshots of the registers for the current primitive, renewed by prepare_raster_memory().
+    const FragmentState& fragment_state() const{return fragments_;}
+    const TextureState& texture_state() const{return textures_;}
+    FragmentState read_fragment_state() const;
+    TextureState read_texture_state() const;
     void fragment(const FragmentState& state,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog=255);
     // fragment() for states marked fast, with the same tests, arithmetic, writes and counters.
     template<unsigned Format,bool Blend,bool DepthTest>void fragment_live(const FragmentState& state,RasterCounters& counts,int x,int y,float z,unsigned color,unsigned fog);
@@ -438,6 +459,19 @@ private:
     static Fragment fragment_function(const FragmentState& state);
     bool hidden(const FragmentState& state,int x,int y,float z)const;
     template<unsigned Format>static Fragment fragment_variant(const FragmentState& state);
+#if defined(_M_X64) || defined(__x86_64__)
+    // The state most 3D pixels share: an 8888 target without alpha or color test, and no texture or one bilinear
+    // level that modulates or replaces the color. Its loop keeps a pixel's channels in one register from the texels
+    // to the framebuffer, with the general loop's arithmetic, order, writes and counters.
+    struct SpanState {const FragmentState& fragments;const TextureState& textures;float near_z,far_z;unsigned flat,multiplier;bool through,gouraud,secondary,fogged;};
+    // Draws rows [first,last) of a triangle; false, before any pixel, when its attributes need the general loop.
+    using TriangleSpans=bool(*)(const SpanState&,const RasterTriangle&,int first,int last,RasterCounters&);
+    // The loop for a draw, or null. A textured draw has settled on the bilinear filter of level 0.
+    static TriangleSpans triangle_spans(const FragmentState& fragments,const TextureState& textures,bool textured);
+    template<unsigned Texels,unsigned Blend>static bool spans(const SpanState&,const RasterTriangle&,int first,int last,RasterCounters&);
+    template<unsigned Texels,unsigned Blend>static bool spans_avx2(const SpanState&,const RasterTriangle&,int first,int last,RasterCounters&);
+    template<unsigned Texels>static TriangleSpans blended_spans(const FragmentState& fragments);
+#endif
     unsigned texture(const TextureState& state,float u,float v,bool linear) const;
     PSP_NATIVE_FORCEINLINE unsigned texel(const TextureState& state,unsigned row,unsigned x) const;
     unsigned shade(const TextureState& state,unsigned color,float u,float v,bool linear) const;

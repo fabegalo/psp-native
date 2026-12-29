@@ -700,7 +700,7 @@ packaged LEGO Batman route measured 15–19 fps with it and 23–27 fps with `di
 Tests compare unaligned aliases, physical cache visibility and loaded GE sequences.
 
 An additional software-only candidate (`PSP_NATIVE_RASTER_MEMORY=direct`) resolves
-live color/depth/texture views once per draw. A writable view is refused across
+live color/depth/texture views again only when a draw changes a register or CLUT they read. A writable view is refused across
 executable protection, noncontiguous mirrors or invalid ranges; scalar accesses
 retain all guards. Write-watch diagnostics disable these views. Indexed palettes
 are decoded only after CLUT load/format changes. Optional `PSP_NATIVE_RASTER_THREADS`
@@ -718,7 +718,12 @@ also runs on the lanes. A job keeps the textures it reads as separate ranges, no
 triangle carries its packed row range, so a row chunk reads only the triangles that meet
 it. A draw in a live view without logic operations or stopping blend and
 stencil operations uses a compiled fragment variant for its color format, blend and depth
-test instead of the general fragment stage. When a failed depth test cannot change the stencil,
+test instead of the general fragment stage. On x86-64, triangles in the state most 3D pixels share
+(an 8888 target without alpha or color test, summed blend terms, and no texture or one bilinear level of a
+565, 8888 or fully decoded indexed texture that modulates or replaces the color) use one loop per texel
+format and blend, `src/psp_ge_spans.hpp`: four pixels at a time, with exact integer edges stepped as doubles
+and the general loop's arithmetic, writes and counters. It is compiled for SSE2 and, with Clang and GCC, for
+AVX2, chosen at run time. Draws whose pixels may read each other's writes keep the general loop. When a failed depth test cannot change the stencil,
 rejected triangle pixels skip their color and texel; depth behind a translated eDRAM mirror is
 addressed with the translation width, which cannot change while lists execute. Triangle pixels weigh two
 attributes per SSE2 double operation (weights, z and q, u and v, colors) from vertex values widened once per
@@ -737,7 +742,8 @@ indexed draws keep the CLUT colors decoded for them; a reload or format change
 decodes into a new version. A queued triangle draw whose vertices and indices form
 one checked run leaves its geometry (decoding, skinning, transforms, lighting,
 clipping and setup) to the workers: the caller performs the draw's hazard checks and
-index reads at its place in the list, copies the registers and matrices it reads,
+index reads at its place in the list, keeps the registers and matrices it reads (one register
+copy serves consecutive draws with equal ones),
 carries its last vertex's uv/normal into the next draw, and covers the scissor
 rectangle in the job's overlap ranges. A job also starts once it holds 32 such
 draws. In one wake-up the workers (and a landing caller) first transform its queued

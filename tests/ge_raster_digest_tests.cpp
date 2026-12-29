@@ -19,11 +19,13 @@ struct Random {
 struct Result {std::uint64_t digest;std::uint64_t inputs,pixels,triangles;};
 constexpr unsigned list=0x08900000,vertices=0x08910000,texture=0x08920000,clut=0x08960000;
 // partial_clut reloads fresh CLUT prefixes from a separate stream, leaving the pinned scene stream unchanged.
-Result render(bool direct,unsigned lanes,unsigned scenes,bool partial_clut=false) {
+// common narrows each scene to the state most 3D pixels share (an 8888 target, bilinear modulated or replaced texels,
+// sums of blend factors, lit scenes with a separate specular color), drawn by its own loop with direct memory.
+Result render(bool direct,unsigned lanes,unsigned scenes,bool partial_clut=false,bool common=false) {
     psprecomp::Runtime runtime;auto elf=psprecomp::Elf32Image::from_bytes(fixture_elf());elf.load_into(runtime.memory());
     runtime.register_function(0x08804000,&entry,"entry");auto& memory=runtime.memory();
     pspnative::Kernel kernel(runtime,elf,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,direct,lanes);
-    Random random{0x5eed0001},clut_random{0xc1a7c1a7};
+    Random random{0x5eed0001},clut_random{0xc1a7c1a7},common_random{0xc0330017};
     std::vector<std::uint8_t> noise(0x40000);for(auto& byte:noise)byte=static_cast<std::uint8_t>(random.next());
     memory.device_copy_in(0x04000000,noise);memory.device_copy_in(0x04100000,std::span(noise).first(0x20000));
     memory.device_copy_in(texture,std::span(noise).first(0x10000));memory.device_copy_in(clut,std::span(noise).subspan(0x10000,1024));
@@ -79,6 +81,27 @@ Result render(bool direct,unsigned lanes,unsigned scenes,bool partial_clut=false
             fp(0x48,1);fp(0x49,1);fp(0x4a,0);fp(0x4b,0);
         }
         command(0xd3,clear?1|(random.below(8)<<8):0);
+        if(common) {
+            auto& c=common_random;
+            command(0xd2,3);command(0x22,c.chance(10));command(0x27,0);command(0x28,0);
+            command(0x21,c.chance(75));
+            const unsigned blends[]{0x32,0xa2,0xaa,0x1a,c.below(11)|(c.below(11)<<4)};command(0xdf,blends[c.below(5)]|(c.chance(10)?c.below(6)<<8:0));
+            if(textured) {
+                const unsigned formats[]{0,3,4,5};
+                command(0xc3,formats[c.below(4)]);command(0xc6,0x101);command(0xc9,(c.chance(80)?0:3)|(c.below(2)<<8)|(c.below(2)<<16));
+                command(0xc5,c.below(4)|0xff00);command(0xc4,32);
+                fp(0x4a,c.uniform(-3,3));fp(0x4b,c.uniform(-3,3));
+            }
+            if(!through&&c.chance(70)) {
+                // One positional light near the scene: its specular color varies between the vertices.
+                command(0x17,1);command(0x18,1);command(0x19,0);command(0x1a,0);command(0x1b,0);command(0x5e,c.chance(80));command(0x53,c.below(8));
+                command(0x54,static_cast<unsigned>(c.next()));command(0x55,static_cast<unsigned>(c.next()));command(0x56,static_cast<unsigned>(c.next()));command(0x57,0xffffff);
+                command(0x58,c.below(256));fp(0x5b,c.uniform(1,8));command(0x5c,static_cast<unsigned>(c.next()));command(0x5d,c.below(256));
+                command(0x5f,0x101);fp(0x63,c.uniform(-1,1));fp(0x64,c.uniform(-1,1));fp(0x65,c.uniform(0.3f,2));
+                fp(0x7b,1);fp(0x7c,0);fp(0x7d,0);
+                command(0x8f,static_cast<unsigned>(c.next()));command(0x90,static_cast<unsigned>(c.next()));command(0x91,0xffffff);
+            }
+        }
         auto store_vertex=[&](float x,float y,float z,float u,float v) {
             if(textured){if(through){memory.device_store16(vertex,static_cast<std::uint16_t>(u));memory.device_store16(vertex+2,static_cast<std::uint16_t>(v));vertex+=4;}
                 else{memory.device_store32(vertex,std::bit_cast<unsigned>(u));memory.device_store32(vertex+4,std::bit_cast<unsigned>(v));vertex+=8;}}
@@ -136,5 +159,9 @@ int main(){try{
     };
     reads("checked");const auto partial_reference=render(false,1,240,true);
     reads("direct");if(render(true,4,240,true).digest!=partial_reference.digest)throw std::runtime_error("Partial CLUT reloads differ between checked and direct GE paths");
-    std::cout<<"Seeded GE scenes keep the pinned image across checked serial and direct-read four-lane rasterization; partial CLUT reloads match\n";return 0;
+    reads("checked");const auto common_reference=render(false,1,480,false,true);
+    reads("direct");const auto common=render(true,4,480,false,true);
+    std::cout<<"Common-state scenes digest="<<std::hex<<common.digest<<std::dec<<" inputs="<<common.inputs<<" pixels="<<common.pixels<<'\n';
+    if(common.digest!=common_reference.digest)throw std::runtime_error("The common-state loop differs from the general GE loop");
+    std::cout<<"Seeded GE scenes keep the pinned image across checked serial and direct-read four-lane rasterization; partial CLUT reloads and common-state draws match\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

@@ -2,12 +2,13 @@
 #include "psp_pixels.hpp"
 #include "psprecomp/common.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
 #if defined(_M_X64) || defined(__x86_64__)
-#include <emmintrin.h>
+#include <immintrin.h>
 #endif
 
 namespace pspnative {
@@ -36,7 +37,7 @@ PSP_NATIVE_FORCEINLINE unsigned pack(unsigned color,unsigned format) {
     return (r>>4)|((g>>4)<<4)|((b>>4)<<8)|((a>>4)<<12);
 }
 }
-GeServices::FragmentState GeServices::fragment_state() const {
+GeServices::FragmentState GeServices::read_fragment_state() const {
     FragmentState s;
     s.format=registers_[0xd2]&3;s.width=registers_[0x9d]&0x7ff;s.depth_width=registers_[0x9f]&0x7ff;s.bytes=s.format==3?4:2;
     s.color_base=framebuffer(registers_[0x9c],registers_[0x9d]);s.depth_base=depthbuffer(registers_[0x9e],registers_[0x9f],s.format);
@@ -265,4 +266,68 @@ void GeServices::fragment(const FragmentState& s,RasterCounters& counts,int x,in
     if(s.depth_test&&s.depth_write){if(depth_live){const auto half=std::uint16_t(depth);std::memcpy(depth_live,&half,2);}else kernel_.memory.device_store16(depth_address,std::uint16_t(depth));}
     ++counts.pixels;if(packed&s.rgb_bits)++counts.colored_pixels;
 }
+#if defined(_M_X64) || defined(__x86_64__)
+namespace {
+enum : unsigned {no_texels,index8_texels,index4_texels,rgba_texels,rgb565_texels};
+// Blend registers with their own loop; other_blend reads the factors of any register triangle_spans accepts.
+enum : unsigned {no_blend,alpha_blend=0x32,alpha_add=0xa2,other_blend=0x100};
+}
+#define PSP_NATIVE_SPANS_NAME spans
+#define PSP_NATIVE_SPANS_SPACE four_pixels
+#define PSP_NATIVE_SPANS_AVX2 0
+#include "psp_ge_spans.hpp"
+#undef PSP_NATIVE_SPANS_NAME
+#undef PSP_NATIVE_SPANS_SPACE
+#undef PSP_NATIVE_SPANS_AVX2
+// Compilers with per-function targets also build the loop for AVX2; the processor chooses once at run time.
+#if defined(__clang__) || defined(__GNUC__)
+#define PSP_NATIVE_SPANS_NAME spans_avx2
+#define PSP_NATIVE_SPANS_SPACE four_pixels_avx2
+#define PSP_NATIVE_SPANS_AVX2 1
+#if defined(__clang__)
+#pragma clang attribute push(__attribute__((target("avx2,popcnt"))),apply_to=function)
+#include "psp_ge_spans.hpp"
+#pragma clang attribute pop
+#else
+#pragma GCC push_options
+#pragma GCC target("avx2,popcnt")
+#include "psp_ge_spans.hpp"
+#pragma GCC pop_options
+#endif
+namespace {
+// CPUID leaf 7 reports AVX2; leaf 1 and XCR0 tell whether the system keeps the 256-bit registers.
+bool avx2_available(){
+    static const bool available=[]{
+        const auto cpuid=[](unsigned leaf){std::array<unsigned,4> r{};__asm__ volatile("cpuid":"=a"(r[0]),"=b"(r[1]),"=c"(r[2]),"=d"(r[3]):"a"(leaf),"c"(0));return r;};
+        if(cpuid(0)[0]<7||(~cpuid(1)[2]&(1u<<27|1u<<28|1u<<23)))return false;
+        unsigned low,high;__asm__ volatile("xgetbv":"=a"(low),"=d"(high):"c"(0));
+        return (low&6)==6&&(cpuid(7)[1]&(1u<<5));
+    }();
+    return available;
+}
+}
+#endif
+template<unsigned Texels>GeServices::TriangleSpans GeServices::blended_spans(const FragmentState& s){
+    const unsigned blend=s.blend_register&0xff;
+#if defined(__clang__) || defined(__GNUC__)
+    if(avx2_available())return !s.blend?&spans_avx2<Texels,no_blend>:blend==alpha_blend?&spans_avx2<Texels,alpha_blend>:blend==alpha_add?&spans_avx2<Texels,alpha_add>:&spans_avx2<Texels,other_blend>;
+#endif
+    return !s.blend?&spans<Texels,no_blend>:blend==alpha_blend?&spans<Texels,alpha_blend>:blend==alpha_add?&spans<Texels,alpha_add>:&spans<Texels,other_blend>;
+}
+GeServices::TriangleSpans GeServices::triangle_spans(const FragmentState& s,const TextureState& t,bool textured){
+    // Doubled alpha factors and the other blend operations need more than the loop's unsigned 16-bit terms.
+    const auto doubled=[](unsigned kind){return kind>=6&&kind<=9;};
+    if(!s.fast||s.format!=3||s.color_test||s.alpha_test||(s.blend&&((s.blend_register&0x700)||doubled(s.blend_register&15)||doubled((s.blend_register>>4)&15))))return nullptr;
+    if(!textured)return blended_spans<no_texels>(s);
+    if(t.invalid||!t.direct||!(t.function==0||(t.function==3&&t.scale==1))||(t.swizzle&&(t.row_bytes<16||(t.row_bytes&15))))return nullptr;
+    const bool whole_palette=(t.mode&0x1ffffc)==0xff00&&t.palette_size>=256;
+    switch(t.format){
+    case 0:return blended_spans<rgb565_texels>(s);
+    case 3:return blended_spans<rgba_texels>(s);
+    case 4:return whole_palette?blended_spans<index4_texels>(s):nullptr;
+    case 5:return whole_palette?blended_spans<index8_texels>(s):nullptr;
+    default:return nullptr;
+    }
+}
+#endif
 }

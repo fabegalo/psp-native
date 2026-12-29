@@ -180,7 +180,7 @@ bool GeServices::compute_batch(std::vector<RasterJob>& jobs,RasterCounters& coun
     }
     if(!total||width*(y1-y0)>64*Compute::max_tiles)return false;
     auto& memory=kernel_.memory;
-    const auto& first=draws[geometry_first_].registers;
+    const auto& first=draws[geometry_first_].state->registers;
     auto* color=memory.raw_pointer(framebuffer(first[0x9c],first[0x9d])|0x40000000u,width*y1*4);
     if(!color||reinterpret_cast<std::uintptr_t>(color)!=batch_layout_[0])return false;
     if(depth&&(depth&0x1fffff)+width*y1*2>0x200000)return false;
@@ -206,11 +206,11 @@ bool GeServices::compute_batch(std::vector<RasterJob>& jobs,RasterCounters& coun
     for(auto i=geometry_first_;i<geometry_first_+geometry_count_;++i){
         const auto& draw=draws[i];
         if(draw.triangles.empty())continue;
-        const auto& r=draw.registers;
+        const auto& r=draw.state->registers;
         const bool clear=r[0xd3]&1,through=r[0x12]&(1<<23),textured=!clear&&(r[0x1e]&1);
         const bool blend=!clear&&(r[0x21]&1),test=clear?(r[0xd3]&0x400):(r[0x23]&1);
         if(!clear&&((r[0x27]&1)||(r[0x28]&1)||(blend&&((r[0xdf]>>8)&7)>5)))return false;
-        const auto& texture=draw.texture;
+        const auto& texture=draw.state->textures;
         U tex=0,clut=0;
         if(textured){
             if(!texture.direct||texture.invalid||texture.lod||texture.format>5||

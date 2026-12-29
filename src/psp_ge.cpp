@@ -76,7 +76,10 @@ void GeServices::latch(const List& list,unsigned stall) {
     latched_.clear();latched_next_=0;
     auto& memory=kernel_.memory;
     const auto in_vram=[](unsigned address){return (address&0x1f800000u)==0x04000000u;};
-    auto pc=list.pc,offset=offset_;auto stack=list.stack;auto registers=registers_;
+    auto pc=list.pc,offset=offset_;
+    // Lists built by draws hold tens of thousands of commands in VRAM, each coming here: leave before the copies.
+    if(in_vram(pc))return;
+    auto stack=list.stack;auto registers=registers_;
     std::array<std::uint8_t,256> bytes;unsigned first=0,size=0;
     while(latched_.size()<max_latched_commands&&(!stall||pc!=stall)&&!(pc&3)&&!in_vram(pc)) {
         if(pc-first>=size){
@@ -101,6 +104,17 @@ void GeServices::latch(const List& list,unsigned stall) {
         default:break;
         }
     }
+}
+void GeServices::read_command_block(unsigned address,unsigned stall) {
+    command_block_size_=0;
+    unsigned size=unsigned(command_block_.size())-address%unsigned(command_block_.size());
+    if(stall>address)size=std::min(size,stall-address);
+    if((address&0x1f800000u)!=0x04000000u||(address&3)||!kernel_.memory.contains(address,size))return;
+    // A translated mirror scatters the block: its commands keep their own reads.
+    const auto* host=std::as_const(kernel_.memory).raw_pointer(psprecomp::GuestMemory::canonical(address)|0x40000000u,size);
+    if(!host)return;
+    hazard(address,size);kernel_.memory.device_copy_out(address,std::span(command_block_).first(size));
+    command_block_first_=address;command_block_size_=size;command_block_host_=reinterpret_cast<std::uintptr_t>(host);
 }
 unsigned GeServices::framebuffer(unsigned pointer,unsigned width) const {const auto address=(pointer&0x00fffff0)|((width&0x00ff0000)<<8);return address<0x00200000?address|0x04000000:address;}
 unsigned GeServices::depthbuffer(unsigned pointer,unsigned width,unsigned format) const {
@@ -267,6 +281,7 @@ void GeServices::restore(const ReplayState& s,const std::vector<ReplayCommand>& 
     if(capture_){capture_->expected=trace;capture_->next=0;capture_->changes=0;}
     registers_=s.registers;matrices_=s.matrices;palette_=s.palette;palette_dirty_bytes_=unsigned(palette_.size());decoded_palette_format_=UINT32_MAX;
     vertex_address_=s.vertex_address;index_address_=s.index_address;offset_=0;carry_.u=s.carry_u;carry_.v=s.carry_v;carry_.normal=s.carry_normal;
+    raster_state_changed_=true;command_block_size_=0;
     latched_.clear();latched_next_=0;zero_normal_sign_=s.zero_normal_sign;vertex_layout_={};kernel_.memory.set_vram_translation_width(s.translation_width);
 }
 GeServices::~GeServices() {
@@ -336,6 +351,7 @@ template<bool Observe> bool GeServices::execute_commands(unsigned budget) {
     std::lock_guard translation(translation_mutex_);
     // A failing command still lands the batch the lanes are rasterizing; a second error yields to the first.
     struct Landing{GeServices& ge;~Landing(){try{ge.land_running();}catch(...){}}}const landing{*this};
+    raster_state_changed_=true;command_block_size_=0;
     const auto started=std::chrono::steady_clock::now();const auto before=commands;
     // lists_ never erases entries, so the front list's node stays valid until this thread pops it from the queue
     // (the guest only inserts behind the front).
@@ -355,15 +371,19 @@ template<bool Observe> bool GeServices::execute_commands(unsigned budget) {
         const auto stall=list.stall.load(std::memory_order_acquire);
         if(stall&&list.pc==stall){list.status=3;++stall_breaks;break;}
         list.status=2;const auto address=list.pc;unsigned word{};
-        if(latched_next_==latched_.size())latch(list,stall);
-        if(latched_next_<latched_.size()&&latched_[latched_next_].pc==address)word=latched_[latched_next_++].word;
+        if(address-command_block_first_>=command_block_size_){
+            if(latched_next_==latched_.size())latch(list,stall);
+            if(latched_next_==latched_.size())read_command_block(address,stall);
+        }
+        if(const auto offset=address-command_block_first_;offset<command_block_size_)std::memcpy(&word,command_block_.data()+offset,4);
+        else if(latched_next_<latched_.size()&&latched_[latched_next_].pc==address)word=latched_[latched_next_++].word;
         else{
             hazard(address,4);
             try{word=read32(address);}catch(const psprecomp::Error& error){unsupported("GE command fetch at "+psprecomp::hex32(address)+" stall="+psprecomp::hex32(stall)+" offset="+psprecomp::hex32(offset_)+": "+error.what());}
         }
         if constexpr(Observe)word=capture_->observe(address,word);
         recent_commands_[recent_count_++%16]={address,word};const auto op=word>>24,value=word&0x00ffffff;list.pc+=4;++commands;
-        registers_[op]=value;
+        if(registers_[op]!=value){registers_[op]=value;raster_state_changed_|=raster_register(op);draw_state_changed_|=draw_register(op);}
         try{switch(op) {
         case 0:case 0xff:break;
         case 1:vertex_address_=relative(value);break;
@@ -380,7 +400,7 @@ template<bool Observe> bool GeServices::execute_commands(unsigned budget) {
             {
                 std::lock_guard lock(mutex_);++completed_lists;list.status=0;
                 if(list.finished&&callbacks_.contains(list.callback)){const auto& cb=callbacks_.at(list.callback);if(cb.finish){callbacks_pending_.push_back({cb.finish,list.finish,cb.finish_arg,cb.gp,queue_.front()});list.callback_pending=true;attention_=true;}}
-                queue_.pop_front();front=nullptr;
+                queue_.pop_front();front=nullptr;command_block_size_=0;
             }
             if(capture_)capture_end();
             if(threaded_)Kernel::wake_idle();
@@ -410,7 +430,7 @@ template<bool Observe> bool GeServices::execute_commands(unsigned budget) {
                 return x>=int(lo&1023)&&x<=int(hi&1023)&&y>=int((lo>>10)&1023)&&y<=int((hi>>10)&1023);
             };
             if(!inside(registers_[0x15],registers_[0x16])||!inside(registers_[0xd4],registers_[0xd5]))break;
-            flush_raster();prepare_raster_memory();
+            flush_raster();prepare_raster_memory();command_block_size_=0;
             auto state=fragment_state();state.dither=false;
             // A single point at the origin addresses the base even before a row stride is set.
             if(!state.width&&!x&&!y)state.width=1;
@@ -601,6 +621,7 @@ void GeServices::transfer(unsigned value) {
         if(!read||!written||touches(batch_color_,batch_depth_,batch_textures_,batch_vertices_))flush_raster();
         else if(touches(running_color_,running_depth_,running_textures_,running_vertices_))land_running();
     }
+    command_block_size_=0;
     std::vector<std::uint8_t> data(width*height*bytes);
     for(unsigned row=0;row<height;++row)kernel_.memory.device_copy_out(source+((sy+row)*source_width+sx)*bytes,std::span(data).subspan(row*width*bytes,width*bytes));
     for(unsigned row=0;row<height;++row)kernel_.memory.device_copy_in(destination+((dy+row)*destination_width+dx)*bytes,std::span(data).subspan(row*width*bytes,width*bytes));

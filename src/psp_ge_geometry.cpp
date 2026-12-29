@@ -244,7 +244,7 @@ void GeServices::geometry_jobs(void* context,int begin,int end,RasterCounters&){
     for(int i=begin;i<end;++i){
         auto& d=draws[self.geometry_first_+i];auto carry=d.carry;
         d.triangles.clear();d.rows.clear();d.triangle_count=d.culled=0;
-        d.bounds=self.build({d.registers.data(),d.matrices.data(),d.layout,false},carry,d.type,d.count,d.indices.empty()?nullptr:d.indices.data(),
+        d.bounds=self.build({d.state->registers.data(),d.matrices.data(),d.layout,false},carry,d.type,d.count,d.indices.empty()?nullptr:d.indices.data(),
             d.run,d.run_stride,d.lowest,0,scratch,d.triangles,d.triangle_count,d.culled,nullptr,nullptr,&d.rows);
     }
 }
@@ -469,10 +469,15 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
     const bool derivatives=textured&&!magnified&&(lod?!(registers_[0xc8]&3):((filter^(filter>>8))&1)!=0);
     const std::pair<float,float> behind_q{float((1u<<(registers_[0xb8]&15))-1),float((1u<<((registers_[0xb8]>>8)&15))-1)};
     // Rasterizes triangles [first_triangle, last_triangle) of `arena` (clamped to the ones it holds when the job runs).
-    auto body=[&](const std::vector<RasterTriangle>* arena,const std::vector<std::uint32_t>* arena_rows,std::size_t first_triangle,std::size_t last_triangle){
-        return [=,this,fragments=fragment_state(),textures=texture_state()](int first,int last,RasterCounters& counts){
+    // `apart`: no pixel reads another's writes (independent_rows), so several can be computed at once.
+    auto body=[&](const std::vector<RasterTriangle>* arena,const std::vector<std::uint32_t>* arena_rows,std::size_t first_triangle,std::size_t last_triangle,[[maybe_unused]] bool apart){
+        return [=,this,state=&draw_state()](int first,int last,RasterCounters& counts){
+        const auto& fragments=state->fragments;const auto& textures=state->textures;
         const auto pixel=fragment_function(fragments);
         const bool early=fragments.hides&&!(textured&&(textures.invalid||textures.function>4||textures.level_mode==3));
+#if defined(_M_X64) || defined(__x86_64__)
+        const auto spans=!apart||(textured&&(lod||derivatives||!((filter>>8)&1)))?nullptr:triangle_spans(fragments,textures,textured);
+#endif
         const auto end=std::min(last_triangle,arena->size());
         const auto* rows=arena_rows->data();
         for(auto index=first_triangle;index<end;++index){
@@ -483,6 +488,9 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
             const auto [x0,y0,x1,y1]=item.bounds;
             const int row_first=std::max(first,y0),row_last=std::min(last,y1);if(row_first>=row_last)continue;
             const auto flat=gouraud?0u:vertex_color(item.flat_color);
+#if defined(_M_X64) || defined(__x86_64__)
+            if(spans&&spans({fragments,textures,near_z,far_z,flat,multiplier,through,gouraud,secondary_color,fogged},item,row_first,row_last,counts))continue;
+#endif
 #if defined(_M_X64) || defined(__x86_64__)
             // Per-triangle attribute pairs in double: (z, q) and (u, v) of each vertex.
             const auto area_d=_mm_set1_pd(double(area));
@@ -598,7 +606,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
         auto& draws=deferred_[arena_];if(deferred_used_[arena_]==draws.size())draws.emplace_back();
         auto& d=draws[deferred_used_[arena_]];
 #ifdef PSP_NATIVE_VULKAN
-        if(compute_){d.texture=texture_state();d.texture_bytes=texture_memory_.size;}
+        if(compute_)d.texture_bytes=texture_memory_.size;
 #endif
         // Bone matrices (the first 96 floats) are read only by skinned draws.
         const std::size_t matrices_from=((layout.type>>9)&3)&&!through?0:96;
@@ -606,7 +614,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
         const std::size_t run_bytes=std::size_t(index_kind?highest-lowest+1:count)*run_stride;
         const bool copied=run&&run==vertex_snapshot_.data();
         if(copied){if(vertex_snapshot_.size()==run_bytes)d.bytes.swap(vertex_snapshot_);else d.bytes.assign(run,run+run_bytes);run=d.bytes.data();}
-        d.registers=registers_;std::copy(matrices_.begin()+matrices_from,matrices_.end(),d.matrices.begin()+matrices_from);d.layout=layout;d.carry=carry_;d.run=run;d.run_stride=run_stride;d.lowest=index_kind?lowest:0;d.type=type;d.count=count;
+        d.state=&draw_state();std::copy(matrices_.begin()+matrices_from,matrices_.end(),d.matrices.begin()+matrices_from);d.layout=layout;d.carry=carry_;d.run=run;d.run_stride=run_stride;d.lowest=index_kind?lowest:0;d.type=type;d.count=count;
         if(index_kind)d.indices.assign(indices.begin(),indices.begin()+count);else d.indices.clear();
         // The next draw carries this one's last decoded uv/normal.
         if((layout.type&3)||((layout.type>>5)&3)){
@@ -615,7 +623,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
         }
         if(!index_kind)vertex_address_+=count*run_stride;
         deferred_vertices_=copied?Span{}:Span{reinterpret_cast<std::uintptr_t>(run),reinterpret_cast<std::uintptr_t>(run)+run_bytes};
-        ++deferred_draws;queue(min_y,max_y,min_x,max_x,0,body(&d.triangles,&d.rows,0,SIZE_MAX),true);
+        ++deferred_draws;queue(min_y,max_y,min_x,max_x,0,body(&d.triangles,&d.rows,0,SIZE_MAX,true),true);
         return;
     }
     if(type<3){
@@ -624,7 +632,7 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
         if(!index_kind&&count)vertex_address_+=count*run_stride;
         if(segments.empty())return;
         if(textured&&!supported_filter(filter))unsupported("GE line texture filter is undefined");
-        flush_raster();  // lines draw on this thread, after every earlier primitive
+        flush_raster();command_block_size_=0;  // lines draw on this thread, after every earlier primitive
         const auto fragments=fragment_state();const auto textures=texture_state();RasterCounters counts{};
         for(const auto& line:segments)draw_line(line,fragments,textures,min_x,min_y,max_x,max_y,counts);
         fragment_inputs+=counts.inputs;colored_inputs+=counts.colored_inputs;pixels+=counts.pixels;colored_pixels+=counts.colored_pixels;
@@ -648,7 +656,8 @@ void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {
         }
         if(positive)sampled=texture_rows(low,high);
     }
-    raster_rows(bounds.y0,bounds.y1,bounds.x0,bounds.x1,body(&triangle_arena,&row_arena,first_triangle,last_triangle),bounds.work,sampled?&*sampled:nullptr);
+    const bool apart=independent_rows(bounds.y0,bounds.y1,bounds.x0,bounds.x1,sampled?&*sampled:nullptr);
+    raster_rows(bounds.y0,bounds.y1,bounds.x0,bounds.x1,body(&triangle_arena,&row_arena,first_triangle,last_triangle,apart),bounds.work,sampled?&*sampled:nullptr);
 }
 // Pixels of a line follow the diamond-exit rule, as the PPSSPP reference describes it from hardware probes: a pixel
 // is lit when the segment meets its diamond (|ox|+|oy|<8 subpixels from the center; boundary points only with a

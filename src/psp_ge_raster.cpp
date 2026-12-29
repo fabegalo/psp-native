@@ -45,6 +45,20 @@ bool apart(const Strided& a,const Strided& b){
 }
 }
 void GeServices::prepare_raster_memory() {
+    if(!raster_state_changed_&&!(palette_dirty_bytes_&&uses_texture()&&(registers_[0xc3]&15)>=4))return;
+    resolve_raster_memory();
+    fragments_=read_fragment_state();textures_=read_texture_state();raster_state_changed_=false;draw_state_changed_=true;
+}
+const GeServices::DrawState& GeServices::draw_state() {
+    auto& states=draw_states_[arena_];auto& used=draw_states_used_[arena_];
+    if(batch_.empty())used=0;
+    if(!used||draw_state_changed_){
+        if(used==states.size())states.emplace_back();
+        auto& state=states[used++];state.registers=registers_;state.fragments=fragments_;state.textures=textures_;draw_state_changed_=false;
+    }
+    return states[used-1];
+}
+void GeServices::resolve_raster_memory() {
     texture_memory_={};color_memory_={};depth_memory_={};decoded_palette_size_=0;parallel_raster_=false;
     if(!direct_memory_)return;
     auto& memory=kernel_.memory;
@@ -163,6 +177,7 @@ void GeServices::batch(int first,int last,int left,int right,std::uint64_t work,
     auto rows=[&](const WriteView& view,unsigned stride,unsigned size){const auto base=reinterpret_cast<std::uintptr_t>(view.bytes);return Span{base+(std::size_t(first)*stride+left)*size,base+(std::size_t(last-1)*stride+right)*size};};
     const Span color=rows(color_memory_,width,bytes),depth_rows=depth?depth_span(first,last,left,right):Span{};
     const Span texture=uses_texture()?texture_span(sampled):Span{};
+    drop_command_block(color.first,color.last);drop_command_block(depth_rows.first,depth_rows.last);
     // Equal layouts map a row to the same bytes in every job, so the lane owning a row makes all its writes in order.
     const std::array<std::uintptr_t,5> layout{reinterpret_cast<std::uintptr_t>(color_memory_.bytes),width,bytes,depth?depth_memory_.address:0,depth?depth_width:0};
     // Rows of different jobs may also meet through color/depth aliasing or a texture another job writes or reads.
@@ -197,7 +212,7 @@ RasterWorkers::Prelude GeServices::geometry_prelude(unsigned arena,std::vector<R
 void GeServices::start_raster(){
     if(!workers_)workers_=std::make_unique<RasterWorkers>(raster_threads_);
     running_.swap(batch_);running_color_=batch_color_;running_depth_=batch_depth_;std::swap(running_textures_,batch_textures_);running_vertices_=batch_vertices_;batch_color_=batch_depth_=batch_vertices_={};batch_textures_.clear();
-    running_arena_=arena_;++parallel_jobs;arena_^=1;
+    running_arena_=arena_;++parallel_jobs;arena_^=1;draw_states_used_[arena_]=0;  // the next batch may open with a sprite, which takes no draw state
     // The lanes transform the batch's deferred draws, then rasterize its rows, while this thread decodes on.
     workers_->start(batch_first_,batch_last_,&running_,run_jobs,geometry_prelude(running_arena_,&running_));
 }
@@ -259,7 +274,7 @@ void GeServices::flush_raster(){
     }
     while(decoded_palettes_.size()>1)decoded_palettes_.pop_front();
 }
-GeServices::TextureState GeServices::texture_state() const {
+GeServices::TextureState GeServices::read_texture_state() const {
     TextureState s;
     const auto size=registers_[0xb8],stride=registers_[0xa8]&0x7ff;
     s.width=1u<<(size&15);s.height=1u<<((size>>8)&15);s.format=registers_[0xc3]&15;

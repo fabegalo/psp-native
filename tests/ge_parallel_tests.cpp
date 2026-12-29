@@ -428,13 +428,30 @@ std::vector<std::uint8_t> transfer_hazards(unsigned lanes,const char* reads="dir
     memory.device_store32(patch,(1u<<24)|(drawn&0xffffff));memory.device_store32(patch+4,(4u<<24)|(3<<16)|3);
     while(cursor&15)command(0,0);
     copy(patch,64,cursor+32,64,2,1);command(0,0);command(0,0);
+    // Commands in VRAM: a draw, then a transfer, writes the next two of the same 128-byte block. The draw is a 2x1
+    // through-mode rectangle in the 8888 framebuffer the commands lie in, colored as a vertex address (its alpha bits,
+    // the command's opcode, need a clear that writes stencil).
+    constexpr unsigned in_vram=vram+0x100000,painted=0x08A60000,late=0x08A60100;
+    for(unsigned i=0;i<3;++i){memory.device_store32(late+i*12,0xffabcdef);memory.device_store16(late+i*12+4,drawn_corners[i][0]);memory.device_store16(late+i*12+6,drawn_corners[i][1]+80);memory.device_store16(late+i*12+8,0);memory.device_store16(late+i*12+10,0);}
+    for(unsigned i=0;i<2;++i){memory.device_store32(painted+i*12,(1u<<24)|(late&0xffffff));memory.device_store16(painted+i*12+4,16+i);memory.device_store16(painted+i*12+6,i);memory.device_store16(painted+i*12+8,0);memory.device_store16(painted+i*12+10,0);}
+    std::vector<unsigned> block;auto stored=[&](unsigned op,unsigned value){block.push_back((op<<24)|(value&0xffffff));};
+    stored(0x10,0x080000);stored(0x9c,in_vram&0xffffff);stored(0x9d,512);stored(0xd3,0x301);stored(1,painted&0xffffff);stored(4,(6<<16)|2);stored(0xd3,0);stored(0x9c,0);
+    while(block.size()<18)stored(0,0);          // the rectangle paints word 16
+    stored(4,(3<<16)|3);                        // draws the vertices whose address it painted
+    stored(0xb2,patch&0xfffff0);stored(0xb3,((patch>>8)&0xff0000)|64);stored(0xb4,in_vram&0xfffff0);stored(0xb5,((in_vram>>8)&0xff0000)|64);
+    stored(0xeb,0);stored(0xec,28);stored(0xee,1);stored(0xea,1);
+    while(block.size()<30)stored(0,0);          // the transfer writes words 28 and 29
+    stored(11,0);
+    for(unsigned i=0;i<block.size();++i)memory.device_store32(in_vram+i*4,block[i]);
+    command(0x10,0x040000);command(10,in_vram&0xffffff);
     command(15,0);command(12,0);
     auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
     memory.dcache_range(list,cursor-list,true,false);runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);require(!runtime.stopped());if(threaded)ge.drain();else ge.pump();
     // Without a stencil test the 8888 alpha (stencil) bits keep the cleared destination's zero.
     require(memory.device_load32(vram+20*row+20*4)==(old_texel&0xffffff)&&memory.device_load32(vram+20*row+120*4)==(new_texel&0xffffff));
-    require(memory.device_load32(vram+410*row+10*4)==new_texel&&memory.device_load32(vram+110*row+310*4)==0x445566&&(lanes==1||ge.deferred_draws==3));
+    require(memory.device_load32(vram+410*row+10*4)==new_texel&&memory.device_load32(vram+110*row+310*4)==0x445566&&(lanes==1||ge.deferred_draws==5));
     require(memory.device_load32(vram+10*row+410*4)==0x778899&&memory.device_load32(vram+170*row+210*4)==0x13579b);
+    require(memory.device_load32(vram+250*row+210*4)==0xabcdef&&memory.device_load32(in_vram+28*4)==((1u<<24)|(drawn&0xffffff)));
     std::vector<std::uint8_t> image_bytes(0x200000);memory.device_copy_out(vram,image_bytes);return image_bytes;
 }
 // One list over twice the GE thread's 4096-command pacing budget: thousands of overlapping blended sprites and
