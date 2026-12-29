@@ -191,7 +191,6 @@ jobs:
             $value = [Environment]::GetEnvironmentVariable($name)
             if ($value) { "$name=$value" >> $env:GITHUB_ENV }
           }
-          & cl 2>&1 | Select-Object -First 1
 
       - name: Check out NativeAchievements
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -210,10 +209,12 @@ jobs:
       - name: Build and test the host library
         shell: bash
         run: |
+          configure=(cmake)
+          [ "$RUNNER_OS" != Windows ] || configure=(python scripts/configure_windows.py)
           sdk_options=()
           [ "$RUNNER_OS" != macOS ] || sdk_options+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0)
           [ "$RUNNER_OS" != Linux ] || sdk_options+=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
-          cmake -S .local/native-achievements -B .local/ach-build -G Ninja -DCMAKE_BUILD_TYPE=Release "${sdk_options[@]}" \
+          "${configure[@]}" -S .local/native-achievements -B .local/ach-build -G Ninja -DCMAKE_BUILD_TYPE=Release "${sdk_options[@]}" \
             "-DRCHEEVOS_SOURCE_DIR=$GITHUB_WORKSPACE/.local/rcheevos" "-DCMAKE_INSTALL_PREFIX=$GITHUB_WORKSPACE/.local/sdk"
           cmake --build .local/ach-build --parallel 3
           ctest --test-dir .local/ach-build --output-on-failure --no-tests=error
@@ -222,16 +223,17 @@ jobs:
       - name: Configure (Release)
         shell: bash
         run: |
+          configure=(cmake)
           extra=("-DNativeAchievements_DIR=$GITHUB_WORKSPACE/.local/sdk"
                  "-DCMAKE_PROJECT_psp_native_INCLUDE=$GITHUB_WORKSPACE/scripts/achievements.cmake")
           if [ "$RUNNER_OS" = Windows ]; then
-            extra+=(-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl)
+            configure=(python scripts/configure_windows.py)
             [ -n "${QT_HOST:-}" ] && extra+=("-DQT_HOST_PATH=$QT_HOST")
           elif [ "$RUNNER_OS" = Linux ]; then
             extra+=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
           fi
           [ "$RUNNER_OS" != macOS ] || extra+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0)  # Qt 6.8's minimum, not the runner's macOS
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSP_NATIVE_LAUNCHER=ON "-DCMAKE_PREFIX_PATH=$QT_PREFIX;${SDL3_PREFIX:-}" "${extra[@]}"
+          "${configure[@]}" -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSP_NATIVE_LAUNCHER=ON "-DCMAKE_PREFIX_PATH=$QT_PREFIX;${SDL3_PREFIX:-}" "${extra[@]}"
 
       - name: Build the runtime, tools and launcher
         run: cmake --build build --parallel 3

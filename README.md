@@ -30,21 +30,19 @@ Download the package for your system from [Releases](https://github.com/fabegalo
 <details>
 <summary>Build commands</summary>
 
-Requirements: Git, PowerShell 7, Python 3.10+, CMake 3.24+, Ninja and Visual Studio 2022
-or later C++ Build Tools with the Windows SDK; Qt 6.8 for the launcher. Building psp-native
-itself installs nothing. The first game preparation downloads the pinned
-LLVM 23.1.7 compiler (about 900 MB, SHA-256 verified, 217 MB installed in the user's
-`tools` folder) and compiles prepared code with its `clang-cl` and `lld-link`; the
-Build Tools still supply the C++ library and Windows SDK. A Linux or macOS checkout uses the
+Windows builds use Git, PowerShell 7, Python 3.10+, CMake 3.24+, Ninja and the Windows SDK
+and C++ libraries from Visual Studio 2022 or later. The launcher needs Qt 6.8.
+The first build or game preparation installs LLVM 23.1.7 in your user folder after a SHA-256
+check. Both use the same clang-cl and lld-link. A Linux or macOS checkout uses the
 system's Clang and needs SDL 3.2 or later for the window (`-DCMAKE_PREFIX_PATH="<Qt>;<SDL3>"`);
 on Linux also `libavcodec-dev`, `libssl-dev` and `zlib1g-dev`.
 In an x64 developer shell:
 
 ```powershell
 ./scripts/bootstrap.ps1
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=<Qt 6.8 msvc2022_64>
-cmake --build build --config Release --parallel 3
-ctest --test-dir build -C Release --output-on-failure
+python scripts/configure_windows.py -S . -B build/llvm -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=<Qt 6.8 msvc2022_64>"
+cmake --build build/llvm --parallel 3
+ctest --test-dir build/llvm --output-on-failure
 python scripts/psp.py prepare content/games/your-game.iso --flash0 content/firmware/EBOOT.PBP
 python scripts/psp.py play content/games/your-game.iso --flash0 content/firmware/EBOOT.PBP
 ```
