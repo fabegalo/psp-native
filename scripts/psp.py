@@ -885,8 +885,11 @@ def prepare_library(cmake, module, module_sha, optimization, load_base, jobs, so
     return work, True
 
 
+ACHIEVEMENTS_ARCHIVE = 'lib/NativeAchievements.lib' if os.name == 'nt' else 'lib/libNativeAchievements.a'
+
+
 def package_achievement_args():
-    if os.name != 'nt' or not (ROOT / 'package-manifest.json').is_file():
+    if not (ROOT / 'package-manifest.json').is_file():
         return []
     return ['-DNativeAchievements_DIR=' + achievements_sdk().as_posix(),
             '-DCMAKE_PROJECT_psp_native_INCLUDE=' + (ROOT / 'scripts/achievements.cmake').as_posix()]
@@ -894,9 +897,9 @@ def package_achievement_args():
 
 def achievements_sdk():
     """The installed SDK wins over a build cache from an older location."""
-    if os.name == 'nt' and (ROOT / 'package-manifest.json').is_file():
+    if (ROOT / 'package-manifest.json').is_file():
         sdk = ROOT / 'tools/achievements'
-        if not (sdk / 'lib/NativeAchievements.lib').is_file():
+        if not (sdk / ACHIEVEMENTS_ARCHIVE).is_file():
             raise ValueError('Missing RetroAchievements library. Repair the package.')
         return sdk
     cache = BUILD / 'CMakeCache.txt'
@@ -912,7 +915,7 @@ def achievements_sdk():
 
 
 def achievements_inputs(sdk):
-    sources = ['native_achievements.hpp', 'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt',
+    sources = ['native_achievements.hpp', ACHIEVEMENTS_ARCHIVE, 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt',
                'NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
                'cmake/NativeAchievementsTargets-release.cmake']
     return dict(hook=sha_file(ROOT / 'scripts/achievements.cmake'),

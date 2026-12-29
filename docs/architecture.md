@@ -439,7 +439,7 @@ sessions embed each user's own translated module).
 Linux and macOS sessions use one SDL 3 adapter (`src/host_sdl.cpp`, the audio worker in
 `src/psp_audio.cpp`) for the window, keyboard, gamepad and PCM; Windows keeps Win32, waveOut and
 XInput. Key codes, gamepad mapping, letterbox and captures are shared (`src/host_common.cpp`).
-The KIRK reference tools and achievements stay Windows only.
+The KIRK reference tools stay Windows only. The optional achievements host follows the same launcher and session boundaries on Windows, Linux and macOS.
 
 A Windows package holds the launcher, a static-runtime `psp-content` importer, the
 project sources a preparation compiles, the pinned PSPRecomp sparse cone with the locked

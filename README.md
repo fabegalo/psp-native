@@ -13,7 +13,7 @@ Run PlayStation Portable software on Windows, Linux and macOS by compiling Alleg
 
 ## Compatibility
 
-LEGO Batman, GTA: Vice City Stories and Chains of Olympus have reached gameplay from the original XMB on the PSP-1000 profile. Full games remain unverified. Those runs were on Windows x64; Linux x64 has started the original XMB and played LEGO Batman's opening movie, and Windows ARM64, Linux ARM64 and macOS have only run the automated tests. On Linux and macOS, saving through the original dialog, protected disc files and RetroAchievements are not available yet. Each [release](https://github.com/fabegalo/psp-native/releases) lists what was measured.
+LEGO Batman, GTA: Vice City Stories and Chains of Olympus have reached gameplay from the original XMB on the PSP-1000 profile. Full games remain unverified. Those runs were on Windows x64; Linux x64 has started the original XMB and played LEGO Batman's opening movie, and Windows ARM64, Linux ARM64 and macOS have only run the automated tests. On Linux and macOS, saving through the original dialog and protected disc files are not available yet. Each [release](https://github.com/fabegalo/psp-native/releases) lists what was measured.
 
 ## Install
 
@@ -49,10 +49,8 @@ python scripts/psp.py prepare content/games/your-game.iso --flash0 content/firmw
 python scripts/psp.py play content/games/your-game.iso --flash0 content/firmware/EBOOT.PBP
 ```
 
-Optional [RetroAchievements SDK](https://github.com/fabegalo/native-achievements) (Windows x64 Release). Configure the launcher and the session's Ninja build with
+For builds with [NativeAchievements](https://github.com/fabegalo/native-achievements), install its Release SDK for the target OS and architecture. Configure the launcher and the session's Ninja build with
 `-DNativeAchievements_DIR=<SDK>`, adding `"-DCMAKE_PROJECT_psp_native_INCLUDE=$PWD/scripts/achievements.cmake"` to the session build.
-Sign in under **Settings → RetroAchievements → Account** for casual play from supported original ISOs.
-The XMB, timed runs and input scripts stay offline. Sign out to disable.
 
 `scripts/psp.py` (`identify`, `import`, `prepare`, `play`) is the same automation the
 launcher drives; preparations use their own Ninja build under `.local/build`. Put local games
@@ -69,7 +67,7 @@ session options (`--seconds` limits a measured run; `--ge sync`, `--lanes`, `--c
 
 Add the official PSP-1000/2000/3000 6.61 update (`EBOOT.PBP`) in **Console**: the first start installs the PSP system from it. No extracted flash0 is needed. In the library, **Prepare** a game before using **Insert disc**. Select **Start PSP** and choose **Game → UMD**. Eject the disc to start the PSP with an empty drive. A direct-only boot module cannot be inserted.
 
-Windows packages include [NativeAchievements](https://github.com/fabegalo/native-achievements). Sign in under **Settings → RetroAchievements** for casual play on supported editions. Original media stays local.
+Windows, Linux and macOS packages built from this revision include [NativeAchievements](https://github.com/fabegalo/native-achievements). Sign in under **Settings → RetroAchievements → Account** for casual play on supported original ISOs. Linux uses the desktop Secret Service for tokens. The XMB, timed runs and input scripts stay offline. Sign out to disable.
 
 For automated original-menu navigation, set `PSP_NATIVE_INPUT_FILE` before starting
 the session. The opt-in controller adapter accepts timed PSP button/analog holds

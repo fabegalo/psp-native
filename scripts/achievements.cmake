@@ -1,7 +1,7 @@
 # Opt-in host integration. Use CMAKE_PROJECT_psp_native_INCLUDE so configuring
-# the Windows host does not change the CMake input of offline PRX generation.
+# the host does not change the CMake input of offline PRX generation.
 function(psp_attach_achievements)
-    if(NOT WIN32 OR NOT NativeAchievements_DIR)
+    if(NOT NativeAchievements_DIR)
         return()
     endif()
     find_package(NativeAchievements CONFIG REQUIRED NO_DEFAULT_PATH)

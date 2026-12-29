@@ -11,7 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import update  # noqa: E402
-from verify_package import verify, verify_psprecomp_export  # noqa: E402
+from verify_package import verify, verify_psprecomp_export, verify_achievements, achievement_files  # noqa: E402
 
 
 def expect_error(function, text):
@@ -133,7 +133,34 @@ def psprecomp_cone():
         expect_error(lambda: verify_psprecomp_export(sdk, revision), 'title-profile')
 
 
+def achievement_packages():
+    for target, archive, binary, markers in (
+            ('linux-x64', 'libNativeAchievements.a', 'psp-native',
+             b'secret_password_lookup_sync libcurl.so.4 secret_password_store_sync'),
+            ('macos-arm64', 'libNativeAchievements.a', 'psp-native.app/Contents/MacOS/psp-native',
+             b'SecItemCopyMatching curl_easy_perform SecItemAdd'),
+            ('windows-arm64', 'NativeAchievements.lib', 'psp-native.exe', b'CredReadW WinHttpOpen CredWriteW')):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in achievement_files(target):
+                path = root / 'tools/achievements' / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'fixture')
+            app = root / binary
+            app.parent.mkdir(parents=True, exist_ok=True)
+            app.write_bytes(markers)
+            library = root / 'tools/achievements/lib' / archive
+            expect_error(lambda: verify_achievements(root, target), 'invalid RetroAchievements archive')
+            library.write_bytes(b'!<arch>\n')
+            expect_error(lambda: verify_achievements(root, target), 'missing RetroAchievements host services')
+            app.write_bytes(markers + 'AchievementAccount'.encode('utf-16le'))
+            verify_achievements(root, target)
+            library.unlink()
+            expect_error(lambda: verify_achievements(root, target), 'missing RetroAchievements component')
+
+
 def package_verifier():
+    achievement_packages()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         version = '0.1.0-preview.1'

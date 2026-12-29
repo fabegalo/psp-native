@@ -27,7 +27,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import compute_version  # noqa: E402
-from verify_package import ACHIEVEMENTS, EXECUTION_VALIDATED, LAUNCHER, verify  # noqa: E402
+from verify_package import achievement_files, EXECUTION_VALIDATED, LAUNCHER, verify  # noqa: E402
 
 # Timestamp of every ZIP entry: before any build, in every time zone (see archive()).
 ZIP_TIME = (2020, 1, 1, 0, 0, 0)
@@ -404,7 +404,7 @@ def main():
         parser.error('packages are built on their own operating system')
     build, output = args.build.resolve(), args.output.resolve()
     values = dict(re.findall(r'^([A-Za-z_0-9]+):[^=]*=(.*)$', (build / 'CMakeCache.txt').read_text(encoding='utf-8'), re.M))
-    if host == 'windows' and 'Qt6_DIR' not in values and (build / 'launcher/CMakeCache.txt').is_file():
+    if 'Qt6_DIR' not in values and (build / 'launcher/CMakeCache.txt').is_file():
         launcher = dict(re.findall(r'^([A-Za-z_0-9]+):[^=]*=(.*)$',
                                    (build / 'launcher/CMakeCache.txt').read_text(encoding='utf-8'), re.M))
         if launcher.get('NativeAchievements_DIR') != values.get('NativeAchievements_DIR'):
@@ -412,6 +412,9 @@ def main():
         values.update({k: v for k, v in launcher.items() if k in ('Qt6_DIR', 'QT_HOST_PATH')})
     if values.get('CMAKE_BUILD_TYPE', 'Release') != 'Release' or 'Qt6_DIR' not in values:
         parser.error('a Release build with the launcher (Qt 6) is required')
+    hook = Path(values.get('CMAKE_PROJECT_psp_native_INCLUDE', ''))
+    if not values.get('NativeAchievements_DIR') or hook.resolve() != (ROOT / 'scripts/achievements.cmake').resolve():
+        parser.error('configure both the launcher and runtime with the NativeAchievements SDK')
     if host != 'windows' and not args.sdl3:
         parser.error('Linux and macOS packages need --sdl3')
     if output.is_relative_to(ROOT) and not output.is_relative_to(ROOT / '.local'):
@@ -426,11 +429,10 @@ def main():
     revision = export_psprecomp(output)
     qt_version = deploy_qt(build, output, values, target)
     tools = windows_runtime(output, target.split('-')[1], args.cache) if host == 'windows' else posix_runtime(output, target, args.cache)
-    if host == 'windows':
-        sdk = Path(values['NativeAchievements_DIR'])
-        for name in ACHIEVEMENTS:
-            copy(sdk / name, output / 'tools/achievements' / name)
-    else:
+    sdk = Path(values['NativeAchievements_DIR'])
+    for name in achievement_files(target):
+        copy(sdk / name, output / 'tools/achievements' / name)
+    if host != 'windows':
         bundle_sdl3(args.sdl3.resolve(), output)
     qt_licenses(output, args.cache)
     files = {p.relative_to(output).as_posix(): sha(p) for p in sorted(output.rglob('*')) if p.is_file() and not p.is_symlink()}

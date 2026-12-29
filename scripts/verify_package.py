@@ -31,22 +31,44 @@ REQUIRED = ['VERSION', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README
             'external/psprecomp/LICENSE', 'external/psprecomp-source.json']
 
 
-ACHIEVEMENTS = ('native_achievements.hpp', 'NativeAchievementsConfig.cmake',
-                'cmake/NativeAchievementsTargets.cmake', 'cmake/NativeAchievementsTargets-release.cmake',
-                'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt')
+def achievement_archive(target):
+    return 'lib/NativeAchievements.lib' if target.startswith('windows-') else 'lib/libNativeAchievements.a'
 
 
-def verify_achievements(root):
-    for name in ACHIEVEMENTS:
+def achievement_files(target):
+    return ('native_achievements.hpp', 'NativeAchievementsConfig.cmake',
+            'cmake/NativeAchievementsTargets.cmake', 'cmake/NativeAchievementsTargets-release.cmake',
+            achievement_archive(target), 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt')
+
+
+def verify_achievement_host(path, target, *, launcher=False):
+    linked = path.read_bytes()
+    if target.startswith('windows-'):
+        markers = (b'CredReadW', b'WinHttpOpen')
+        write = b'CredWriteW'
+    elif target.startswith('macos-'):
+        markers = (b'SecItemCopyMatching', b'curl_easy_perform')
+        write = b'SecItemAdd'
+    else:
+        markers = (b'secret_password_lookup_sync', b'libcurl.so.4')
+        write = b'secret_password_store_sync'
+    if launcher:
+        markers += (write, 'AchievementAccount'.encode('utf-16le'))
+    if any(marker not in linked for marker in markers):
+        raise ValueError(path.name + ' missing RetroAchievements host services')
+
+
+def verify_achievements(root, target):
+    for name in achievement_files(target):
         path = root / 'tools/achievements' / name
         if not path.is_file() or path.is_symlink() or not path.stat().st_size:
             raise ValueError('missing RetroAchievements component: ' + name)
-    with (root / 'tools/achievements/lib/NativeAchievements.lib').open('rb') as archive:
+    with (root / 'tools/achievements' / achievement_archive(target)).open('rb') as archive:
         if archive.read(8) != b'!<arch>\n':
             raise ValueError('invalid RetroAchievements archive')
-    launcher = (root / (LAUNCHER + '.exe')).read_bytes()
-    if b'CredReadW' not in launcher or b'WinHttpOpen' not in launcher:
-        raise ValueError('launcher missing RetroAchievements host services')
+    binary = {'windows': LAUNCHER + '.exe', 'linux': LAUNCHER,
+              'macos': LAUNCHER + '.app/Contents/MacOS/' + LAUNCHER}[target.split('-')[0]]
+    verify_achievement_host(root / binary, target, launcher=True)
 
 
 def verify_psprecomp_export(sdk, revision):
@@ -124,11 +146,12 @@ def verify(root):
             if hashlib.file_digest(stream, 'sha256').hexdigest() != manifest['files'][name]:
                 raise ValueError('package file changed: ' + name)
         check_binary(path, name, manifest['platform'])
-    if manifest['platform'].startswith('windows-'):
-        verify_achievements(root)
-    elif manifest.get('interactive_host') and not {'tools/python/bin/python3', 'tools/cmake/bin/cmake', 'tools/ninja', 'scripts/toolset.py'} <= expected:
+    windows = manifest['platform'].startswith('windows-')
+    if windows or manifest.get('interactive_host'):
+        verify_achievements(root, manifest['platform'])
+    if not windows and manifest.get('interactive_host') and not {'tools/python/bin/python3', 'tools/cmake/bin/cmake', 'tools/ninja', 'scripts/toolset.py'} <= expected:
         raise ValueError('missing the bundled Python, CMake or Ninja')
-    elif manifest.get('interactive_host') and not {'sdl3/include/SDL3/SDL.h', 'sdl3/lib/cmake/SDL3/SDL3Config.cmake',
+    if not windows and manifest.get('interactive_host') and not {'sdl3/include/SDL3/SDL.h', 'sdl3/lib/cmake/SDL3/SDL3Config.cmake',
                                                    'licenses/SDL3/LICENSE.txt'} <= expected:
         raise ValueError('missing SDL 3 for the session window')
     if 'psprecomp_revision' in manifest:

@@ -16,6 +16,19 @@ import psp
 
 
 class Containers(unittest.TestCase):
+    def test_packaged_achievements_follow_the_installed_location(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(psp, 'ROOT', Path(temp)):
+            (psp.ROOT / 'package-manifest.json').write_text('{}')
+            sdk = psp.ROOT / 'tools/achievements'
+            with self.assertRaisesRegex(ValueError, 'Missing RetroAchievements'):
+                psp.package_achievement_args()
+            archive = sdk / psp.ACHIEVEMENTS_ARCHIVE
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(b'fixture')
+            self.assertEqual(psp.package_achievement_args(), [
+                '-DNativeAchievements_DIR=' + sdk.as_posix(),
+                '-DCMAKE_PROJECT_psp_native_INCLUDE=' + (psp.ROOT / 'scripts/achievements.cmake').as_posix()])
+
     def test_achievements_only_affect_direct_session_identity(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(psp, 'BUILD', Path(temp)):
             sdk = Path(temp) / 'optional sdk'
@@ -29,14 +42,14 @@ class Containers(unittest.TestCase):
             self.assertEqual(psp.achievements_sdk(), sdk)
             with self.assertRaises(FileNotFoundError):
                 psp.achievements_inputs(sdk)
-            for name in ('native_achievements.hpp', 'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt',
+            for name in ('native_achievements.hpp', psp.ACHIEVEMENTS_ARCHIVE, 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt',
                          'NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
                          'cmake/NativeAchievementsTargets-release.cmake'):
                 path = sdk / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b'fixture')
             before = psp.achievements_inputs(sdk)
-            (sdk / 'lib/NativeAchievements.lib').write_bytes(b'new')
+            (sdk / psp.ACHIEVEMENTS_ARCHIVE).write_bytes(b'new')
             self.assertNotEqual(before, psp.achievements_inputs(sdk))
             cache.write_text('', encoding='utf8')
             self.assertIsNone(psp.achievements_sdk())

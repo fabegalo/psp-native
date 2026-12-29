@@ -20,7 +20,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'tests'))
-from verify_package import verify  # noqa: E402
+from verify_package import verify, verify_achievement_host  # noqa: E402
 from owned_module import owned_module  # noqa: E402
 
 
@@ -97,12 +97,10 @@ def main():
         prepared = Path(next(line for line in output.splitlines() if line.startswith('Prepared:')).split(':', 1)[1].strip())
         assert prepared.is_relative_to(data), 'preparation must live in the data folder'
         binary = next((data / 'sessions').glob('*/psp-session' + exe))
-        if os.name == 'nt':
-            linked = binary.read_bytes()
-            assert b'CredReadW' in linked and b'WinHttpOpen' in linked, 'session missing achievements'
-            for notice in ('LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
-                assert (binary.parent / notice).read_bytes() == (package / 'tools/achievements' / notice).read_bytes()
-        else:
+        verify_achievement_host(binary, manifest['platform'])
+        for notice in ('LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
+            assert (binary.parent / notice).read_bytes() == (package / 'tools/achievements' / notice).read_bytes()
+        if os.name != 'nt':
             assert list(binary.parent.glob('libSDL3.*')), 'session missing its SDL 3 library'
         native = subprocess.run([str(binary), '--version'], capture_output=True, text=True, timeout=60)
         assert native.stdout.strip() == version, native
