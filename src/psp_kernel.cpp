@@ -601,6 +601,9 @@ void Kernel::wait_device(std::function<std::optional<unsigned>()> poll,bool call
     if(!interrupts_enabled||!dispatch_enabled_){result(0x800201a7);return;}
     if(!callbacks||!has_pending_callback())if(const auto value=poll()){result(*value);return;}
     auto& t=threads_.at(current_);result(0);machine.cpu().pc=machine.cpu().gpr[31];t.cpu=machine.cpu();
+    // Firmware drivers block their callers on kernel events, and games read a waiting thread's status at any moment.
+    // Services without an event of their own share this one; the UID is this runtime's, not the firmware's.
+    if(!event){if(!device_event_)device_event_=create_event("SceDevice",0x200,0);event=device_event_;mask=1;}
     t.wait_id=event;t.count=mask;t.mode=0x20;t.out=0;
     t.state=State::Waiting;t.wait_hle=calling_hle_;t.wait=Wait::Device;t.poll=std::move(poll);t.due=0;t.timeout=0;t.callbacks=callbacks;schedule();
 }
@@ -1045,7 +1048,6 @@ void Kernel::register_services() {
         info[11]=t.entry;info[12]=t.stack;info[13]=t.stack_size;info[14]=t.gp;
         info[15]=t.initial_priority;info[16]=t.priority;
         if(t.state==State::Waiting) {
-            if(t.wait==Wait::Device&&!t.wait_id&&size>68)throw psprecomp::Error("Thread status requires device wait identity: "+hle_names.at(t.wait_hle));
             info[17]=static_cast<unsigned>(t.wait==Wait::Device?Wait::Event:t.wait);
             if(t.wait!=Wait::Delay&&t.wait!=Wait::Sleep)info[18]=t.wait_id;
         }

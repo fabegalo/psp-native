@@ -179,6 +179,22 @@ int main() {
             require(cpu.gpr[2]==0x80020198);
             const auto again=kernel.allocate(0x10000,256,true);require(again==stack);kernel.release(again,0x10000);
         }
+        {   // A game may read the status of a thread asleep in a device wait (God of War: Ghost of Sparta does while a
+            // disc read of its sound streamer is pending): it reports a wait on an existing kernel event.
+            const auto main=psprecomp::runtime_thread_uid();
+            cpu.gpr[4]=data;cpu.gpr[5]=0x08804000;cpu.gpr[6]=100;cpu.gpr[7]=0x1000;cpu.gpr[8]=0;cpu.gpr[9]=0;
+            runtime.invoke_import("ThreadManForUser",0x446D8DE6,cpu);const auto observer=cpu.gpr[2];require(observer<0x80000000);
+            cpu.gpr[4]=observer;cpu.gpr[5]=0;cpu.gpr[6]=0;runtime.invoke_import("ThreadManForUser",0xF475845D,cpu);
+            require(psprecomp::runtime_thread_uid()==main);
+            bool arrived=false;kernel.wait_device([&]()->std::optional<unsigned>{return arrived?std::optional<unsigned>{7}:std::nullopt;});
+            require(psprecomp::runtime_thread_uid()==observer);
+            memory.store32(data,104);cpu.gpr[4]=main;cpu.gpr[5]=data;runtime.invoke_import("ThreadManForUser",0x17C1684E,cpu);
+            require(cpu.gpr[2]==0&&memory.load32(data+40)==4&&memory.load32(data+72)!=0);const auto event=memory.load32(data+72);
+            memory.store32(data,52);cpu.gpr[4]=event;cpu.gpr[5]=data;runtime.invoke_import("ThreadManForUser",0xA66B0120,cpu);
+            require(cpu.gpr[2]==0&&memory.load32(data+48)==1);
+            arrived=true;cpu.gpr[4]=0;runtime.invoke_import("ThreadManForUser",0x809CE29B,cpu);
+            require(psprecomp::runtime_thread_uid()==main&&cpu.gpr[2]==7);
+        }
         {   // The main module's start thread is deleted when it ends: its stack returns to the user partition
             // before the game sizes its heap from the memory still free (LEGO Batman's CHEMICALWORKS needs it).
             const auto boot=psprecomp::runtime_thread_uid();

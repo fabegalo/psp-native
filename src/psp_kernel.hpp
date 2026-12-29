@@ -47,6 +47,7 @@ public:
     void tick();
     void delay(std::uint64_t usec, bool callbacks=false);
     unsigned create_event(std::string name,unsigned attributes,unsigned bits);
+    // `event` and `mask` name the kernel event a thread status reports for the wait; 0 takes the shared device event.
     void wait_device(std::function<std::optional<unsigned>()> poll,bool callbacks=false,unsigned event=0,unsigned mask=0);
     void notify(unsigned callback, unsigned argument);
     bool has_callback(unsigned id) const {return callbacks_.contains(id);}
@@ -162,6 +163,7 @@ private:
     std::set<std::string> traced_;
     bool dispatch_enabled_{true};
     unsigned current_{}, next_id_{0x100}, gp_{}, return_pc_{}, callback_return_pc_{};
+    unsigned device_event_{};  // shared by device waits whose service names no event
     unsigned interrupt_thread_{},calling_hle_{UINT32_MAX};
     std::uint64_t order_{};
     std::chrono::steady_clock::time_point epoch_{std::chrono::steady_clock::now()},next_observation_{};
