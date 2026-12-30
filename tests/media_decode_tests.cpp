@@ -167,10 +167,7 @@ void avc_contract(const PcmStream& stream,unsigned waits) {
         }
         expected.push_back(picture);++submitted;
         for(auto& output:decoder.submit(unit,picture.stamp))frames.push_back(std::move(output));
-#ifndef _WIN32
-        // Media Foundation returns pictures when its worker has them; the other hosts wait only for the output order.
         if(waits<submitted)require(frames.size()>=submitted-waits,"H.264 picture came out late");
-#endif
     };
     for(unsigned sequence=0;sequence<2;++sequence) {
         frame=0;submit(PcmPicture::idr,0);

@@ -86,6 +86,9 @@ H264Decoder::H264Decoder(unsigned width,unsigned height):state_(std::make_unique
     ComPtr<IMFAttributes> attributes;checked(state_->decoder->GetAttributes(&attributes),"Get H.264 attributes");
     // Configure decoder threading while retaining picture quality and B-frame order.
     checked(attributes->SetUINT32(CODECAPI_AVDecNumWorkerThreads,1),"Set H.264 worker count");
+    // By default Windows holds about twelve pictures back, even in a sequence already in output order. The Media Engine
+    // makes a picture wait only for that order, and the XMB draws its picture buffer without checking for the first one.
+    checked(attributes->SetUINT32(CODECAPI_AVLowLatencyMode,1),"Set H.264 low latency");
     ComPtr<IMFMediaType> input;checked(MFCreateMediaType(&input),"Create H.264 media type");
     checked(input->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video),"Set video media type");
     checked(input->SetGUID(MF_MT_SUBTYPE,MFVideoFormat_H264),"Set H.264 subtype");
