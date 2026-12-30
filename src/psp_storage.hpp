@@ -40,6 +40,7 @@ private:
         std::function<std::int64_t()> operation;
         std::optional<std::int64_t> result;
         bool retire{},stick_partition{},append{};
+        bool memory_stick{};  // an open ms0: file, which a format closes
         unsigned flash1_access{};  // PSP_O_RDONLY/WRONLY/RDWR of a flash1 handle; its stream lives in host_write
         bool busy() const {return bool(operation)||result.has_value();}
     };
@@ -58,6 +59,7 @@ private:
     std::int64_t flash1_size(File& file);
     std::vector<unsigned> memory_stick_callbacks_;
     unsigned controller_counters_[4]{};
+    unsigned controller_events_[32]{};  // event flags told of an inserted (1) or removed (2) card
     unsigned fat_codepage_{};
     unsigned next_fd_{3};
     unsigned savedata_status_{},savedata_request_{},savedata_size_{},savedata_mode_{};
@@ -75,9 +77,11 @@ private:
     std::string path(std::string value) const;
     std::int64_t open(const std::string& name,unsigned flags,unsigned reserved=0);
     std::int64_t read(unsigned fd,unsigned destination,unsigned size);
+    std::int64_t write(unsigned fd,unsigned address,unsigned size);
     std::int64_t seek(unsigned fd,std::int64_t offset,unsigned whence);
     std::int64_t ioctl(unsigned fd,unsigned command,unsigned input,unsigned length);
     void control();
+    std::int32_t format_memory_stick();
     std::int64_t start_async(unsigned fd,std::function<std::int64_t()> operation,bool retire=false);
     void wait_async(unsigned fd,unsigned output,bool poll,bool callbacks);
     std::filesystem::path memory_stick_path(std::string name) const;

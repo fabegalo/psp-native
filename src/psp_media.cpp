@@ -1,6 +1,8 @@
 #include "pcm_trace.hpp"
 #include "psp_media.hpp"
+#include "aac_decoder.hpp"
 #include "atrac_decoder.h"
+#include "mp3_decoder.hpp"
 #include "psprecomp/common.hpp"
 #include "psp_pixels.hpp"
 #include <algorithm>
@@ -30,22 +32,28 @@ struct MediaServices::Atrac {
 // they are hardware results reported by the PPSSPP behaviour reference and its pspautotests.
 namespace {
 constexpr unsigned codec_magic=0x05100601;
-// The ME firmware's own data starts near 0x188000 (meimg gp-relative data); decoded pictures are kept
-// below it, in the eDRAM the H.264 decoder works in.
-constexpr unsigned picture_store_end=0x188000;
 // Media Engine eDRAM as the ME sees it. meimg+0x131a4 starts one first-fit list of blocks with a
 // 16-byte header {next,prev,used,size} at 0x18EA80 running to the end of the 2 MiB eDRAM;
 // meimg+0x12f34 (malloc, RPC 0x180), +0x131c8 (calloc, 0x182) and +0x13018 (free, 0x181) manage it.
+// me_blimg (mode 4, the XMB's MP4 player) has the same code at +0x1a718..+0x1a9ac and its list at 0x127D80.
+// me_sdimg (mode 1, pictures wider than 480) runs in main memory, linked at 0x08300000: +0xc03c gives its list
+// 0x78700 bytes at 0x08387900, the end of kernel partition 3, and its decoder (+0x21d84) keeps every picture in
+// eDRAM within 2 MiB. Codecs only take the addresses of that list, so no guest memory backs it.
 // avcodec treats every address whose low 29 bits are at most 0x3FFFFF as an ME address.
 struct MediaEngine {
-    static constexpr unsigned local_size=0x200000,heap_base=0x18EA80;
+    static constexpr unsigned local_size=0x200000;
     std::vector<std::uint8_t> local=std::vector<std::uint8_t>(local_size);
     std::map<unsigned,std::pair<unsigned,bool>> blocks;  // header address -> {size with header, used}
     unsigned mode{};
+    unsigned heap_base() const {return mode==1?0x08387900:mode==4?0x127D80:0x18EA80;}
+    unsigned heap_end() const {return mode==1?0x08400000:local_size;}
+    // Decoded pictures are kept below the image's own data (near 0x188000 in meimg, from 0x101000 in me_blimg),
+    // in the eDRAM the H.264 decoder works in.
+    unsigned picture_store_end() const {return mode==1?local_size:mode==4?0x101000:0x188000;}
     static bool address(unsigned value) {return (value&0x1fffffffu)<=0x3fffffu;}
     bool live() const {for(const auto& [at,block]:blocks)if(block.second)return true;return false;}
-    // meimg entry: the image clears its eDRAM and starts the heap.
-    void boot(unsigned new_mode) {std::fill(local.begin(),local.end(),0);blocks={{heap_base,{local_size-heap_base,false}}};mode=new_mode;}
+    // The image's entry clears its eDRAM and starts the heap.
+    void boot(unsigned new_mode) {std::fill(local.begin(),local.end(),0);mode=new_mode;blocks={{heap_base(),{heap_end()-heap_base(),false}}};}
     unsigned malloc(unsigned bytes) {
         const unsigned need=((bytes+3)&~3u)+16;
         for(auto& [at,block]:blocks) {
@@ -59,7 +67,7 @@ struct MediaEngine {
     unsigned calloc(unsigned count,unsigned bytes) {
         const auto product=std::uint64_t(count)*bytes;if(product>>32)return 0;
         const unsigned size=(static_cast<unsigned>(product)+3)&~3u,at=malloc(size);
-        if(at)std::fill_n(local.begin()+at,size,std::uint8_t{});return at;
+        if(at&&address(at))std::fill_n(local.begin()+at,size,std::uint8_t{});return at;
     }
     unsigned free(unsigned at) {
         if(!at)return 0;
@@ -104,16 +112,16 @@ struct MediaServices::Avcodec {
     struct Video {
         unsigned context{};bool initialized{};std::unique_ptr<H264Decoder> decoder;
         std::int64_t stamp{};std::set<std::int64_t> keyframes;std::deque<VideoFrame> pending;
-        unsigned width{},height{},next{};std::array<unsigned,4> pictures{};
+        unsigned width{},height{},next{},slots{4};std::array<unsigned,4> pictures{};
     };
     std::array<Video,2> video;  // me_wrapper+0x40: one initialized decoder per codec type
-    struct Audio {unsigned codec{},frame{},channels{},output{};std::shared_ptr<void> decoder;bool primed{};};
+    struct Audio {unsigned codec{},frame{},channels{},output{};std::shared_ptr<void> decoder;bool primed{};unsigned skip{};};  // frame: bytes of one ATRAC3/ATRAC3plus frame
     std::map<unsigned,Audio> audio;
     std::uint64_t me_busy{};
     std::array<std::optional<unsigned>,2> clock_ratio;  // last accepted ME commands 0x186/0x187
     bool avc_power{};  // sysreg 0xBC100070 bit 2
     unsigned csc_width{512},csc_mode{};std::array<std::uint8_t,22> csc_matrix{};
-    static constexpr std::array<std::uint8_t,22> builtin_matrix{0x95,0,0,0,0xcc,0,0x95,0,0xce,3,0x98,3,0x95,0,2,1,0,0x10,0,1,0,0};
+    static constexpr std::array<std::uint8_t,22> builtin_matrix{0x95,0,0,0,0xcc,0,0x95,0,0xce,3,0x98,3,0x95,0,2,1,0,0,0x10,0,1,0};
     Avcodec() {engine.boot(2);csc_matrix=builtin_matrix;}  // me_wrapper module_start boots mode 2
     void clear() {
         for(auto& v:video)v=Video{};audio.clear();
@@ -134,7 +142,6 @@ void MediaServices::bind_media_engine(const std::filesystem::path& flash0){
             const char* image=mode==1?"me_sdimg.img":mode==4?"me_blimg.img":"meimg.img";
             if(!std::filesystem::is_regular_file(flash0/"kd"/"resource"/image)){kernel_.result(0x80010002);return;}
             if(me.live())throw psprecomp::Error("Media Engine reboot with live codec memory");
-            if(mode!=2&&mode!=3)throw psprecomp::Error("Media Engine image without a modelled heap: "+std::string(image));
             me.boot(mode);kernel_.result(0);return;
         }
         me.mode=mode;kernel_.result(0);
@@ -271,15 +278,19 @@ void MediaServices::register_avcodec() {
         if(type){kernel_.result(video_error(-1));return;}  // avcodec only forwards type 0
         m.dcache_range(m.load32(ctx+0x10),0x28,true,true);
         if(m.load32(ctx)>codec_magic){kernel_.result(video_error(-2));return;}
-        // ME command 5 takes the picture geometry the caller left at +0x40..+0x4c.
+        // ME command 5 takes the picture geometry the caller left at +0x40..+0x4c. mpeg_vsh+0x928 has 480x272 with
+        // 2 or 3 at +0x48, and 720x480 or 720x576 with 3 and a 1 at +0x4c; the host decoder needs neither value.
         auto& v=a.video[0];if(!v.initialized||v.context!=ctx)throw psprecomp::Error("sceVideocodecSetMemory without an initialized decoder");
         v.width=m.load32(ctx+0x40);v.height=m.load32(ctx+0x44);
-        if(!v.width||!v.height||v.width>720||v.height>576||(v.width&15)||(v.height&15)||m.load32(ctx+0x48)!=2||m.load32(ctx+0x4c))
+        if(!v.width||!v.height||v.width>720||v.height>576||(v.width&15)||(v.height&15)||m.load32(ctx+0x48)-2>1||m.load32(ctx+0x4c)!=(v.width>480))
             throw psprecomp::Error("sceVideocodecSetMemory geometry is not modelled: "+std::to_string(v.width)+"x"+std::to_string(v.height));
+        if(v.width>480)v.decoder=std::make_unique<H264Decoder>(v.width,v.height);
         const PictureLayout layout(v.width,v.height);
-        // The decoder's four picture buffers live in the eDRAM below the ME data and heap.
-        if(layout.total*4>picture_store_end)throw psprecomp::Error("AVC picture store exceeds Media Engine eDRAM");
-        for(unsigned i=0;i<4;++i)v.pictures[i]=picture_store_end-(4-i)*layout.total;
+        // The decoder's picture buffers, four where they fit, live in the eDRAM below the ME data and heap.
+        const auto end=a.engine.picture_store_end();
+        v.slots=std::min(4u,end/layout.total);v.next=0;
+        if(v.slots<2)throw psprecomp::Error("AVC picture store exceeds Media Engine eDRAM");
+        for(unsigned i=0;i<v.slots;++i)v.pictures[i]=end-(v.slots-i)*layout.total;
         m.store32(ctx+0x08,0);me_result(0,0);
     });
     // Publishes decoded pictures to the caller's descriptors and output information (ME command 2/3).
@@ -301,7 +312,7 @@ void MediaServices::register_avcodec() {
             // builds its picture struct from info +0x08/+0x0C), so a 144x80 XMB icon decoded with a 480x272
             // configuration is laid out as 144x80.
             const unsigned picture_height=(frame.height+15)&~15u;
-            const PictureLayout layout((frame.width+15)&~15u,picture_height);const auto base=v.pictures[v.next];v.next=(v.next+1)%4;
+            const PictureLayout layout((frame.width+15)&~15u,picture_height);const auto base=v.pictures[v.next];v.next=(v.next+1)%v.slots;
             auto* store=a.engine.span(base,PictureLayout(v.width,v.height).total);std::fill_n(store,layout.total,std::uint8_t{});
             const auto chroma=std::size_t(frame.stride)*frame.height;
             for(unsigned y=0;y<frame.height;++y)for(unsigned x=0;x<frame.width;++x){
@@ -359,6 +370,11 @@ void MediaServices::register_avcodec() {
         for(auto& frame:v.decoder->submit(bytes,stamp))v.pending.push_back(std::move(frame));
         if(v.pending.size()>16)throw psprecomp::Error("AVC decoder picture queue exceeded");
         publish(ctx,false);
+        // +0x34 bits 31 and 30: the unit's SEI (0xA4 bytes, presence flags first) and the frame crop. The host decoder
+        // reports no SEI and its pictures come out cropped, so both are empty.
+        for(const auto [flag,field,length]:{std::array{0x80000000u,0x50u,0xa4u},{0x40000000u,0x54u,0x10u}})
+            if(const auto out=m.load32(ctx+field);out&&(m.load32(ctx+0x34)&flag))
+                for(unsigned at=0;at<length;at+=4)m.device_store32(out+at,0);
         me_result(0,3400ull*v.width*v.height/(480*272));
     });
     video_bind(0xA2F0564E,"sceVideocodecStop",[this,&a,user_range,publish,prepare_pictures,require_type0,video_error,me_result]{
@@ -388,8 +404,21 @@ void MediaServices::register_avcodec() {
         require_type0(type,"sceVideocodecDelete");
         m.store32(ctx+0x08,0);v=Avcodec::Video{};me_result(0,21000,false);
     });
-    for(auto [nid,name]:{std::pair{0x627B7D42u,"sceVideocodecGetSEI"},{0x17CF7D2Cu,"sceVideocodecGetFrameCrop"},{0x893B32B1u,"sceVideocodecSetMode"},{0x2F385E7Fu,"sceVideocodecScanHeader"}})
+    for(auto [nid,name]:{std::pair{0x627B7D42u,"sceVideocodecGetSEI"},{0x17CF7D2Cu,"sceVideocodecGetFrameCrop"},{0x2F385E7Fu,"sceVideocodecScanHeader"}})
         video_bind(nid,name,[name=std::string(name)]{throw psprecomp::Error(name+": the ME result is not modelled");});
+    // avcodec+0x1308 sends ME command 7 with the value at +0x58. mpeg_vsh+0x9C8 sets 1 for the MP4 player's modes, which
+    // also ask every decode for the access unit's SEI and frame crop; the host decoder needs no switch for them.
+    video_bind(0x893B32B1,"sceVideocodecSetMode",[this,&a,video_context,video_error,me_result,user_range]{
+        const auto ctx=kernel_.arg(0),type=kernel_.arg(1);auto& m=kernel_.memory;
+        if(type){kernel_.result(0x806201fe);return;}
+        if(const auto status=video_context(ctx,type)){kernel_.result(status);return;}
+        if(!user_range(m.load32(ctx+0x0c),0)){kernel_.result(0x80000023);return;}
+        m.dcache_range(m.load32(ctx+0x10),0x28,true,true);
+        if(m.load32(ctx)>codec_magic){kernel_.result(video_error(-2));return;}
+        if(!a.video[0].initialized||a.video[0].context!=ctx)throw psprecomp::Error("sceVideocodecSetMode without an initialized decoder");
+        if(m.load32(ctx+0x58)!=1)throw psprecomp::Error("sceVideocodecSetMode "+psprecomp::hex32(m.load32(ctx+0x58))+" is not modelled");
+        m.store32(ctx+0x08,0);me_result(0,0);
+    });
     video_bind(0xD95C24D5,"sceVideocodecCopyYCbCr",[]{throw psprecomp::Error("sceVideocodecCopyYCbCr: the ME result is not modelled");});
 
     // ---- sceAudiocodec ----
@@ -406,12 +435,50 @@ void MediaServices::register_avcodec() {
         channels=(word>>10)&7;frame=((word&0x3ff)+1)*8;const auto index=word>>13;
         rate=index==0?32000:index==1?44100:index==2?48000:0;
     };
-    auto require_atrac3plus=[](unsigned codec,const char* name){if(codec!=0x1000)throw psprecomp::Error(std::string(name)+" for codec "+psprecomp::hex32(codec)+" is not modelled");};
-    audio_bind(0x9D3F790C,"sceAudiocodecCheckNeedMem",[this,audio_front,atrac3plus_format,require_atrac3plus,me_result,audio_error]{
+    auto unmodelled=[](unsigned codec,const char* name){return psprecomp::Error(std::string(name)+" for codec "+psprecomp::hex32(codec)+" is not modelled");};
+    // me_wrapper+0x2AC4: coding mode (0 stereo, 1 joint stereo, 2 mono) and bytes per channel of each ATRAC3 parameter.
+    struct Atrac3Layout{unsigned mode,bytes;};
+    static constexpr std::array<Atrac3Layout,16> atrac3_layouts{{{0,256},{1,256},{0,212},{1,212},{0,192},{1,192},{0,152},{1,152},{0,136},{1,136},{0,96},{1,96},{1,68},{1,48},{2,192},{2,152}}};
+    // What the ME reads off an MP3 frame header into +0x38..+0x64: version (0 MPEG2, 1 MPEG1, 2 MPEG2.5),
+    // layer, CRC, then the header's own fields. Observed: without a frame, +0x2C and all of them are -1.
+    auto mp3_header=[this,read_bytes](unsigned ctx)->bool{
+        auto& m=kernel_.memory;std::array<std::uint8_t,4> raw{};read_bytes(m.load32(ctx+0x18),raw);
+        const std::array<unsigned,4> h{raw[0],raw[1],raw[2],raw[3]};
+        static constexpr std::array<int,4> versions{2,-1,0,1};
+        const int version=versions[(h[1]>>3)&3];const auto layer=(h[1]>>1)&3;
+        if(h[0]!=0xff||(h[1]&0xe0)!=0xe0||version<0||!layer)return false;
+        const std::array<unsigned,12> fields{unsigned(version),4-layer,(h[1]&1)^1,h[2]>>4,(h[2]>>2)&3,(h[2]>>1)&1,h[2]&1,h[3]>>6,(h[3]>>4)&3,(h[3]>>3)&1,(h[3]>>2)&1,h[3]&3};
+        for(unsigned i=0;i<fields.size();++i)m.store32(ctx+0x38+4*i,fields[i]);
+        return true;
+    };
+    // sceAudiocodecGetInfo (avcodec+0x578, me_wrapper C300D466): MP3 parses the frame at the input, ATRAC3plus
+    // its two format bytes (command 0x63); the other codecs never reach the ME.
+    auto audio_info=[this,mp3_header,atrac3plus_format,audio_error](unsigned ctx,unsigned codec)->unsigned{
+        auto& m=kernel_.memory;
+        if(codec==0x1002){
+            m.store32(ctx,codec_magic);m.store32(ctx+0x08,0);
+            if(mp3_header(ctx))return 0;
+            m.store32(ctx+0x2c,0xffffffffu);for(unsigned i=0;i<12;++i)m.store32(ctx+0x38+4*i,0xffffffffu);
+            m.store32(ctx+0x08,0xfffffffeu);return audio_error(-3);
+        }
+        if(codec==0x1000){
+            m.store32(ctx,codec_magic);m.store32(ctx+0x08,0);
+            unsigned channels,rate,frame;atrac3plus_format(ctx,channels,rate,frame);m.store32(ctx+0x3c,channels);
+            if(!rate)return audio_error(-3);
+            m.store32(ctx+0x34,rate);m.store32(ctx+0x40,frame);
+        }
+        return 0;
+    };
+    audio_bind(0x9D3F790C,"sceAudiocodecCheckNeedMem",[this,audio_front,atrac3plus_format,unmodelled,me_result,audio_error]{
         const auto ctx=kernel_.arg(0),codec=kernel_.arg(1);auto& m=kernel_.memory;
         if(const auto status=audio_front(ctx,codec,0x68)){kernel_.result(status);return;}
         m.store32(ctx,codec_magic);
-        require_atrac3plus(codec,"sceAudiocodecCheckNeedMem");
+        // Observed fixed needs of ATRAC3, MP3 and AAC.
+        if(codec>=0x1001&&codec<=0x1003){
+            static constexpr std::array<unsigned,3> needs{0x3de0,0x3b68,0x658c},times{80,79,57};
+            m.store32(ctx+0x10,needs[codec-0x1001]);m.store32(ctx+0x08,0);me_result(0,times[codec-0x1001]);return;
+        }
+        if(codec!=0x1000)throw unmodelled(codec,"sceAudiocodecCheckNeedMem");
         unsigned channels,rate,frame;atrac3plus_format(ctx,channels,rate,frame);
         if(!channels||!rate){m.store32(ctx+0x08,0x20f);me_result(audio_error(-3),147);return;}
         // Observed ATRAC3plus need: 0xC0 + 0xA00 per extra unit + 0x3880 per channel block.
@@ -432,15 +499,44 @@ void MediaServices::register_avcodec() {
         if(!raw||!MediaEngine::address(raw)){kernel_.result(0x807f0004);return;}
         a.engine.free(raw);a.audio.erase(ctx);m.store32(ctx+0x68,0);m.store32(ctx+0x0c,0);me_result(0,56);
     });
-    auto audio_init=[this,&a,audio_front,user_range,atrac3plus_format,require_atrac3plus,me_result,audio_error](bool mono){
+    auto audio_init=[this,&a,audio_front,user_range,atrac3plus_format,unmodelled,me_result,audio_error](bool mono){
         const auto ctx=kernel_.arg(0),codec=kernel_.arg(1);auto& m=kernel_.memory;
         if(const auto status=audio_front(ctx,codec,0x68)){kernel_.result(status);return;}
         if(!user_range(m.load32(ctx+0x0c),m.load32(ctx+0x10))){kernel_.result(0x80000023);return;}
         if(codec==0x1002)m.store32(ctx+0x38,9999);
         if((0x00220202u>>(m.load32(ctx+0x0c)>>27))&1)m.dcache_range(m.load32(ctx+0x0c),m.load32(ctx+0x10),true,true);
         m.store32(ctx,codec_magic);
-        require_atrac3plus(codec,mono?"sceAudiocodecInitMono":"sceAudiocodecInit");
         m.store32(ctx+0x08,0);
+        if(mono&&codec>=0x1002){kernel_.result(audio_error(-1));return;}  // me_wrapper B57F033A takes only the ATRAC codecs
+        if(codec==0x1002){
+            a.audio[ctx]=Avcodec::Audio{codec,0,2,2,std::make_shared<Mp3Decoder>(),true};me_result(0,517);return;
+        }
+        if(codec==0x1003){
+            // me_wrapper+0xC24: the accepted rates; +0x2C and +0x2D are the later models' extra modes (ME commands
+            // 0x95 and 0x97, which double the output for spectral band replication).
+            static constexpr std::array<unsigned,11> rates{96000,88200,64000,48000,44100,32000,24000,22050,16000,11025,8000};
+            const auto rate=m.load32(ctx+0x28);
+            if(std::ranges::find(rates,rate)==rates.end()){kernel_.result(audio_error(-1));return;}
+            if(m.load8(ctx+0x2d))throw psprecomp::Error("AAC with doubled output is not modelled");
+            // Observed: the first two frames after Init yield no samples.
+            a.audio[ctx]=Avcodec::Audio{codec,0,2,2,std::make_shared<AacDecoder>(rate),true,2};me_result(0,230);return;
+        }
+        if(codec==0x1001){
+            const auto parameter=m.load32(ctx+0x28);
+            if(parameter>=atrac3_layouts.size()){m.store32(ctx+0x08,0x186);me_result(audio_error(-3),210);return;}
+            const auto layout=atrac3_layouts[parameter];const unsigned channels=layout.mode==2?1:2;
+            if(mono&&channels!=1){kernel_.result(audio_error(-1));return;}
+            m.store32(ctx+0x2c,44100);m.store32(ctx+0x30,layout.bytes);
+            if(channels==1)m.store32(ctx+0x34,mono?1:2);
+            const auto joint=static_cast<std::uint8_t>(layout.mode==1);
+            const std::array<std::uint8_t,14> extra{1,0,0,static_cast<std::uint8_t>(channels<<3),0,0,joint,0,joint,0,1,0,0,0};
+            const unsigned frame=layout.bytes*channels;
+            std::shared_ptr<void> decoder(psp_atrac_create(0,int(channels),int(frame),extra.data(),int(extra.size())),&psp_atrac_destroy);
+            if(!decoder.get())throw psprecomp::Error("ATRAC3 decoder creation failed");
+            a.audio[ctx]=Avcodec::Audio{codec,frame,channels,2,std::move(decoder),true};  // no priming frame
+            me_result(0,210);return;
+        }
+        if(codec!=0x1000)throw unmodelled(codec,mono?"sceAudiocodecInitMono":"sceAudiocodecInit");
         if(m.load32(ctx+0x14)!=1){m.store32(ctx+0x08,0x8001);me_result(audio_error(-3),646);return;}
         unsigned channels,rate,frame;atrac3plus_format(ctx,channels,rate,frame);
         m.store32(ctx+0x3c,channels);
@@ -461,17 +557,52 @@ void MediaServices::register_avcodec() {
     };
     audio_bind(0x5B37EB1D,"sceAudiocodecInit",[audio_init]{audio_init(false);});
     audio_bind(0x3DD7EE1A,"sceAudiocodecInitMono",[audio_init]{audio_init(true);});
-    audio_bind(0x70A703F8,"sceAudiocodecDecode",[this,&a,audio_front,user_range,require_atrac3plus,me_result,audio_error,read_bytes]{
+    audio_bind(0x70A703F8,"sceAudiocodecDecode",[this,&a,audio_front,user_range,unmodelled,audio_info,mp3_header,me_result,audio_error,read_bytes]{
         const auto ctx=kernel_.arg(0),codec=kernel_.arg(1);auto& m=kernel_.memory;
         if(const auto status=audio_front(ctx,codec,0x68)){kernel_.result(status);return;}
         if(!user_range(m.load32(ctx+0x0c),m.load32(ctx+0x10))||!user_range(m.load32(ctx+0x18),0x10000)||!user_range(m.load32(ctx+0x20),0x10000)){kernel_.result(0x80000023);return;}
-        require_atrac3plus(codec,"sceAudiocodecDecode");
-        const bool header=m.load32(ctx+0x30)!=0;
+        if(codec==0x1002){
+            // avcodec+0x9C8: GetInfo first when the version is still unknown.
+            if(m.load32(ctx+0x38)==9999)if(const auto status=audio_info(ctx,codec)){kernel_.result(status);return;}
+            const auto input=m.load32(ctx+0x18),output=m.load32(ctx+0x20),limit=std::min(m.load32(ctx+0x28),Mp3Decoder::largest_frame);
+            m.dcache_range(input,limit,true,false);m.dcache_range(output,0x1200,true,true);
+            auto it=a.audio.find(ctx);if(it==a.audio.end()||it->second.codec!=codec)throw psprecomp::Error("sceAudiocodecDecode without an initialized MP3 context");
+            std::vector<std::uint8_t> bytes(limit);read_bytes(input,bytes);
+            std::array<std::int16_t,2304> pcm{};
+            const auto frame=static_cast<Mp3Decoder*>(it->second.decoder.get())->decode(bytes,pcm);
+            if(!frame.bytes||!mp3_header(ctx)){
+                m.store32(ctx+0x08,0x20b);m.store32(ctx+0x1c,0);m.store32(ctx+0x24,0);me_result(audio_error(-3),82);return;
+            }
+            for(unsigned i=0;i<frame.samples*2;++i)m.device_store16(output+2*i,static_cast<std::uint16_t>(pcm[i]));
+            const bool mpeg1=m.load32(ctx+0x38)==1;
+            m.store32(ctx+0x2c,0);m.store32(ctx+0x30,m.load32(ctx+0x54)==3?1:2);m.store32(ctx+0x34,mpeg1?2:1);
+            m.store32(ctx+0x08,0);m.store32(ctx+0x1c,frame.bytes);m.store32(ctx+0x24,frame.samples*4);
+            me_result(0,mpeg1?2492+frame.bytes/5:1358+frame.bytes/2);return;
+        }
+        if(codec==0x1003){
+            const auto input=m.load32(ctx+0x18),output=m.load32(ctx+0x20),limit=m.load8(ctx+0x2c)?0x609u:0x600u;
+            m.dcache_range(input,limit,true,false);m.dcache_range(output,0x1000,true,true);
+            auto it=a.audio.find(ctx);if(it==a.audio.end()||it->second.codec!=codec)throw psprecomp::Error("sceAudiocodecDecode without an initialized AAC context");
+            std::vector<std::uint8_t> bytes(limit);read_bytes(input,bytes);
+            std::array<std::int16_t,2048> pcm{};
+            const auto used=static_cast<AacDecoder*>(it->second.decoder.get())->decode(bytes,pcm);
+            if(!used){m.store32(ctx+0x08,0x20b);m.store32(ctx+0x1c,0);m.store32(ctx+0x24,0);me_result(audio_error(-3),82);return;}
+            const bool silent=it->second.skip!=0;if(silent)--it->second.skip;
+            else for(unsigned i=0;i<pcm.size();++i)m.device_store16(output+2*i,static_cast<std::uint16_t>(pcm[i]));
+            m.store32(ctx+0x08,0);m.store32(ctx+0x1c,used);m.store32(ctx+0x24,silent?0:0x1000);
+            me_result(0,1400+std::min(used,400u)*16/10);return;
+        }
+        if(codec!=0x1000&&codec!=0x1001)throw unmodelled(codec,"sceAudiocodecDecode");
+        const bool plus=codec==0x1000,header=plus&&m.load32(ctx+0x30)!=0;
         const auto input=m.load32(ctx+0x18),output=m.load32(ctx+0x20);
-        m.dcache_range(input,header?0x100a:m.load32(ctx+0x40)+2,true,false);
-        const auto output_bytes=m.load32(ctx+0x48)<<12;m.dcache_range(output,output_bytes,true,true);
-        auto it=a.audio.find(ctx);if(it==a.audio.end())throw psprecomp::Error("sceAudiocodecDecode without an initialized ATRAC3plus context");
+        // avcodec+0x950 and +0xA40: upper bounds of the input and output, only for the cache.
+        m.dcache_range(input,!plus?2*m.load32(ctx+0x30)+1:header?0x100a:m.load32(ctx+0x40)+2,true,false);
+        const auto output_bytes=plus?m.load32(ctx+0x48)<<12:0x1000;m.dcache_range(output,output_bytes,true,true);
+        auto it=a.audio.find(ctx);if(it==a.audio.end())throw psprecomp::Error("sceAudiocodecDecode without an initialized context");
         auto& s=it->second;
+        if(s.codec!=codec)throw psprecomp::Error("sceAudiocodecDecode with another codec than Init");
+        // An ATRAC3 mono layout is written as stereo only while +0x34 is 2.
+        if(!plus&&s.channels==1)s.output=m.load32(ctx+0x34)==2?2:1;
         auto fail=[&](unsigned error,unsigned usec){m.store32(ctx+0x08,error);m.store32(ctx+0x1c,0);m.store32(ctx+0x24,0);me_result(audio_error(-3),usec);};
         std::vector<std::uint8_t> bytes(s.frame+(header?8:0));read_bytes(input,bytes);
         if(header){
@@ -479,7 +610,7 @@ void MediaServices::register_avcodec() {
             if(((bytes[2]>>2)&7)!=s.channels){fail(0x213,142);return;}
         }
         std::array<float,2048> left{},right{};int samples=0;
-        if(psp_atrac_decode(s.decoder.get(),bytes.data()+(header?8:0),int(s.frame),left.data(),right.data(),2048,&samples)<0){fail(0x20a,214);return;}
+        if(psp_atrac_decode(s.decoder.get(),bytes.data()+(header?8:0),int(s.frame),left.data(),right.data(),2048,&samples)<0){fail(plus?0x20a:0x182,plus?214:169);return;}
         // Observed: the first frame after Init primes the decoder and yields no samples.
         if(!s.primed){s.primed=true;samples=0;}
         auto pcm=[](float value){return static_cast<std::uint16_t>(std::clamp(static_cast<int>(std::lrint(std::clamp(value,-1.0f,1.0f)*32768)),-32768,32767));};
@@ -488,10 +619,33 @@ void MediaServices::register_avcodec() {
             else{m.device_store16(output+4*i,pcm(left[i]));m.device_store16(output+4*i+2,pcm(s.channels==1?left[i]:right[i]));}
         }
         m.store32(ctx+0x08,0);m.store32(ctx+0x1c,s.frame+(header?8:0));m.store32(ctx+0x24,unsigned(samples)*s.output*2);
-        me_result(0,s.channels==1?1500+bytes.size()*84/100:1815+bytes.size()*158/100);
+        if(!plus)me_result(0,s.channels==1?685:970+bytes.size()*44/100);
+        else me_result(0,s.channels==1?1500+bytes.size()*84/100:1815+bytes.size()*158/100);
     });
-    for(auto [nid,name]:{std::pair{0x8ACA11D5u,"sceAudiocodecGetInfo"},{0x59176A0Fu,"sceAudiocodecAlcExtendParameter"}})
-        audio_bind(nid,name,[name=std::string(name)]{throw psprecomp::Error(name+" is not modelled");});
+    audio_bind(0x8ACA11D5,"sceAudiocodecGetInfo",[this,audio_front,user_range,audio_info,me_result]{
+        const auto ctx=kernel_.arg(0),codec=kernel_.arg(1);auto& m=kernel_.memory;
+        if(const auto status=audio_front(ctx,codec,0x68)){kernel_.result(status);return;}
+        if(!user_range(m.load32(ctx+0x0c),m.load32(ctx+0x10))||((codec==0x1002||codec==0x1004)&&!user_range(m.load32(ctx+0x18),m.load32(ctx+0x28)))){kernel_.result(0x80000023);return;}
+        if(codec!=0x1000&&codec!=0x1002&&codec!=0x1004){kernel_.result(0);return;}
+        if(codec==0x1004){kernel_.result(0x807f00ff);return;}  // me_wrapper C300D466: type 2 is only for MP3
+        me_result(audio_info(ctx,codec),82);
+    });
+    // Named AlcExtendParameter in public NID lists; avcodec+0x6E0 stores the bytes one decode can write (+0xA40).
+    audio_bind(0x59176A0F,"sceAudiocodecAlcExtendParameter",[this,audio_front,user_range,audio_info]{
+        const auto ctx=kernel_.arg(0),codec=kernel_.arg(1),out=kernel_.arg(2);auto& m=kernel_.memory;
+        if(const auto status=audio_front(ctx,codec,0x68)){kernel_.result(status);return;}
+        if(!user_range(out,4)){kernel_.result(0x80000023);return;}
+        unsigned bytes=0x1000;
+        if(codec==0x1000){const auto channels=m.load32(ctx+0x48);bytes=channels==1&&m.load32(ctx+0x38)==1?0x2000:channels<<12;}
+        else if(codec==0x1002){
+            if(m.load32(ctx+0x38)==9999)if(const auto status=audio_info(ctx,codec)){kernel_.result(status);return;}
+            bytes=m.load32(ctx+0x38)==1?0x1200:0x900;
+        }
+        else if(codec==0x1003)bytes=m.load8(ctx+0x2d)?0x2000:0x1000;
+        else if(codec==0x1004)bytes=0x1200;
+        else if(codec==0x1005)bytes=0x2f00;
+        m.store32(out,bytes);kernel_.result(0);
+    });
 
     // ---- sceMpegbase (user) / sceMpegbase_driver ----
     auto base_bind=[&](unsigned nid,const char* name,std::function<void()> function){
@@ -511,7 +665,17 @@ void MediaServices::register_avcodec() {
     // RGB lines of `width` pixels; rows [top,bottom) and columns [left,right) of the picture.
     auto csc=[this,&a,read_bytes](unsigned rgb,unsigned rgb2,unsigned width,unsigned picture,unsigned left,unsigned top,unsigned right,unsigned bottom){
         auto& m=kernel_.memory;
-        if(a.csc_matrix!=Avcodec::builtin_matrix)throw psprecomp::Error("Custom AVC CSC matrix is not modelled");
+        // Three rows (R, G, B) of signed 10-bit Y, Cb and Cr factors in 1/128, the luma offset, and 1. The XMB's player
+        // has BT.601, full-range BT.601 and BT.709.
+        const bool builtin=a.csc_matrix==Avcodec::builtin_matrix;std::array<int,11> matrix;
+        for(unsigned i=0;i<11;++i){matrix[i]=a.csc_matrix[2*i]|a.csc_matrix[2*i+1]<<8;if(i<9)matrix[i]=((matrix[i]&0x3ff)^0x200)-0x200;}
+        if(matrix[10]!=1)throw psprecomp::Error("AVC CSC matrix format is not modelled");
+        auto convert=[&](int luma,int cb,int cr){
+            if(builtin)return rgb_from_ycbcr(luma,cb,cr);
+            std::uint32_t color=0;
+            for(unsigned i=0;i<3;++i)color|=std::uint32_t(std::clamp((matrix[3*i]*(luma-matrix[9])+matrix[3*i+1]*(cb-128)+matrix[3*i+2]*(cr-128)+64)>>7,0,255))<<(8*i);
+            return color;
+        };
         if(a.csc_mode>3)throw psprecomp::Error("AVC CSC pixel mode is not modelled: "+std::to_string(a.csc_mode));
         if(rgb2||m.load32(picture+8))throw psprecomp::Error("Field AVC CSC output is not modelled");
         const unsigned rows=m.load32(picture)*16,columns=m.load32(picture+4)*16;
@@ -524,7 +688,7 @@ void MediaServices::register_avcodec() {
         for(unsigned y=top;y<bottom;++y)for(unsigned x=left;x<right&&x-left<width;++x){
             const auto [lb,lo]=planar_position(0,x,y,rows);const auto [cb,co]=planar_position(1,x/2,y/2,rows);
             // Observed: the CSC leaves alpha clear.
-            const auto value=pixel_from_rgb(rgb_from_ycbcr(planes[lb][lo],planes[cb][co],planes[cb][co+1]),format,false);
+            const auto value=pixel_from_rgb(convert(planes[lb][lo],planes[cb][co],planes[cb][co+1]),format,false);
             const auto at=rgb+((y-top)*width+(x-left))*bytes;
             if(bytes==4)m.device_store32(at,value);else m.device_store16(at,static_cast<std::uint16_t>(value));
         }

@@ -23,6 +23,18 @@ ControllerServices::ControllerServices(Kernel& kernel,HostWindow& window):kernel
         else if(mode==2){pass()|=mask;forced_|=mask;}
         kernel_.result(previous);
     });
+    // ctrl+0x1AA8: one bit per external input port whose buttons join the user's (ctrl+0x1100). It
+    // reads the mask only for a registered port (0xE467BEC8), which nothing here provides.
+    kernel.bind("sceCtrl_driver",0x6C86AF22,"sceCtrl_driver_6C86AF22",[this]{kernel_.result(0);});
+    // ctrl+0x1B60: 48-byte samples of a port. Port 0 is the console's own controls, without the
+    // extended values; ports 1 and 2 answer that nothing is registered.
+    kernel.bind("sceCtrl",0x5A36B1C2,"sceCtrlPeekBufferPositive2",[this]{
+        const auto port=kernel_.arg(0),address=kernel_.arg(1),count=kernel_.arg(2);
+        if(!count||count>64){kernel_.result(0x80000104);return;}
+        if(port>2){kernel_.result(0x800001fe);return;}
+        if((address&3)||!kernel_.memory.contains(address,count*48)){kernel_.result(0x80000023);return;}
+        kernel_.result(port?0x80000004:copy_latest(address,count,false,48));
+    });
     kernel.bind("sceCtrl",0x1F4011E6,"sceCtrlSetSamplingMode",[this]{const auto mode=kernel_.arg(0);if(mode>1){kernel_.result(0x80000107);return;}kernel_.result(mode_);mode_=mode;});
     kernel.bind("sceCtrl",0x6A2774F3,"sceCtrlSetSamplingCycle",[this]{const auto cycle=kernel_.arg(0);if(cycle&&(cycle<5555||cycle>20000)){kernel_.result(0x80000107);return;}kernel_.result(cycle_);cycle_=cycle;next_=kernel_.now()+cycle;vblank_=vblank_index(kernel_.now());});
     kernel.bind("sceCtrl",0xA7144800,"sceCtrlSetIdleCancelThreshold",[this]{
@@ -55,11 +67,12 @@ unsigned& ControllerServices::pass(){
     if(!pass_){const auto type=kernel_.application_type;pass_=type==0x100||type==0x110||type==0x300?0x3FFFFu:0x3F3F9u;}
     return *pass_;
 }
-unsigned ControllerServices::copy_latest(unsigned address,unsigned count,bool kernel) {
+unsigned ControllerServices::copy_latest(unsigned address,unsigned count,bool kernel,unsigned stride) {
     for(unsigned i=0;i<count;++i) {
         const auto& sample=samples_[samples_.size()-count+i];
-        const auto out=address+i*16;
-        kernel_.memory.zero(out,16);
+        const auto out=address+i*stride;
+        kernel_.memory.zero(out,stride);
+        if(stride==48)kernel_.memory.store16(out+10,0x8080);
         kernel_.memory.store32(out,sample.timestamp);
         kernel_.memory.store32(out+4,kernel?sample.raw:sample.state.buttons);
         kernel_.memory.store8(out+8,sample.state.x);

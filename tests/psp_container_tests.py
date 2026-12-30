@@ -1,5 +1,6 @@
 """Offline preparation refuses malformed/untrusted inputs without proprietary fixtures."""
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -533,6 +534,10 @@ class Containers(unittest.TestCase):
             hold(root / 'installed')
             psp.remove_tree(root / 'installed')
             self.assertFalse((root / 'installed').exists())
+            # A deleted file still open elsewhere leaves its folder "not empty" (WinError 145) until it is closed.
+            with patch.object(psp.shutil, 'rmtree', side_effect=[OSError(errno.ENOTEMPTY, 'held', None, 145), None]) as remove:
+                psp.remove_tree(root)
+            self.assertEqual(remove.call_count, 2)
             with patch.object(psp, 'ACCESS_WAIT', 0):
                 with psp.temporary_folder(dir=root) as folder:
                     timer = hold(folder)  # the folder stays behind, but the work done in it counts
@@ -558,6 +563,8 @@ class Containers(unittest.TestCase):
 
             def fake_run(command, **kw):
                 command = [str(c) for c in command]
+                if '--modules' in command:  # one field per line; the file goes away after the run
+                    command += Path(command[command.index('--modules') + 1]).read_text(encoding='utf-8').splitlines()
                 calls.append(command)
                 if reject_registration and Path(command[0]).stem == 'psp-aot-check':
                     raise ValueError('registration failed')

@@ -69,6 +69,12 @@ PspAotQuery open_native(const std::filesystem::path& path,void*& handle){
     return handle?reinterpret_cast<PspAotQuery>(dlsym(handle,"psp_aot_query")):nullptr;
 #endif
 }
+std::set<std::string> weak_libraries(const psprecomp::GuestMemory& memory,const psprecomp::PspModuleInfo& info){
+    std::set<std::string> weak;
+    for(auto entry=info.stub_top;entry<info.stub_end;entry+=std::max(memory.load8(entry+8)*4u,20u))
+        if(memory.load16(entry+6)&8)weak.insert(memory.read_c_string(memory.load32(entry),256));
+    return weak;
+}
 }
 
 unsigned AotModules::load(const AotArtifact& a,bool main){
@@ -103,9 +109,19 @@ unsigned AotModules::load(const AotArtifact& a,bool main){
         }
     }else{
         if(a.base+size>(a.base<0x08400000?0x08400000u:0x08800000u))throw Error("PRX crosses partition");
-        for(auto [uid,range]:kernel.prx_blocks_)if(a.base<range.first+range.second&&range.first<a.base+size)
-            throw Error("PRX "+psprecomp::hex32(a.base)+" overlaps firmware allocation "+
-                        psprecomp::hex32(range.first)+" size="+psprecomp::hex32(range.second));
+        for(auto [uid,range]:kernel.prx_blocks_)if(a.base<range.first+range.second&&range.first<a.base+size){
+            // As above, name the free blocks of this partition.
+            std::map<unsigned,unsigned> used;for(const auto& [other,block]:kernel.prx_blocks_)used.insert(block);
+            std::string blocks;unsigned at=a.base&~0x3fffffu;const unsigned top=at+0x400000;
+            used.emplace(top,0);
+            for(const auto& [start,bytes]:used){
+                if(start<at||start>top)continue;
+                if(start-at>=size)blocks+=" "+psprecomp::hex32(at)+"+"+psprecomp::hex32(start-at);
+                at=start+bytes;
+            }
+            throw Error("PRX "+psprecomp::hex32(a.base)+"+"+psprecomp::hex32(size)+" overlaps firmware allocation "+
+                        psprecomp::hex32(range.first)+"+"+psprecomp::hex32(range.second)+"; free:"+blocks);
+        }
     }
     const auto id=kernel.new_uid();
     if(!id||id>=0x80000000||images.contains(id))throw Error("PRX generation exhausted");
@@ -137,54 +153,45 @@ unsigned AotModules::load(const AotArtifact& a,bool main){
         // as the loader sets it from the relocated module information.
         if(main)kernel.gp_=info->gp;
         image.attributes=info->attributes;
+        image.version=static_cast<unsigned short>(info->minor_version|info->major_version<<8);
+        for(const auto& s:elf.segments())if(s.type==1&&s.memory_size&&image.segments.size()<4)
+            image.segments.emplace_back(a.base+s.vaddr,s.memory_size);
         image.exports=prx_functions(memory,*info);
         image.imports=elf.scan_imports(memory,*info);
         image.variables=prx_functions(memory,*info,true);
         for(const auto& v:image.variables)if(v.address-a.base>=size)throw Error("External PRX variable");
         const auto operands=elf.variable_operands(memory,*info,a.base);
-        using Symbol=std::pair<std::string,unsigned>;
-        std::map<Symbol,std::vector<const psprecomp::PspVariableOperand*>> variables;
-        for(const auto& ref:operands)variables[{ref.library,ref.nid}].push_back(&ref);
-        for(const auto& [symbol,refs]:variables){
-            const auto& [library,nid]=symbol;
-            unsigned target=0;
-            for(const auto& [provider,other]:images)for(const auto& v:other.variables){
-                if(v.library.empty()||v.library!=library||v.nid!=nid)continue;
-                if(target)throw Error("Ambiguous PRX variable "+library);
-                image.providers.insert(provider);
-                target=v.address;
-            }
-            if(!target)throw Error("Unresolved PRX variable "+library+" "+psprecomp::hex32(nid));
-            // Signed LO16 offsets can carry into the matching LUI. Reject
-            // ambiguous split addends instead of guessing a pairing.
-            std::optional<unsigned> high;
-            for(const auto* ref:refs)if(ref->kind==6){
-                const auto offset=static_cast<std::int16_t>(memory.load16(ref->site));
-                const auto part=(target+offset+0x8000u)>>16;
-                if(high&&*high!=part)throw Error("Ambiguous PRX variable carry");
-                high=part;
-            }
-            if(!high)throw Error("Unpaired PRX HI16 variable");
-            for(const auto* ref:refs){
-                const auto value=memory.load16(ref->site)+(ref->kind==5?*high:target);
-                memory.store16(ref->site,static_cast<std::uint16_t>(value));
-            }
+        image.weak=weak_libraries(memory,*info);
+        for(const auto& ref:operands){
+            auto symbol=std::find_if(image.imported.begin(),image.imported.end(),[&](const auto& v){return v.library==ref.library&&v.nid==ref.nid;});
+            if(symbol==image.imported.end())symbol=image.imported.insert(symbol,{ref.library,ref.nid,{},0});
+            symbol->sites.push_back({ref.site,ref.kind,ref.kind==2?memory.load32(ref.site):memory.load16(ref.site)});
         }
+        bind_variables(image);
+        for(const auto& v:image.imported)if(!v.provider&&!image.weak.contains(v.library))
+            throw Error("Unresolved PRX variable "+v.library+" "+psprecomp::hex32(v.nid));
         for(const auto& f:image.exports)if(f.address-a.base>=size)throw Error("External PRX export");
         for(const auto& i:image.imports)if(i.stub_address-a.base>=size)throw Error("External PRX stub");
         memory.dcache_range(a.base,size,true,true);
         const auto program=psprecomp::analyze_program(elf,memory,a.base);
         image.guards.reserve(program.executable_ranges.size());
-        for(const auto& r:program.executable_ranges){
+        // A firmware text segment ends in constant data that starts with the module information. The hardware does not
+        // protect it and the browser fills tables there, so the guard ends at the last code before it.
+        const bool code_first=!main&&std::ranges::all_of(image.imports,[&](const auto& i){return i.stub_address<info->address;})&&
+            std::ranges::all_of(image.exports,[&](const auto& f){return f.address<info->address;});
+        for(auto r:program.executable_ranges){
             if(r.start<a.base||r.end<=r.start||r.end-a.base>size)throw Error("Invalid PRX executable range");
+            if(code_first&&info->address>r.start&&info->address<r.end)r.end=info->address;
             memory.protect_executable(r.start,r.end-r.start);
             image.guards.emplace_back(r.start,r.end-r.start);
         }
         kernel.machine.attach_module(a.base,size,api->install);
         attached=true;
         if(image.entry&&!kernel.machine.has_function(image.entry))throw Error("Missing AOT entry");
+        for(auto& [other,waiting]:images)if(other!=id)bind_variables(waiting);
         return id;
     }catch(...){
+        release_variables(id);
         if(attached)kernel.machine.detach_module(a.base,size);
         for(auto [address,length]:image.guards)kernel.memory.unprotect_executable(address,length);
         if(reserved){kernel.prx_blocks_.erase(image.block);kernel.memory.dcache_range(a.base,size,false,true);if(user)kernel.release(a.base,size);}
@@ -192,6 +199,44 @@ unsigned AotModules::load(const AotArtifact& a,bool main){
         images.erase(id);
         throw;
     }
+}
+void AotModules::bind_variables(Image& image){
+    for(auto& v:image.imported){
+        if(v.provider)continue;
+        unsigned target=0;
+        for(const auto& [provider,other]:images)for(const auto& e:other.variables){
+            if(e.library.empty()||e.library!=v.library||e.nid!=v.nid)continue;
+            if(target)throw Error("Ambiguous PRX variable "+v.library);
+            v.provider=provider;target=e.address;
+        }
+        if(target)write_variable(image,v,target);
+    }
+}
+void AotModules::release_variables(unsigned provider){
+    for(auto& [id,image]:images)for(auto& v:image.imported)if(id!=provider&&v.provider==provider){
+        v.provider=0;write_variable(image,v,{});
+    }
+}
+// Adds the variable's address to the original operands, or restores them without one.
+void AotModules::write_variable(const Image& image,const Variable& v,std::optional<unsigned> target){
+    auto& memory=kernel.memory;
+    // Signed LO16 offsets can carry into the matching LUI. Reject
+    // ambiguous split addends instead of guessing a pairing.
+    std::optional<unsigned> high;
+    for(const auto& s:v.sites)if(target&&s.kind==6){
+        const auto part=(*target+static_cast<std::int16_t>(s.original)+0x8000u)>>16;
+        if(high&&*high!=part)throw Error("Ambiguous PRX variable carry");
+        high=part;
+    }
+    if(target&&!high&&std::any_of(v.sites.begin(),v.sites.end(),[](const auto& s){return s.kind!=2;}))throw Error("Unpaired PRX HI16 variable");
+    for(auto [address,length]:image.guards)memory.unprotect_executable(address,length);
+    for(const auto& s:v.sites){
+        const auto value=s.original+(target?s.kind==5?*high:*target:0);
+        if(s.kind==2)memory.store32(s.address,value);
+        else memory.store16(s.address,static_cast<std::uint16_t>(value));
+        memory.dcache_range(s.address&~63u,64,true,true);
+    }
+    for(auto [address,length]:image.guards)memory.protect_executable(address,length);
 }
 unsigned AotModules::entry(unsigned id) const{return images.at(id).entry;}
 unsigned AotModules::code_address(unsigned id) const{
@@ -311,7 +356,40 @@ unsigned partition(unsigned address){
     return address<0x08400000?1:address<0x08800000?5:2;
 }
 }
-void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,std::map<std::string,AotArtifact> files,
+namespace {
+unsigned image_size(const std::filesystem::path& path){
+    unsigned size=0;
+    const auto elf=psprecomp::Elf32Image::from_file(path);
+    for(const auto& s:elf.segments())if(s.type==1)size=std::max(size,s.vaddr+s.memory_size);
+    return size;
+}
+}
+bool AotModules::out_of_memory(const std::string& path,unsigned requested) const{
+    const auto it=firmware.find(path);
+    if(it==firmware.end()||requested!=2)return false;
+    const auto size=(image_size(it->second.image)+255)&~255u;
+    return std::none_of(kernel.free_.begin(),kernel.free_.end(),[&](const auto& block){return block.second>=size;});
+}
+const AotArtifact* AotModules::prepared(const std::string& path,unsigned requested) const{
+    const AotArtifact* first=nullptr;
+    const auto [begin,end]=firmware.equal_range(path);
+    for(auto it=begin;it!=end;++it){
+        const auto& a=it->second;
+        if(requested&&partition(a.base)!=requested)continue;
+        if(!first)first=&a;
+        const auto size=image_size(a.image);
+        bool available;
+        if(partition(a.base)==2){
+            const auto block=kernel.free_.upper_bound(a.base);
+            available=block!=kernel.free_.begin()&&std::uint64_t(a.base)+size<=std::uint64_t(std::prev(block)->first)+std::prev(block)->second;
+        }else available=std::none_of(kernel.prx_blocks_.begin(),kernel.prx_blocks_.end(),[&](const auto& block){
+            return a.base<block.second.first+block.second.second&&block.second.first<a.base+size;
+        });
+        if(available)return &a;
+    }
+    return first;
+}
+void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,std::multimap<std::string,AotArtifact> files,
                                std::function<std::string(std::string_view)> disc_digest,
                                std::function<void()> savedata_probe){
     firmware=std::move(files);
@@ -331,18 +409,54 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
         // chkreg+0x20C verifies the IdStorage certificate (key 0x100, 0xB8 bytes from +0x38) with KIRK 0x12,
         // whose verification key is built into the KIRK; psp-native carries none, so the call stops.
         if(kernel.arg(4)==0x12)kernel.machine.stop("KIRK 0x12 certificate verification needs the KIRK's built-in key material");
-        else kernel.machine.stop("KIRK caller outside savedata firmware");
+        // memab+0x2B34 asks for the same random scalar as the savedata library.
+        else if(kernel.arg(4)==0x0e)devices.savedata_kirk();
+        else kernel.machine.stop("KIRK caller outside savedata firmware, command "+psprecomp::hex32(kernel.arg(4)));
     });
     kernel.bind("ModuleMgrForKernel",0xD86DD11B,"sceKernelSearchModuleByName",[this]{
         const auto name=kernel.memory.read_c_string(kernel.arg(0),32);
         for(const auto& [uid,image]:images)if(image.name==name){kernel.result(uid);return;}
         kernel.result(0x8002012e); // Search returns a UID or UNKNOWN_MODULE.
     });
+    // modulemgr+0x4628: the gp of the module that holds an address.
+    kernel.bind("ModuleMgrForUser",0xD2FBC957,"sceKernelGetModuleGPByAddress",[this]{
+        const auto address=kernel.arg(0),out=kernel.arg(1);
+        if(!out||!kernel.memory.contains(out,4)){kernel.result(0x800200d3);return;}
+        for(const auto& [uid,image]:images)if(address-image.base<image.size){
+            kernel.memory.store32(out,image.gp);kernel.result(0);return;
+        }
+        kernel.result(0x8002012e);
+    });
+    // modulemgr+0x4270. The text, data and bss sizes come from the encrypted container's header, which a
+    // decrypted module no longer has, so they read as 0.
+    kernel.bind("ModuleMgrForKernel",0x22BDBEFF,"sceKernelQueryModuleInfo",[this]{
+        if(kernel.in_interrupt()){kernel.result(0x80020064);return;}
+        auto& memory=kernel.memory;const auto out=kernel.arg(1);
+        if(!out||!memory.contains(out,96)){kernel.result(0x800200d3);return;}
+        const auto size=memory.load32(out);
+        if(size!=96&&size!=64){kernel.result(0x800201bc);return;}
+        const auto it=images.find(kernel.arg(0));
+        if(it==images.end()){kernel.result(0x8002012e);return;}
+        const auto& image=it->second;
+        memory.store8(out+4,static_cast<std::uint8_t>(image.segments.size()));
+        for(unsigned i=0;i<4;++i){
+            const auto segment=i<image.segments.size()?image.segments[i]:std::pair<unsigned,unsigned>{};
+            memory.store32(out+8+4*i,segment.first);memory.store32(out+24+4*i,segment.second);
+        }
+        memory.store32(out+40,image.entry);memory.store32(out+44,image.gp);memory.store32(out+48,image.base);
+        for(const auto field:{52u,56u,60u})memory.store32(out+field,0);
+        if(size==96){
+            memory.store16(out+64,image.attributes&0x1fff);memory.store16(out+66,image.version);
+            for(unsigned i=0;i<28;++i)memory.store8(out+68+i,i<image.name.size()&&i<27?static_cast<std::uint8_t>(image.name[i]):0);
+        }
+        kernel.result(0);
+    });
     kernel.bind("ModuleMgrForKernel",0x939E4270,"sceKernelLoadModule",[this]{
         const auto path=kernel.memory.read_c_string(kernel.arg(0),1024);
         const auto option=kernel.arg(2);
-        auto it=firmware.find(path);
-        if(it==firmware.end()){
+        const auto* found=prepared(path,option&&kernel.memory.contains(option,20)?kernel.memory.load32(option+4):0);
+        if(kernel.memory.contains(option,20)&&out_of_memory(path,kernel.memory.load32(option+4))){kernel.result(0x80020190);return;}
+        if(!found){
             // Name the requested partition and placement so an offline base can be chosen.
             std::string request=" (";
             if(kernel.memory.contains(option,20))
@@ -352,12 +466,17 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
             request+=")";
             throw Error("No verified offline PRX for "+path+request);
         }
-        const auto& artifact=it->second;
+        const auto& artifact=*found;
         const auto part=partition(artifact.base);
+        // Partition 0 is the default: 1 for a kernel driver, 2 for a user module.
+        auto mpid=[&](unsigned at){const auto id=kernel.memory.load32(option+at);return id==0||id==part;};
         if(kernel.arg(1)||!kernel.memory.contains(option,20)||kernel.memory.load32(option)!=20||
-           kernel.memory.load32(option+4)!=part||kernel.memory.load32(option+8)!=part||
+           !mpid(4)||!mpid(8)||
            kernel.memory.load8(option+16)!=0||kernel.memory.load8(option+17)!=1)
-            throw Error("Unsupported firmware load options for "+path);
+            throw Error("Unsupported firmware load options for "+path+(option&&kernel.memory.contains(option,20)?
+                " option="+psprecomp::hex32(kernel.memory.load32(option))+","+psprecomp::hex32(kernel.memory.load32(option+4))+","+
+                psprecomp::hex32(kernel.memory.load32(option+8))+","+psprecomp::hex32(kernel.memory.load32(option+12))+","+
+                psprecomp::hex32(kernel.memory.load32(option+16)):" option=none"));
         if(part==5&&!kernel.volatile_locked)throw Error("Volatile PRX without memory lock");
         pending=[this,artifact,path]{
             const auto id=load(artifact);
@@ -375,26 +494,29 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
         if(kernel.user_level()!=4){kernel.result(0x80020149);return;}
         const auto path=kernel.memory.read_c_string(kernel.arg(0),1024);
         const auto option=kernel.arg(2);
-        auto it=firmware.find(path);
-        if(it==firmware.end()){
+        const bool options=option&&kernel.memory.contains(option,20);
+        const auto* found=prepared(path,options?kernel.memory.load32(option+4):0);
+        if(kernel.memory.contains(option,20)&&out_of_memory(path,kernel.memory.load32(option+4))){kernel.result(0x80020190);return;}
+        if(!found){
             // Name the requested placement and the free user blocks so an offline base can be chosen.
             std::string blocks;
             for(const auto& [start,bytes]:kernel.free_)blocks+=" "+psprecomp::hex32(start)+"+"+psprecomp::hex32(bytes);
-            const bool high=option&&kernel.memory.contains(option,20)&&kernel.memory.load8(option+16);
-            throw Error("No verified offline PRX for "+path+" ("+(high?"high":"low")+" placement; free:"+blocks+")");
+            throw Error("No verified offline PRX for "+path+" ("+(options&&kernel.memory.load8(option+16)?"high":"low")+" placement in partition "+
+                        std::to_string(options?kernel.memory.load32(option+4):0)+"; free:"+blocks+")");
         }
-        const auto& artifact=it->second;
+        const auto& artifact=*found;
         const auto part=partition(artifact.base);
-        // Partition ids may be 0 (the VSH default, partition 2). The low/high position
-        // is the allocator's placement; an AOT image always occupies its prepared base.
+        // Partition ids may be 0 (the default: partition 2 for a user module, 1 for a kernel driver). The low/high
+        // position is the allocator's placement; an AOT image always occupies its prepared base.
         auto mpid=[&](unsigned at){const auto id=kernel.memory.load32(option+at);return id==0||id==part;};
-        if(part!=2||kernel.arg(1)||(option&&(!kernel.memory.contains(option,20)||kernel.memory.load32(option)!=20||
+        if(kernel.arg(1)||(option&&(!kernel.memory.contains(option,20)||kernel.memory.load32(option)!=20||
            !mpid(4)||!mpid(8)||kernel.memory.load32(option+12)||
            kernel.memory.load8(option+16)>1||kernel.memory.load8(option+17)!=1)))
             throw Error("Unsupported VSH load options for "+path+(option&&kernel.memory.contains(option,20)?
                 " option="+psprecomp::hex32(kernel.memory.load32(option))+","+psprecomp::hex32(kernel.memory.load32(option+4))+","+
                 psprecomp::hex32(kernel.memory.load32(option+8))+","+psprecomp::hex32(kernel.memory.load32(option+12))+","+
                 psprecomp::hex32(kernel.memory.load32(option+16)):std::string()));
+        if(part==5&&!kernel.volatile_locked)throw Error("Volatile PRX without memory lock");
         pending=[this,artifact]{
             const auto id=load(artifact);
             try{link();}catch(...){retire(id);throw;}
@@ -413,9 +535,10 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
     auto transition=[this](bool starting){
         const auto id=kernel.arg(0),status=kernel.arg(3),opts=kernel.arg(4);
         if(!images.contains(id)){kernel.result(0x8002012e);return;}
+        // Without options the module's own start thread parameters apply.
         if((status&&((status&3)||!kernel.memory.contains(status,4)))||
-           !kernel.memory.contains(opts,20)||kernel.memory.load32(opts)!=20||
-           (kernel.memory.load32(opts+4)&&kernel.memory.load32(opts+4)!=partition(images.at(id).base)))
+           (opts&&(!kernel.memory.contains(opts,20)||kernel.memory.load32(opts)!=20||
+           (kernel.memory.load32(opts+4)&&kernel.memory.load32(opts+4)!=partition(images.at(id).base)))))
             throw Error("Unsupported firmware start/stop options");
         if(!kernel.interrupts_enabled||!kernel.dispatch_enabled()){kernel.result(0x800201a7);return;}
         if(auto& image=images.at(id);!has_lifecycle(id,starting)){
@@ -425,8 +548,9 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
             std::cout<<(starting?"Started PRX ":"Stopped PRX ")<<image.name<<" (no lifecycle export)\n";
             kernel.result(starting?id:0u);return;
         }
-        begin(id,starting,kernel.memory.load32(opts+12),kernel.memory.load32(opts+8),
-              kernel.memory.load32(opts+16),kernel.arg(1),kernel.arg(2));
+        const auto own=start_thread(id);
+        begin(id,starting,opts?kernel.memory.load32(opts+12):own.priority,opts?kernel.memory.load32(opts+8):own.stack_size,
+              opts?kernel.memory.load32(opts+16):own.attributes,kernel.arg(1),kernel.arg(2));
         kernel.wait_device([this,id,status,starting]()->std::optional<unsigned>{
             auto result=finish(id);
             if(!result)return {};
@@ -438,15 +562,9 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
     };
     kernel.bind("ModuleMgrForKernel",0x3FF74DF1,"sceKernelStartModule",[transition]{transition(true);});
     kernel.bind("ModuleMgrForKernel",0xE5D6087B,"sceKernelStopModule",[transition]{transition(false);});
-    auto user_allowed=[this]{
-        auto it=images.find(kernel.arg(0));
-        if(it==images.end()){kernel.result(0x8002012e);return false;}
-        if(partition(it->second.base)==1){kernel.result(0x800200d1);return false;}
-        return true;
-    };
+    // modulemgr exports these to user modules at the same code addresses, for kernel drivers too.
     services.bind_disc(std::move(disc_digest),
-        [user_allowed,transition](bool start){if(user_allowed())transition(start);},
-        [user_allowed,unload_module]{if(user_allowed())unload_module();});
+        transition,unload_module);
 }
 bool AotModules::service_request(){
     if(!pending||kernel.machine.stop_reason()!=boundary)return false;
@@ -515,6 +633,11 @@ bool AotModules::transition_done(unsigned id) const{
     const auto t=kernel.threads_.find(image.thread);
     return t!=kernel.threads_.end()&&t->second.state==Kernel::State::Dead;
 }
+std::set<std::string> AotModules::waiting(unsigned id) const{
+    std::set<std::string> libraries;
+    for(const auto& v:images.at(id).imported)if(!v.provider)libraries.insert(v.library);
+    return libraries;
+}
 std::set<std::pair<std::string,unsigned>> AotModules::unresolved() const{
     std::set<std::pair<std::string,unsigned>> missing;
     for(const auto& [id,image]:images)for(const auto& imp:image.imports)
@@ -534,9 +657,14 @@ unsigned AotModules::resolve(std::string_view library,unsigned nid) const{
 unsigned AotModules::link(){
     std::map<unsigned,unsigned> targets;
     for(const auto& [id,image]:images)for(const auto& imp:image.imports){
-        if(image.main&&main_hle_libraries.contains(imp.library))continue;
+        if(image.main&&main_hle_libraries.contains(imp.library)&&!main_firmware_nids.contains(imp.nid))continue;
         const auto address=resolve(imp.library,imp.nid);
-        if(!address)continue; // The generated stub invokes shared HLE or stops on the missing NID.
+        if(!address){
+            // The generated stub invokes shared HLE or stops on the missing NID; one whose
+            // provider was unloaded waits for the next, as a library that is not yet linked.
+            if(kernel.prx_targets_.contains(imp.stub_address))targets.emplace(imp.stub_address,0);
+            continue;
+        }
         if(!kernel.machine.has_function(address))throw Error("Untranslated PRX export "+imp.library+" "+psprecomp::hex32(imp.nid));
         targets.emplace(imp.stub_address,address);
     }
@@ -546,15 +674,22 @@ unsigned AotModules::link(){
 }
 void AotModules::unload(unsigned id){
     const auto& image=images.at(id);
-    for(const auto& [consumer,other]:images)if(consumer!=id&&other.providers.contains(id))
-        throw Error("PRX variable still imported");
+    // loadcore+0x1000: only clients without attribute 8 keep a library resident; the others wait again.
+    for(const auto& [consumer,other]:images)for(const auto& v:other.imported)
+        if(consumer!=id&&v.provider==id&&!other.weak.contains(v.library))throw Error("PRX variable still imported");
     if(image.thread||image.started)throw Error("PRX must stop before unload");
     const auto inside=[&](unsigned pc){return kernel.memory.canonical(pc)-image.base<image.size;};
-    for(auto [stub,pc]:kernel.prx_targets_)if(!inside(stub)&&inside(pc))throw Error("PRX still imported");
+    for(const auto& [consumer,other]:images)if(consumer!=id)for(const auto& imp:other.imports){
+        const auto linked=kernel.prx_targets_.find(imp.stub_address);
+        if(linked!=kernel.prx_targets_.end()&&inside(linked->second)&&!other.weak.contains(imp.library))throw Error("PRX still imported");
+    }
     auto busy=[&](const auto& cpu){return inside(cpu.pc)||inside(cpu.gpr[31]);};
     if(busy(kernel.machine.cpu()))throw Error("PRX still executing");
-    for(const auto& [uid,t]:kernel.threads_)if(t.state!=Kernel::State::Dead){
-        if(inside(t.entry)||busy(t.cpu))throw Error("PRX has live threads");
+    // A thread that was created but never started holds no code: starting it later stops at its missing entry.
+    for(const auto& [uid,t]:kernel.threads_)if(t.state!=Kernel::State::Dead&&t.state!=Kernel::State::Dormant){
+        // The running thread's saved context is from its last switch; its live registers were checked above.
+        if(inside(t.entry)||(uid!=kernel.current_&&busy(t.cpu)))throw Error("PRX "+image.name+" has a live thread: "+t.name+" "+psprecomp::hex32(uid)+
+            " pc="+psprecomp::hex32(t.cpu.pc)+" ra="+psprecomp::hex32(t.cpu.gpr[31])+" wait="+std::to_string(int(t.wait)));
         for(const auto& frame:t.returns)if(busy(frame.cpu))throw Error("PRX has pending returns");
     }
     for(const auto& [uid,cb]:kernel.callbacks_)if(inside(cb.entry))throw Error("PRX has callbacks");
@@ -565,6 +700,8 @@ void AotModules::unload(unsigned id){
 }
 void AotModules::retire(unsigned id){
     const auto& image=images.at(id);
+    release_variables(id);
+    for(auto& [stub,pc]:kernel.prx_targets_)if(kernel.memory.canonical(pc)-image.base<image.size)pc=0;
     kernel.machine.detach_module(image.base,image.size);
     for(const auto& imp:image.imports)kernel.prx_targets_.erase(imp.stub_address);
     for(auto [address,length]:image.guards)kernel.memory.unprotect_executable(address,length);

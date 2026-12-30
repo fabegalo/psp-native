@@ -214,6 +214,11 @@ prepares each original at a specified guest base. `check-prx` rechecks the
 cache without compiling. `--vsh-set FLASH0` names the 6.61 01g VSH module set
 and bases (`VSH_661_01G`). With `check-prx --start-vsh` it boots them in btcnf
 order, runs the queued init callbacks and hands control to the original VSH threads.
+The set also holds the plugins, drivers and libraries that the firmware loads as the
+user opens items. A path may be prepared at several bases: the load takes the first
+free one in the requested partition, and any other placement stops with the free
+blocks named. Imports with library attribute 8 follow loadcore: they link when a
+module registers the library and wait again once it is unloaded.
 Its flash1 and ms0 are disposable unless `--console-state` keeps them in the
 local console state, so a registry the firmware wrote persists to the next boot.
 vshmain reads `index_<model>.dat` through mesg_led's sceResmgr_9DC14891, a
@@ -315,7 +320,8 @@ preparation decrypted. That module was prepared once as a relocatable AOT librar
 0x08804000 (`prepare-prx --vsh-set --umd`) and is mapped as the kernel's main module;
 no launch compiles anything. Before the game starts, the game-mode pspbtcnf entries
 (mode bit 0x2) that have original code here start from their prepared libraries:
-registry and `impose_01g`, which owns the HOME screen, its volume bar, clock and
+registry, utility (savedata dialogs, and the language, buttons, clock format and time
+zone chosen in the XMB settings) and `impose_01g`, which owns the HOME screen, its volume bar, clock and
 battery status (flash0:/kd/resource/impose.rsc); their init callbacks run as in the
 VSH boot. HOME reaches impose through ctrl's special-button callback; impose
 intercepts the buttons from the game (ctrl+0x1E70 gives kernel callers the unmasked
@@ -331,6 +337,9 @@ as chunk 0 (loadexec+0xB68) reaches vshmain in init's form (init+0xA8C: the bloc
 size in word 0, 0x20 in word 1, words 5 and 6 cleared), so vshmain+0xF5F0 accepts it
 and restores the XMB position it saved before LoadExec instead of starting the
 inserted disc again; the registry's UMD Auto-Start applies to power on only.
+sceKernelExitVSHVSH (0x08F7166C, Restore Default Settings) reboots the VSH the same way.
+Formatting `fatms0:` moves the host `ms0` folder to `ms0.before-format-N` beside it and
+starts an empty one, so the player's files survive the XMB command.
 `PSP_NATIVE_TRACE_ALL_HLE` logs every HLE call with its first arguments, caller
 and result for firmware bring-up. For the savedata probe, supply `utility.prx` first,
 additional `--prx BASE PATH` pairs from the same F0, `--guest` with the
@@ -514,13 +523,21 @@ needed to restore output order. Both adapters return a picture as soon as output
 Media Foundation returns the same pictures about twelve access units later, and not after the
 same unit on every run. The alternatives were OpenH264 (no B slices) and a packaged FFmpeg.
 
+A4 extended on 2026-12-29: MP3 and AAC-LC use one decoder each on every host, compiled from pinned
+sources in `third_party`: minimp3 (CC0, scalar code) and the integer AAC decoder of Android 4.0.4
+(Apache-2.0) without its band replication and parametric stereo, whose doubled output (context +0x2D)
+stops. ATRAC3 frames of sceAudiocodec use the ATRAC DLL. The alternatives were each system's codec
+(Media Foundation, AudioToolbox, FFmpeg): three adapters with different delays to test apart.
+
 A4 extended on 2026-12-14: the avcodec.prx boundary (sceVideocodec, sceAudiocodec,
 sceMpegbase) is low-level HLE in MediaServices, so original callers such as
 mpeg_vsh.prx run via AOT above it. The CPU half follows the 6.61 avcodec and
 me_wrapper code: argument and k1 checks, cache maintenance, the busy-type mask
 and error tables. ME memory comes from one shared model of the meimg heap
 (first fit from 0x18EA80, 16-byte headers), reset only by a non-shared
-sceMeBootStart and on AVCODEC load/unload. Values the ME firmware computes and
+sceMeBootStart and on AVCODEC load/unload; the XMB's video player boots me_blimg
+(heap at 0x127D80) or, for pictures wider than 480, me_sdimg (heap in main memory at
+0x08387900, all eDRAM for pictures). Values the ME firmware computes and
 that are not derived (decoder eDRAM need, version, CheckNeedMem sizes, timings,
 plane layout) are observed hardware results from the PPSSPP behaviour reference;
 unmodelled codecs, modes and services stop. Each decoded picture's planes follow

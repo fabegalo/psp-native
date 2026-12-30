@@ -65,6 +65,19 @@ static void firmware_relocations(psprecomp::GuestMemory& memory) {
     memory.store32(base+0x44,0xac43fffcu);
     const auto stores=image.variable_operands(memory,*module,base);
     require(stores.size()==2&&stores[1].kind==6&&stores[1].site==base+0x44);
+    // Every load and store with a signed offset takes a LO16; other loads (LWL) do not.
+    for(const unsigned op:{32u,33u,35u,36u,37u,40u,41u,43u,49u,57u}){
+        memory.store32(base+0x44,op<<26|0x00430000u);
+        require(image.variable_operands(memory,*module,base).size()==2);
+    }
+    // Initialized data holds the whole address of an imported variable.
+    memory.store32(base+0x234,(2u<<26)|((base+0x48)>>2));
+    const auto pointer=image.variable_operands(memory,*module,base);
+    require(pointer.size()==2&&pointer[1].kind==2&&pointer[1].site==base+0x48);
+    memory.store32(base+0x234,(6u<<26)|((base+0x44)>>2));
+    // A library imported only for its variables has no function table.
+    memory.store32(base+0x208,0x106);memory.store32(base+0x20c,0);
+    require(image.scan_imports(memory,*module).empty());
     memory.store32(base+0x44,0x34430004u); // ORI does not sign-extend.
     bool unsupported=false;
     try{(void)image.variable_operands(memory,*module,base);}catch(const psprecomp::Error&){unsupported=true;}
@@ -477,6 +490,26 @@ int main(int argc,char** argv) {
                 require(back()==0);
                 tick(738944ull*86400*1000000+1);require(call("sceRtc",0x7ED29E40,{area,area+16})==0&&back()==738944ull*86400*1000000+1);
                 tick(stamp);require(call("sceRtc",0x7ED29E40,{area,area+16})==0&&back()==stamp);
+                {   // Seconds since 1970, 100 ns units since 1601 and FAT time, with the firmware's limits.
+                    const auto unix_time=unsigned(stamp/1000000-62135596800ull);const auto out=area+24;
+                    require(call("sceRtc",0x27C4594C,{area,out})==0&&memory.load32(out)==unix_time);
+                    require(call("sceRtc",0xE1C93E47,{area,out})==0&&memory.load32(out)==unix_time&&memory.load32(out+4)==0);
+                    require(call("sceRtc",0xE1C93E47,{area,0})==0&&call("sceRtc",0xE1C93E47,{area,0x88000000})==0x80000023);
+                    require(call("sceRtc",0xCF561893,{area,out})==0&&(memory.load32(out)|std::uint64_t(memory.load32(out+4))<<32)==stamp*10-504911232000000000ull);
+                    require(call("sceRtc",0x36075567,{area,out})==0&&memory.load32(out)==((46u<<25)|(12u<<21)|(14u<<16)|(13u<<11)|(45u<<5)|15u));
+                    memory.store32(area+12,0);
+                    require(call("sceRtc",0x3A807CC8,{area+32,unix_time})==0&&call("sceRtc",0x1909C99B,{area+48,0,unix_time,0})==0);
+                    for(unsigned i=0;i<16;i+=4)require(memory.load32(area+32+i)==memory.load32(area+i)&&memory.load32(area+48+i)==memory.load32(area+i));
+                    memory.store16(area,1969);require(call("sceRtc",0x27C4594C,{area,out})==0x800001fe&&memory.load32(out)==0);
+                    require(call("sceRtc",0x36075567,{area,out})==UINT32_MAX&&memory.load32(out)==0);
+                    memory.store16(area,2108);require(call("sceRtc",0x27C4594C,{area,out})==0x800001fe&&memory.load32(out)==0x7fffffff);
+                    require(call("sceRtc",0x36075567,{area,out})==UINT32_MAX&&memory.load32(out)==0xff9fbf7d);
+                    memory.store16(area,0);require(call("sceRtc",0x6FF40ACC,{area,out})==0x800001fe);
+                    tick(stamp);require(call("sceRtc",0x7ED29E40,{area,area+16})==0);
+                    memory.store16(area+2,13);require(call("sceRtc",0x6FF40ACC,{area,out})==0);  // the month is clamped to December
+                    require((memory.load32(out)|std::uint64_t(memory.load32(out+4))<<32)==stamp);
+                    memory.store16(area+2,12);
+                }
                 require(call("sceRtc",0x6FF40ACC,{0x88000000,area+24})==0x80000023);
                 require(call("sceRtc",0x7ED29E40,{0x88000000,area+16})==0x80000023);
                 // The firmware's sceRtcSetConf zone (-180) plus daylight saving (+60) minutes.
@@ -530,7 +563,7 @@ int main(int argc,char** argv) {
             require(call("Kernel_Library",0x15B6446B,{area,4})==0x800201ce);
             require(call("Kernel_Library",0x15B6446B,{area,3})==0&&!memory.load32(area+4));
             require(call("ThreadManForUser",0x60107536,{area})==0);
-            require(call("Kernel_Library",0xDC692EE3,{area,1})==0x800201ca);
+            require(call("Kernel_Library",0x37431849,{area,1})==0x800201ca&&call("Kernel_Library",0xDC692EE3,{area,1})==0x800201c4);
             for(unsigned handler:{area,area+64}){
                 memory.store32(handler,64);
                 memory.store32(handler+12,0x08804000);
@@ -635,6 +668,21 @@ int main(int argc,char** argv) {
             require(call(me,0x5DFF5C50,{1})==0x80010002&&call(me,0x5DFF5C50,{3})==0);
             std::filesystem::remove(flash/"kd"/"resource"/"meimg.img");
             require(call(me,0x5DFF5C50,{2})==0&&call(me,0x5DFF5C50,{3})==0&&call(me,0x5DFF5C50,{4})==0x80010002);
+            {   // me_sdimg's list is in main memory and me_blimg keeps its own; meimg's returns with it.
+                constexpr unsigned context=0x089A0000;
+                std::ofstream(flash/"kd"/"resource"/"me_blimg.img")<<'x';std::ofstream(flash/"kd"/"resource"/"meimg.img")<<'x';
+                std::ofstream(flash/"kd"/"resource"/"me_sdimg.img")<<'x';
+                for(const auto [mode,first]:{std::pair{4u,0x127d90u},{1u,0x08387910u},{3u,0x18ea90u}}){
+                    memory.zero(context,0x60);memory.store32(context+0x10,context+0x100);
+                    require(call(me,0x5DFF5C50,{mode})==0&&call("sceVideocodec",0xC01EC829,{context,0})==0);
+                    require(call("sceVideocodec",0x2D31F5B1,{context,0})==0&&memory.load32(context+0x5c)==first);
+                    require(call("sceVideocodec",0x4F160BF4,{context,0})==0);
+                    // avcodec keeps audio instances in eDRAM only, so it gives a main-memory block back.
+                    memory.zero(context,0x6c);memory.store32(context+0x10,0x3f00);
+                    require(call("sceAudiocodec",0x3A20A200,{context,0x1000})==(mode==1?0x807f0003u:0u));
+                    if(mode!=1)require(call("sceAudiocodec",0x29681260,{context})==0);
+                }
+            }
             // ME commands 0x186/0x187: clock ratio numerator/denominator, checked by the meimg setters.
             for(unsigned nid:{0x1862B784u,0xE9F69ACFu}){
                 const auto power="sceMePower_driver";
@@ -664,6 +712,67 @@ int main(int argc,char** argv) {
             require(call(audio,0x5B37EB1D,{ac,0x1000})==0&&memory.load32(ac+0x3c)==2&&memory.load32(ac+0x34)==44100&&memory.load32(ac+0x40)==0x2e8&&memory.load32(ac+0x48)==2);
             require(call(audio,0x70A703F8,{ac,0x1000})==0x807f00fd&&memory.load32(ac+8)==0x211&&memory.load32(ac+0x1c)==0);
             require(call(audio,0x29681260,{ac})==0&&memory.load32(ac+0x0c)==0&&call(audio,0x29681260,{ac})==0x807f0004);
+            {
+                // MP3: fixed need, version unknown until GetInfo reads a frame header, stereo output. The frame is
+                // MPEG2 mono 22050 Hz at 8 kbit/s with one spectral line coded by Huffman table 1.
+                memory.zero(ac,0x80);memory.store32(ac+0x18,au);memory.store32(ac+0x20,rgb);memory.store32(ac+0x28,0x5a1);
+                require(call(audio,0x9D3F790C,{ac,0x1002})==0&&memory.load32(ac+0x10)==0x3b68&&call(audio,0x3A20A200,{ac,0x1002})==0);
+                require(call(audio,0x3DD7EE1A,{ac,0x1002})==0x807f00ff&&call(audio,0x5B37EB1D,{ac,0x1002})==0&&memory.load32(ac+0x38)==9999);
+                memory.zero(au,0x100);memory.dcache_range(au,0x100,true,false);
+                require(call(audio,0x8ACA11D5,{ac,0x1002})==0x807f00fd&&memory.load32(ac+0x38)==0xffffffffu&&memory.load32(ac+0x2c)==0xffffffffu);
+                std::vector<bool> bits;auto put=[&](unsigned value,unsigned count){while(count--)bits.push_back((value>>count)&1);};
+                put(0xfff310c0,32);put(0,9);put(3,12);put(1,9);put(200,8);put(0,9);put(0,1);put(1,5);put(0,10);put(0,9);
+                put(2,3);  // x=1 y=0, positive
+                bits.resize(26*8);
+                for(unsigned i=0;i<26;++i){unsigned byte=0;for(unsigned bit=0;bit<8;++bit)byte=byte*2+bits[i*8+bit];memory.store8(au+i,byte);}
+                memory.dcache_range(au,0x100,true,false);memory.store32(ac+0x38,9999);
+                require(call(audio,0x59176A0F,{ac,0x1002,nodes})==0&&memory.load32(nodes)==0x900);
+                require(memory.load32(ac+0x38)==0&&memory.load32(ac+0x3c)==3&&memory.load32(ac+0x44)==1&&memory.load32(ac+0x48)==0&&memory.load32(ac+0x54)==3);
+                int peak=0;bool same=true;
+                for(unsigned frame=0;frame<3;++frame){
+                    require(call(audio,0x70A703F8,{ac,0x1002})==0&&memory.load32(ac+0x1c)==26&&memory.load32(ac+0x24)==0x900);
+                    require(memory.load32(ac+0x30)==1&&memory.load32(ac+0x34)==1);
+                    memory.dcache_range(rgb,0x900,false,true);
+                    for(unsigned i=0;i<576;++i){
+                        const int left=static_cast<std::int16_t>(memory.load16(rgb+4*i));
+                        same=same&&left==static_cast<std::int16_t>(memory.load16(rgb+4*i+2));peak=std::max(peak,std::abs(left));
+                    }
+                }
+                require(same&&peak>100&&peak<32767);
+                memory.store8(au,0);memory.dcache_range(au,64,true,false);
+                require(call(audio,0x70A703F8,{ac,0x1002})==0x807f00fd&&memory.load32(ac+0x24)==0&&call(audio,0x29681260,{ac})==0);
+                // AAC-LC: one channel with one spectral line; two frames without samples, then 1024 stereo pairs.
+                constexpr unsigned frames=0x089A4000;  // the original may read 0x600 bytes
+                memory.zero(ac,0x80);memory.store32(ac+0x18,frames);memory.store32(ac+0x20,rgb);memory.store32(ac+0x28,12000);
+                require(call(audio,0x9D3F790C,{ac,0x1003})==0&&memory.load32(ac+0x10)==0x658c&&call(audio,0x3A20A200,{ac,0x1003})==0);
+                require(call(audio,0x5B37EB1D,{ac,0x1003})==0x807f00ff);
+                memory.store32(ac+0x28,44100);require(call(audio,0x5B37EB1D,{ac,0x1003})==0&&call(audio,0x59176A0F,{ac,0x1003,nodes})==0&&memory.load32(nodes)==0x1000);
+                bits.clear();put(0,7);put(180,8);put(0,4);put(1,6);put(0,1);put(1,4);put(1,5);put(0,1);put(0,3);put(16,5);put(7,3);
+                bits.resize(6*8);memory.zero(frames,0x700);
+                for(unsigned i=0;i<6;++i){unsigned byte=0;for(unsigned bit=0;bit<8;++bit)byte=byte*2+bits[i*8+bit];memory.store8(frames+i,byte);}
+                memory.dcache_range(frames,0x700,true,false);peak=0;same=true;
+                for(unsigned frame=0;frame<4;++frame){
+                    require(call(audio,0x70A703F8,{ac,0x1003})==0&&memory.load32(ac+0x1c)==6&&memory.load32(ac+0x24)==(frame<2?0u:0x1000u));
+                    memory.dcache_range(rgb,0x1000,false,true);
+                    if(frame>1)for(unsigned i=0;i<1024;++i){
+                        const int left=static_cast<std::int16_t>(memory.load16(rgb+4*i));
+                        same=same&&left==static_cast<std::int16_t>(memory.load16(rgb+4*i+2));peak=std::max(peak,std::abs(left));
+                    }
+                }
+                require(same&&peak>50&&peak<32767);
+                for(unsigned i=0;i<0x600;++i)memory.store8(frames+i,0x55);  // a coupling element, outside AAC-LC
+                memory.dcache_range(frames,0x600,true,false);
+                require(call(audio,0x70A703F8,{ac,0x1003})==0x807f00fd&&memory.load32(ac+0x24)==0&&call(audio,0x29681260,{ac})==0);
+                // ATRAC3: the parameter selects the layout; frames that do not decode report 0x182.
+                memory.zero(ac,0x80);memory.store32(ac+0x18,au);memory.store32(ac+0x20,rgb);memory.store32(ac+0x28,16);
+                require(call(audio,0x9D3F790C,{ac,0x1001})==0&&memory.load32(ac+0x10)==0x3de0&&call(audio,0x3A20A200,{ac,0x1001})==0);
+                require(call(audio,0x5B37EB1D,{ac,0x1001})==0x807f00fd&&memory.load32(ac+8)==0x186);
+                memory.store32(ac+0x28,4);require(call(audio,0x3DD7EE1A,{ac,0x1001})==0x807f00ff);
+                require(call(audio,0x5B37EB1D,{ac,0x1001})==0&&memory.load32(ac+0x2c)==44100&&memory.load32(ac+0x30)==192);
+                memory.zero(au,384);memory.dcache_range(au,384,true,false);
+                require(call(audio,0x70A703F8,{ac,0x1001})==0x807f00fd&&memory.load32(ac+8)==0x182&&memory.load32(ac+0x24)==0);
+                memory.store32(ac+0x28,15);require(call(audio,0x5B37EB1D,{ac,0x1001})==0&&memory.load32(ac+0x34)==2&&call(audio,0x29681260,{ac})==0);
+            }
             require(call(video,0x17099F0A,{v,0})==0&&memory.load32(v+0x0c)==0x18eac8&&call(video,0x17099F0A,{v,0})==0x80628002);
             require(call(video,0x26927D19,{v,0})==0&&memory.load32(v+4)==0x78);
             require(call(video,0x307E6E1C,{v,0})==0&&call(video,0x307E6E1C,{v,0})==0x80628002);
@@ -682,6 +791,17 @@ int main(int argc,char** argv) {
             require(call(base,0x492B5E4B,{32})==0&&call(base,0x91929A21,{rgb,0,0,picture})==0);
             memory.dcache_range(rgb,32*16*4,false,true);
             require(memory.load32(rgb)==0x00ffffff&&memory.load32(rgb+15*4)==0x00ffffff&&memory.load32(rgb+16*4)==0&&memory.load32(rgb+32*4)==0&&memory.load32(rgb+(2*32+3)*4)==0x00ffffff);
+            {   // Caller matrices in avcodec+0x3AF0's format: the driver's own gives the same picture, the full-range one white over 235.
+                constexpr unsigned matrix=0x089A1F00;
+                const auto white_with=[&](std::array<std::uint16_t,11> words){
+                    for(unsigned i=0;i<11;++i)memory.store16(matrix+2*i,words[i]);
+                    require(call(base,0xAC9E717E,{32,matrix})==0&&call(base,0x91929A21,{rgb,0,0,picture})==0);
+                    memory.dcache_range(rgb,32*16*4,false,true);return memory.load32(rgb);
+                };
+                require(white_with({0x95,0,0xcc,0x95,0x3ce,0x398,0x95,0x102,0,16,1})==0x00ffffff);
+                require(white_with({0x80,0,0xb3,0x80,0x3d4,0x3a5,0x80,0xe3,0,0,1})==0x00ebebeb);
+                require(call(base,0x492B5E4B,{32})==0);
+            }
             require(call(base,0x0530BE4E,{1})==0&&call(base,0x91929A21,{rgb,0,32,picture})==0);
             memory.dcache_range(rgb,32*16*2,false,true);
             require(memory.load16(rgb)==0xffff&&memory.load16(rgb+32)==0);
@@ -694,7 +814,11 @@ int main(int argc,char** argv) {
                 for(std::size_t i=0;i<stream.size();++i)memory.store8(au+static_cast<unsigned>(i),stream[i]);
                 require(call(video,0x17099F0A,{v,0})==0);
                 memory.store32(v+0x40,96);memory.store32(v+0x44,96);memory.store32(v+0x48,2);memory.store32(v+0x4c,0);
-                require(call(video,0x745A7B7A,{v,0})==0);
+                // mpeg_vsh's picture modes: 480x272 with 2 or 3, and the 720-wide ones with 3 and the wide flag.
+                for(const auto [width,height,third,wide]:{std::array{720u,480u,3u,1u},{720u,576u,3u,1u},{480u,272u,3u,0u},{480u,272u,2u,0u}}){
+                    memory.store32(v+0x40,width);memory.store32(v+0x44,height);memory.store32(v+0x48,third);memory.store32(v+0x4c,wide);
+                    require(call(video,0x745A7B7A,{v,0})==0);
+                }
                 memory.store32(v+0x24,au);memory.store32(v+0x28,static_cast<unsigned>(stream.size()));
                 memory.store32(v+0x2c,descriptors);memory.store32(v+0x30,records);memory.store32(v+0x34,0);memory.store32(v+0x38,0);memory.store32(v+0x3c,1);
                 require(call(video,0xDBA273FA,{v,0})==0);

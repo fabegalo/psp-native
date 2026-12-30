@@ -28,6 +28,8 @@ FORBIDDEN_PARTS = {'.local', 'content', '.git', 'aot', 'generated', 'prepared', 
 REQUIRED = ['VERSION', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.pt-BR.md', 'CMakeLists.txt',
             'deps.lock.json', 'scripts/psp.py', 'scripts/update.py', 'launcher/probe.py',
             'licenses/PSPRecomp-MIT.txt', 'licenses/ATRAC-LGPL-2.1.txt', 'third_party/atrac/atrac.cpp',
+            'third_party/minimp3/minimp3.h', 'third_party/minimp3/LICENSE',
+            'third_party/aacdec/LICENSE',
             'external/psprecomp/LICENSE', 'external/psprecomp-source.json']
 
 

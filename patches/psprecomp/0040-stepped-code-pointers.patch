@@ -1,0 +1,101 @@
+--- a/src/program_analysis.cpp
++++ b/src/program_analysis.cpp
+@@ -359,6 +359,61 @@
+     }
+ }
+ 
++// Hand-written loops may walk through code with one register: JALR/JR to it, then ADDIU by a
++// fixed step and JR again (the firmware's MD5 rounds). Only the first target is a materialized
++// pointer. Follow the register from there: a called target returns through ra to the ADDIU
++// before the JR; a jumped one adds its own ADDIU before going back to the call, or is the end.
++void collect_stepped_code_pointers(const GuestMemory &memory,
++                                   const std::vector<ExecutableRange> &ranges,
++                                   std::map<std::uint32_t, std::string> &seeds) {
++    const auto at = [&](std::uint32_t pc) { return decode_allegrex(memory.load32(pc)); };
++    const auto step = [](const DecodedInstruction &decoded, std::uint32_t reg) -> std::uint32_t {
++        return decoded.kind == OpcodeKind::Addiu && decoded.rs == reg && decoded.rt == reg
++            ? static_cast<std::uint32_t>(static_cast<std::int32_t>(decoded.immediate)) : 0u;
++    };
++    for (const auto &range : ranges) {
++        for (std::uint32_t jump = range.start + 4u; jump + 8u <= range.end; jump += 4u) {
++            const auto decoded = at(jump);
++            const std::uint32_t reg = decoded.rs;
++            if (decoded.kind != OpcodeKind::Jr || reg == 0u || reg == 31u) continue;
++            const std::uint32_t resumed = step(at(jump - 4u), reg);
++            if (resumed == 0u || resumed > 0x100u || (resumed & 3u) != 0u) continue;
++
++            // The nearest LUI and ADDIU of the register before the loop.
++            std::optional<std::uint32_t> target;
++            for (std::uint32_t pc = jump - 4u, low = 0u; pc > range.start && jump - pc < 256u;) {
++                pc -= 4u;
++                const auto earlier = at(pc);
++                if (const auto offset = step(earlier, reg)) low = offset;
++                if (earlier.kind != OpcodeKind::Lui || earlier.rt != reg) continue;
++                target = (static_cast<std::uint32_t>(static_cast<std::uint16_t>(earlier.immediate)) << 16u) + low;
++                break;
++            }
++            bool called = true;
++            for (std::size_t steps = 0u; target && steps < 64u && is_executable_address(ranges, *target); ++steps) {
++                add_seed(seeds, ranges, *target, "stepped_code_pointer");
++                std::uint32_t added = 0u;
++                std::optional<std::uint32_t> next;
++                for (std::uint32_t pc = *target, count = 0u; count < 32u && pc + 8u <= range.end && pc >= range.start; ++count, pc += 4u) {
++                    const auto current = at(pc);
++                    added += step(current, reg);
++                    const bool returns = current.kind == OpcodeKind::Jr && current.rs == 31u;
++                    if (returns || current.kind == OpcodeKind::J ||
++                        (current.kind == OpcodeKind::Beq && current.rs == current.rt)) {
++                        added += step(at(pc + 4u), reg);
++                        if (called && returns && added == 0u) next = *target + resumed;
++                        else if (!called && !returns && added != 0u) next = *target + added;
++                        break;
++                    }
++                    if (current.is_control_flow()) break;
++                }
++                target = next;
++                called = !called;
++            }
++        }
++    }
++}
++
+ void collect_relocated_data_code_pointers(const Elf32Image &elf,
+                                           const GuestMemory &memory,
+                                           std::uint32_t load_base,
+@@ -391,6 +446,7 @@
+         }
+     }
+     collect_materialized_code_pointers(memory, ranges, seeds);
++    collect_stepped_code_pointers(memory, ranges, seeds);
+     collect_relocated_data_code_pointers(elf, memory, load_base, ranges, seeds);
+     // R_MIPS_32 relocations are the authoritative source for function pointers
+     // stored in read-only tables embedded in the executable segment (init arrays,
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -654,6 +654,26 @@
+         require(call_program.seeds.contains(0x08804040u) == callee_saved,
+                 callee_saved ? "Callee-saved pointer half was lost across a call" : "Caller-saved pointer half survived a call");
+     }
++
++    // One register walks through the code: a call, a fixed step to the next setup, its own step to the next call.
++    const std::vector<std::uint32_t> stepped = {
++        0x3C0F0880u, 0x25EF4024u,              // lui t7, 0x0880; addiu t7, t7, 0x4024
++        0x01E0F809u, 0x00000000u,              // 0x08: jalr t7
++        0x1440FFFDu, 0x00000000u,              // bne v0, zero, 0x08
++        0x25EF000Cu, 0x01E00008u, 0x00000000u, // addiu t7, t7, 12; jr t7
++        0x03E00008u, 0x00000000u, 0x00000000u, // 0x24: jr ra
++        0x1000FFF5u, 0x25EF0008u,              // 0x30: beq zero, zero, 0x08; addiu t7, t7, 8
++        0x03E00008u, 0x00000000u, 0x00000000u, // 0x38: jr ra
++        0x03E00008u, 0x00000000u, 0x00000000u, // 0x44: the end, jr ra
++        0x03E00008u, 0x00000000u,              // 0x50: not part of the walk
++    };
++    auto walk = psprecomp::Elf32Image::from_bytes(make_function_pointer_test_elf(stepped), "stepped_pointer.elf");
++    psprecomp::GuestMemory walk_memory;
++    (void)walk.load_and_relocate(walk_memory, psprecomp::kDefaultPspUserLoadBase);
++    const auto walk_program = psprecomp::analyze_program(walk, walk_memory, psprecomp::kDefaultPspUserLoadBase);
++    for (const std::uint32_t address : {0x08804024u, 0x08804030u, 0x08804038u, 0x08804044u})
++        require(walk_program.seeds.contains(address), "Stepped code pointer was not discovered");
++    require(!walk_program.seeds.contains(0x08804050u), "Stepped code pointer went past its end");
+ }
+ 
+ static void test_vfpu_branch_cfg_discovery() {

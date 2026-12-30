@@ -168,6 +168,7 @@ def package_verifier():
                  'README.pt-BR.md': '', 'CMakeLists.txt': '', 'deps.lock.json': '{}', 'scripts/psp.py': '',
                  'scripts/update.py': '', 'launcher/probe.py': '', 'licenses/PSPRecomp-MIT.txt': 'MIT',
                  'licenses/ATRAC-LGPL-2.1.txt': 'LGPL', 'third_party/atrac/atrac.cpp': '',
+                 'third_party/minimp3/minimp3.h': '', 'third_party/minimp3/LICENSE': 'CC0', 'third_party/aacdec/LICENSE': 'Apache',
                  'external/psprecomp/LICENSE': 'MIT', 'external/psprecomp-source.json': '{}'}
         for name, text in files.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)

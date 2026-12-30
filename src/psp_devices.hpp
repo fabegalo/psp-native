@@ -71,7 +71,12 @@ private:
     std::optional<unsigned> umd_replace_;
     // usb.prx without a cable: the bus driver can start and stop, its state stays 0x111 (deactivated, cable
     // disconnected, no connection) and one state callback may be registered.
-    bool usb_bus_started_{};
+    unsigned dma_operations_{};  // dmacman pool, its free list head after the 32 records
+    bool usb_bus_started_{},usb_active_{},usb_accessory_{},usb_accessory_request_{};
+    unsigned usb_cancels_{};
+    std::vector<unsigned> usb_registered_,usb_started_;  // class drivers (sceUsbbdRegister descriptors)
+    // Bus 0x200 active or 0x100, cable 0x10 unplugged, connection 1 idle: no host computer is ever attached.
+    unsigned usb_state() const {return (usb_active_?0x200u:0x100u)|0x11u;}
     std::vector<std::pair<std::vector<std::uint8_t>,std::vector<std::uint8_t>>> decrypted_resources_;
     std::map<unsigned,std::vector<std::uint8_t>> idstorage_;
     IdStorageSource idstorage_source_{IdStorageSource::absent};

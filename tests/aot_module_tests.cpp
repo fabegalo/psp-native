@@ -152,7 +152,10 @@ int main(int argc,char** argv){
         const bool savedata=save||reload||(argc>1&&std::filesystem::path(argv[1])=="--savedata");
         const bool vsh=argc>1&&std::filesystem::path(argv[1])=="--start-vsh";
         const bool start=vsh||savedata||cycle||(argc>1&&std::filesystem::path(argv[1])=="--start");
-        int first_arg=vsh?4:start?3:1;
+        // --resident N: the first N images coexist; every later one is an XMB plugin that shares its base with
+        // others, so it registers and retires beside them with only the plugins whose variables it imports.
+        const bool resident=argc>2&&std::filesystem::path(argv[1])=="--resident";
+        int first_arg=vsh?4:start||resident?3:1;
         std::filesystem::path guest;
         unsigned base=psprecomp::kDefaultPspUserLoadBase;
         if(argc>first_arg+3&&std::filesystem::path(argv[first_arg])=="--guest"){
@@ -166,12 +169,17 @@ int main(int argc,char** argv){
             require(argc>first_arg+10&&std::filesystem::path(argv[first_arg])=="--sfo","Expected SFO metadata and isolated storage");
             first_arg+=10;
         }
-        if(argc<=first_arg||(argc-first_arg)%5)throw std::runtime_error("Expected PRX, library, source hash, library hash and base per module");
+        // The modules come in a UTF-8 file, one field per line: a whole XMB set exceeds a Windows command line.
+        if(argc!=first_arg+2||std::filesystem::path(argv[first_arg])!="--modules")throw std::runtime_error("Expected --modules and its list");
         std::vector<AotArtifact> artifacts;
-        for(int i=first_arg;i<argc;i+=5){
-            auto text=[&](int offset){return std::filesystem::path(argv[i+offset]).string();};
-            artifacts.push_back({argv[i],argv[i+1],text(2),text(3),static_cast<unsigned>(std::stoul(text(4),nullptr,0))});
+        std::ifstream list(std::filesystem::path(argv[first_arg+1]),std::ios::binary);
+        for(std::string field[5];std::getline(list,field[0]);){
+            for(unsigned i=1;i<5;++i)if(!std::getline(list,field[i]))
+                throw std::runtime_error("Expected PRX, library, source hash, library hash and base per module");
+            const auto path=[](const std::string& text){return std::filesystem::path(std::u8string(text.begin(),text.end()));};
+            artifacts.push_back({path(field[0]),path(field[1]),field[2],field[3],static_cast<unsigned>(std::stoul(field[4],nullptr,0))});
         }
+        require(!artifacts.empty(),"Empty module list");
         // Session supervisor state that survives LoadExec reboots: the host window, the UMD in the drive,
         // the console state on disk and the offline-prepared modules. Every boot gets a fresh Runtime
         // (RAM), Kernel and device services, as the original reboot reloads the kernel and clears memory.
@@ -291,7 +299,9 @@ int main(int argc,char** argv){
             game_mode.push_back("impose_01g.prx");
             if(savedata_firmware){
                 modules.main_hle_libraries.insert("sceUtility");
-                std::map<std::string,AotArtifact> files;
+                // utility+0x5D74..+0x644C: the system parameters come from the registry the user edits in the XMB.
+                modules.main_firmware_nids={0x45C18506,0x41E30674,0xA5DA2406,0x34B78343};
+                std::multimap<std::string,AotArtifact> files;
                 for(const auto& a:initial_artifacts){
                     const auto path=std::filesystem::canonical(a.image).lexically_relative(flash);
                     require(!path.empty()&&*path.begin()!="..","Firmware module outside flash0");
@@ -307,7 +317,7 @@ int main(int argc,char** argv){
                     const AotArtifact a{f[0],f[1],f[2],f[3],static_cast<unsigned>(std::stoul(f[4],nullptr,0))};
                     const auto path=std::filesystem::canonical(a.image).lexically_relative(flash);
                     require(!path.empty()&&*path.begin()!="..","Savedata firmware outside flash0");
-                    files.insert_or_assign("flash0:/"+path.generic_string(),a);
+                    files.erase("flash0:/"+path.generic_string());files.emplace("flash0:/"+path.generic_string(),a);
                     rest=end==rest.npos?std::string_view{}:rest.substr(end+1);
                 }
                 std::function<void()> exchange;
@@ -488,7 +498,7 @@ int main(int argc,char** argv){
         // Direct VSH: the first boot_count images follow the btcnf VSH order and
         // end with vshmain; later images are plugins the firmware loads itself.
         std::filesystem::path flash;
-        std::map<std::string,AotArtifact> flash_files;
+        std::multimap<std::string,AotArtifact> flash_files;
         std::size_t boot_count=artifacts.size();
         if(vsh){
             boot_count=std::stoul(std::filesystem::path(argv[2]).string());
@@ -499,7 +509,7 @@ int main(int argc,char** argv){
             for(const auto& a:artifacts){
                 const auto path=std::filesystem::canonical(a.image).lexically_relative(flash);
                 require(!path.empty()&&*path.begin()!="..","Mixed firmware roots");
-                require(flash_files.emplace("flash0:/"+path.generic_string(),a).second,"Duplicate firmware path");
+                flash_files.emplace("flash0:/"+path.generic_string(),a);
             }
             const auto state=std::filesystem::path(argv[3]);
             // Empty disposable storage, or a console state from an earlier boot (its flash1, ms0 and the
@@ -557,7 +567,7 @@ int main(int argc,char** argv){
         AotModules modules(kernel);
         // The utility owns this lock during an actual dialog. For isolated
         // module cycles the caller reserves partition 5 through the same HLE.
-        const bool reserve_volatile=!savedata&&std::any_of(artifacts.begin(),artifacts.end(),
+        const bool reserve_volatile=!savedata&&!vsh&&std::any_of(artifacts.begin(),artifacts.end(),
             [](const auto& a){return a.base>=0x08400000&&a.base<0x08800000;});
         auto volatile_call=[&](unsigned nid){
             auto& cpu=runtime.cpu();
@@ -605,7 +615,7 @@ int main(int argc,char** argv){
             artifacts.resize(boot_count);
         }
         if(savedata){
-            std::map<std::string,AotArtifact> files;
+            std::multimap<std::string,AotArtifact> files;
             const auto flash=artifacts.front().image.parent_path().parent_path();
             require(flash.filename()=="F0","Expected a common firmware root");
             storage->mount_flash(flash);
@@ -613,7 +623,7 @@ int main(int argc,char** argv){
             for(const auto& a:artifacts){
                 const auto path=a.image.lexically_relative(flash);
                 require(!path.empty()&&*path.begin()!="..","Mixed firmware roots");
-                require(files.emplace("flash0:/"+path.generic_string(),a).second,"Duplicate firmware path");
+                files.emplace("flash0:/"+path.generic_string(),a);
             }
 #ifdef _WIN32
             if((save||reload)&&!host::env_path("PSP_NATIVE_SAVEDATA_TOOL").empty()){
@@ -627,6 +637,13 @@ int main(int argc,char** argv){
             modules.bind_firmware(services,devices,std::move(files),{},reference);
             artifacts.resize(1); // The firmware requests its own dependencies.
         }
+        std::vector<AotArtifact> plugins;
+        if(resident){
+            const auto count=std::stoul(std::filesystem::path(argv[2]).string());
+            require(count&&count<=artifacts.size(),"Invalid resident count");
+            plugins.assign(artifacts.begin()+static_cast<std::ptrdiff_t>(count),artifacts.end());
+            artifacts.resize(count);
+        }
         std::vector<unsigned> ids;
         for(const auto& a:artifacts){
             const auto id=modules.load(a);
@@ -636,6 +653,28 @@ int main(int argc,char** argv){
         const auto links=modules.link();
         if(user_visible)require(query()==0&&runtime.memory().load32(output)!=block,"Stale memory block UID");
         kernel.release(output,256);
+        for(const auto& a:plugins){
+            const auto before=runtime.function_count();
+            std::vector<unsigned> loaded{modules.load(a)};
+            // Modules import each other's variables, so a provider may only arrive after its client.
+            for(const auto& library:modules.waiting(loaded.front())){
+                const auto provider=std::find_if(plugins.begin(),plugins.end(),[&](const AotArtifact& other){
+                    const auto exports=pspnative::firmware_exports(psprecomp::Elf32Image::from_file(other.image));
+                    return std::any_of(exports.begin(),exports.end(),[&](const auto& e){return e.variable&&e.library==library;});
+                });
+                if(provider==plugins.end())throw std::runtime_error("No provider of PRX variables "+library);
+                loaded.push_back(modules.load(*provider));
+            }
+            require(modules.waiting(loaded.front()).empty(),"PRX variables left unlinked");
+            require(runtime.has_function(modules.code_address(loaded.front())),"Missing plugin entry");
+            // Providers leave first: their clients must wait again and stay loadable.
+            for(;loaded.size()>1;loaded.pop_back()){
+                modules.unload(loaded.back());
+                require(!modules.waiting(loaded.front()).empty(),"Unloaded provider still linked");
+            }
+            modules.unload(loaded.front());
+            require(runtime.function_count()==before,"Plugin left dispatch entries");
+        }
         const auto missing=modules.unresolved();
         std::map<std::string,unsigned> counts;
         for(const auto& [lib,nid]:missing)++counts[lib];
@@ -662,7 +701,7 @@ int main(int argc,char** argv){
                 kernel.pump=[&]{
                     window.pump();audio.pump();controller.pump();display.pump();
                     if(window.closing())runtime.stop("Host requested close");
-                    if(capturing&&display.nonzero_frames&&kernel.now()>=next_capture&&captures<8){
+                    if(capturing&&display.nonzero_frames&&kernel.now()>=next_capture&&captures<48){
                         window.capture(capture_dir);++captures;next_capture=kernel.now()+2500000;
                     }
                     ge.pump();devices.pump();
@@ -678,7 +717,7 @@ int main(int argc,char** argv){
                 std::cout<<"Running original VSH threads"<<std::endl;
                 do{runtime.run(runtime.cpu().pc,UINT64_MAX);}while(modules.service_request());
                 if(kernel.load_exec){
-                    // The reboot discards this boot's RAM, kernel and devices; the supervisor boots the game.
+                    // The reboot discards this boot's RAM, kernel and devices; the supervisor boots the game or the VSH.
                     pending_exec=std::move(kernel.load_exec);
                     std::cout<<"LoadExec api="<<psprecomp::hex32(pending_exec->api)<<" path="<<pending_exec->path<<" key="<<pending_exec->key
                              <<" args="<<pending_exec->arguments.size()<<" vshmain_args="<<pending_exec->vshmain_arguments.size();
@@ -928,8 +967,10 @@ int main(int argc,char** argv){
             }
             if(!pending_exec)return status;
             const auto request=std::move(*pending_exec);pending_exec.reset();
-            const int game_status=game_generation(request);
-            if(game_status>=0)return game_status;
+            if(request.api==0x220){
+                std::cout<<"ExitVSHVSH: rebooting into the VSH"<<std::endl;
+                carried_game_info=request.game_info;
+            }else if(const int game_status=game_generation(request);game_status>=0)return game_status;
             // ExitGame: loadexec+0xB68 passes the VSH parameter the game boot's init kept as chunk 0, and
             // init gives it to vshmain with its header; sysmem's game information follows (type 0x20).
             vshmain_arguments=Kernel::vsh_parameter_block(request.vshmain_arguments);

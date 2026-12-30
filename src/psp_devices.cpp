@@ -1,6 +1,7 @@
 #include "psp_devices.hpp"
 #include "psp_clock.hpp"
 #include "psprecomp/common.hpp"
+#include <chrono>
 #include <algorithm>
 #include <climits>
 #include <cstring>
@@ -503,6 +504,29 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     // wlan+0x3C58 reports the physical WLAN switch (its state word equals 1 when on). psp-native has no wireless
     // device, so the console's switch is off and games take their own "WLAN switch is off" path.
     kernel.bind("sceWlanDrv",0xD7763699,"sceWlanGetSwitchState",[this]{kernel_.result(0);});
+    // wlan+0x944: the MAC address of IdStorage leaf 0x44; a failed lookup clears it and is returned.
+    kernel.bind("sceWlanDrv",0x0C622081,"sceWlanGetEtherAddr",[this]{
+        const auto out=kernel_.arg(0);
+        if((out|(out+8))&0x80000000){kernel_.result(0x80410d13);return;}
+        if(!kernel_.memory.contains(out,6))throw psprecomp::Error("WLAN address outside guest memory");
+        const auto status=read_idstorage_leaf(0x44,out,0,6);
+        if(status)kernel_.memory.zero(out,6);
+        kernel_.result(status);
+    });
+    // wlan.prx+0x17664/+0x177EC: without an attached device there is no pending work and no interface counters.
+    kernel.bind("sceWlanDrv_driver",0x2519EAA7,"sceWlanDrv_driver_2519EAA7",[this]{kernel_.result(0);});
+    kernel.bind("sceWlanDrv_driver",0xB6A9700D,"sceWlanDrv_driver_B6A9700D",[this]{
+        const auto first=kernel_.arg(0),second=kernel_.arg(1);
+        if(!first||!second){kernel_.result(0x80410003);return;}
+        kernel_.memory.store32(first,0);kernel_.memory.store32(second,0);kernel_.result(0);
+    });
+    // wlan.prx+0x3E4C keeps a receive setting with zero low bits; +0x6C0 refuses to attach with the switch off, and
+    // +0x834 then has nothing to detach.
+    kernel.bind("sceWlanDrv_lib",0x8D5F551B,"sceWlanDrv_lib_8D5F551B",[this]{
+        kernel_.result(kernel_.arg(0)&0xffffff?0x80410d83:0);
+    });
+    kernel.bind("sceWlanDrv_lib",0x482CAE9A,"sceWlanDevAttach",[this]{kernel_.result(0x80410d0c);});
+    kernel.bind("sceWlanDrv_lib",0xC9A8CAB7,"sceWlanDevDetach",[this]{kernel_.result(0);});
     // sysmem+0xF754/+0xF794/+0xF7F0 forward to the handlers rtc registers (rtc+0x3C04/+0x3C24/+0x3B40) after
     // rejecting kernel pointers from user mode (time returns 0, gettimeofday 1). clock is the low word of the
     // current tick; time the UTC seconds since 1970; gettimeofday only the UTC time of day, tz zeroed.
@@ -529,10 +553,7 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         kernel_.result(first<second?UINT32_MAX:first>second?1u:0u);
     });
     // rtc+0x1D74: microseconds since 0001-01-01 into the proleptic Gregorian fields; every tick is accepted.
-    kernel.bind("sceRtc",0x7ED29E40,"sceRtcSetTick",[this,rtc_pointers,load_tick]{
-        const auto date=kernel_.arg(0),tick=kernel_.arg(1);
-        if(!rtc_pointers({date,tick}))return;
-        const auto value=load_tick(tick);
+    auto store_date=[this](unsigned date,std::uint64_t value){
         const auto micro=value%1000000,seconds=value/1000000;
         // Days since 0001-01-01 to the civil date (days-from-civil inverse, March-based years).
         const std::int64_t z=std::int64_t(seconds/86400)+306,era=z/146097,doe=z-era*146097;
@@ -542,28 +563,121 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         const unsigned parts[]={unsigned(year),month,day,unsigned(seconds/3600%24),unsigned(seconds/60%60),unsigned(seconds%60)};
         for(unsigned i=0;i<6;++i)kernel_.memory.store16(date+2*i,static_cast<unsigned short>(parts[i]));
         kernel_.memory.store32(date+12,unsigned(micro));
-        kernel_.result(0);
-    });
-    // sceRtcGetTick: the inverse of sceRtcSetTick, the proleptic Gregorian fields as microseconds since 0001-01-01.
-    // The firmware's answer for fields outside the calendar is not established, so such a date stops the session.
-    kernel.bind("sceRtc",0x6FF40ACC,"sceRtcGetTick",[this,rtc_pointers]{
+    };
+    kernel.bind("sceRtc",0x7ED29E40,"sceRtcSetTick",[this,rtc_pointers,load_tick,store_date]{
         const auto date=kernel_.arg(0),tick=kernel_.arg(1);
         if(!rtc_pointers({date,tick}))return;
+        store_date(date,load_tick(tick));kernel_.result(0);
+    });
+    // rtc+0x20B0: the inverse of sceRtcSetTick. Only the year is validated; the month is clamped to 1-12 and the
+    // other fields are added up as they are.
+    auto date_tick=[this](unsigned date)->std::optional<std::uint64_t>{
         if(!kernel_.memory.contains(date,16))throw psprecomp::Error("sceRtc pointer outside guest memory");
-        const unsigned year=kernel_.memory.load16(date),month=kernel_.memory.load16(date+2),day=kernel_.memory.load16(date+4);
-        const unsigned hour=kernel_.memory.load16(date+6),minute=kernel_.memory.load16(date+8),second=kernel_.memory.load16(date+10);
-        const unsigned micro=kernel_.memory.load32(date+12);
-        const bool leap=year%4==0&&(year%100!=0||year%400==0);
-        constexpr unsigned lengths[]={31,28,31,30,31,30,31,31,30,31,30,31};
-        if(!year||year>9999||!month||month>12||!day||day>lengths[month-1]+(month==2&&leap)||hour>23||minute>59||second>59||micro>999999)
-            throw psprecomp::Error("sceRtcGetTick: date outside the calendar is unsupported");
+        const int year=kernel_.memory.load16(date),day=kernel_.memory.load16(date+4);
+        const unsigned month=std::clamp<unsigned>(kernel_.memory.load16(date+2),1,12);
+        if(year<1||year>9999)return {};
         // Days from 0001-01-01 (days-from-civil, March-based years).
         const std::int64_t y=std::int64_t(year)-(month<=2),era=y/400,yoe=y-era*400;
         const std::int64_t doy=(153*(month>2?month-3:month+9)+2)/5+day-1,doe=yoe*365+yoe/4-yoe/100+doy;
         const auto days=std::uint64_t(era*146097+doe-306);
-        const auto value=((days*86400+hour*3600ull+minute*60ull+second)*1000000ull)+micro;
-        kernel_.memory.store32(tick,unsigned(value));kernel_.memory.store32(tick+4,unsigned(value>>32));
+        return ((days*86400+kernel_.memory.load16(date+6)*3600ull+kernel_.memory.load16(date+8)*60ull+kernel_.memory.load16(date+10))*1000000ull)
+            +kernel_.memory.load32(date+12);
+    };
+    kernel.bind("sceRtc",0x6FF40ACC,"sceRtcGetTick",[this,rtc_pointers,date_tick]{
+        const auto date=kernel_.arg(0),tick=kernel_.arg(1);
+        if(!rtc_pointers({date,tick}))return;
+        const auto value=date_tick(date);
+        if(!value){kernel_.result(0x800001fe);return;}
+        kernel_.memory.store32(tick,unsigned(*value));kernel_.memory.store32(tick+4,unsigned(*value>>32));
         kernel_.result(0);
+    });
+    // rtc+0x1C3C/+0x1B34/+0x1A14: a date as seconds since 1970 in 32 or 64 bits, or as 100 ns units since 1601. An
+    // earlier date gives 0 and a 32-bit overflow 0x7fffffff, both with an error; the output pointer is optional.
+    constexpr std::uint64_t unix_ticks=62135596800ull*1000000ull;
+    struct DateFormat {unsigned nid;const char* name;std::uint64_t epoch,multiply,divide;bool wide;};
+    for(const auto format:{DateFormat{0x27C4594C,"sceRtcGetTime_t",unix_ticks,1,1000000,false},
+            {0xE1C93E47,"sceRtcGetTime64_t",unix_ticks,1,1000000,true},
+            {0xCF561893,"sceRtcGetWin32FileTime",50491123200ull*1000000ull,10,1,true}})
+        kernel.bind("sceRtc",format.nid,format.name,[this,date_tick,format]{
+            const auto date=kernel_.arg(0),out=kernel_.arg(1);
+            if((date|out)&0x80000000){kernel_.result(0x80000023);return;}
+            if(out&&!kernel_.memory.contains(out,format.wide?8:4))throw psprecomp::Error("sceRtc pointer outside guest memory");
+            const auto tick=date_tick(date);
+            // The firmware ignores this error and converts an uninitialised stack value.
+            if(!tick)throw psprecomp::Error("sceRtc conversion of an invalid year is undefined");
+            auto value=*tick<format.epoch?0:(*tick-format.epoch)*format.multiply/format.divide;
+            bool valid=*tick>=format.epoch;
+            if(!format.wide&&value>0x7fffffff){value=0x7fffffff;valid=false;}
+            if(out){
+                kernel_.memory.store32(out,unsigned(value));
+                if(format.wide)kernel_.memory.store32(out+4,unsigned(value>>32));
+            }
+            kernel_.result(valid?0:0x800001fe);
+        });
+    // rtc+0x2778/+0x26DC: seconds since 1970 into the date fields; the 64-bit value is in $a2/$a3.
+    for(const bool wide:{false,true})
+        kernel.bind("sceRtc",wide?0x1909C99Bu:0x3A807CC8u,wide?"sceRtcSetTime64_t":"sceRtcSetTime_t",[this,store_date,wide]{
+            const auto date=kernel_.arg(0);
+            if(date&0x80000000){kernel_.result(0x80000023);return;}
+            if(!kernel_.memory.contains(date,16))throw psprecomp::Error("sceRtc pointer outside guest memory");
+            const auto seconds=wide?kernel_.arg(2)|std::uint64_t(kernel_.arg(3))<<32:std::uint64_t(kernel_.arg(1));
+            store_date(date,seconds*1000000ull+unix_ticks);kernel_.result(0);
+        });
+    // rtc+0x1938: the FAT date and time; years outside 1980-2107 give the nearest limit and -1.
+    kernel.bind("sceRtc",0x36075567,"sceRtcGetDosTime",[this]{
+        const auto date=kernel_.arg(0),out=kernel_.arg(1);
+        if((date|out)&0x80000000){kernel_.result(0x80000023);return;}
+        auto& mem=kernel_.memory;
+        if(!mem.contains(date,16)||(out&&!mem.contains(out,4)))throw psprecomp::Error("sceRtc pointer outside guest memory");
+        const unsigned year=mem.load16(date);
+        const bool valid=year>=1980&&year<2108;
+        const unsigned packed=year<1980?0:!valid?0xff9fbf7d:((year-1980)<<25)|((mem.load16(date+2)&15u)<<21)|((mem.load16(date+4)&31u)<<16)
+            |((mem.load16(date+6)&31u)<<11)|((mem.load16(date+8)&63u)<<5)|((mem.load16(date+10)>>1)&31u);
+        if(out)mem.store32(out,packed);
+        kernel_.result(valid?0:UINT32_MAX);
+    });
+    // rtc+0x2798..+0x2978: destination, source tick and a signed amount, 64-bit in $a2/$a3 up to minutes, 32-bit above.
+    auto store_tick=[this](unsigned address,std::uint64_t value){
+        kernel_.memory.store32(address,unsigned(value));kernel_.memory.store32(address+4,unsigned(value>>32));
+    };
+    struct TickUnit {unsigned nid;const char* name;std::uint64_t scale;bool wide;};
+    for(const auto unit:{TickUnit{0x44F45E05,"sceRtcTickAddTicks",1,true},{0x26D25A5D,"sceRtcTickAddMicroseconds",1,true},
+            {0xF2A4AFE5,"sceRtcTickAddSeconds",1000000,true},{0xE6605BCA,"sceRtcTickAddMinutes",60000000,true},
+            {0x26D7A24A,"sceRtcTickAddHours",3600000000ull,false},{0xE51B4B7A,"sceRtcTickAddDays",86400000000ull,false},
+            {0xCF3A2CA8,"sceRtcTickAddWeeks",604800000000ull,false}})
+        kernel.bind("sceRtc",unit.nid,unit.name,[this,rtc_pointers,load_tick,store_tick,unit]{
+            const auto out=kernel_.arg(0),in=kernel_.arg(1);
+            if(!rtc_pointers({out,in}))return;
+            const auto amount=unit.wide?kernel_.arg(2)|std::uint64_t(kernel_.arg(3))<<32
+                                       :static_cast<std::uint64_t>(std::int64_t(static_cast<int>(kernel_.arg(2))));
+            store_tick(out,load_tick(in)+amount*unit.scale);kernel_.result(0);
+        });
+    // rtc+0x2354/+0x2450: the day is clamped to the target month.
+    for(const bool years:{false,true})
+        kernel.bind("sceRtc",years?0x42842C77u:0xDBF74F1Bu,years?"sceRtcTickAddYears":"sceRtcTickAddMonths",[this,rtc_pointers,load_tick,store_tick,years]{
+            const auto out=kernel_.arg(0),in=kernel_.arg(1);
+            if(!rtc_pointers({out,in}))return;
+            using namespace std::chrono;
+            constexpr auto epoch=sys_days{year{1}/1/1}.time_since_epoch().count();
+            constexpr std::uint64_t day_ticks=86400000000ull;
+            const auto tick=load_tick(in);const auto amount=static_cast<int>(kernel_.arg(2));
+            if(tick>=3652059*day_ticks||amount<-120000||amount>120000)throw psprecomp::Error("RTC date outside the calendar is unsupported");
+            const year_month_day from{sys_days{days{epoch+std::int64_t(tick/day_ticks)}}};
+            const auto month=from.year()/from.month()+months{years?12*amount:amount};
+            if(!month.ok()||month.year()<year{1}||month.year()>year{9999})throw psprecomp::Error("RTC date outside the calendar is unsupported");
+            const auto last=year_month_day_last{month.year(),month_day_last{month.month()}}.day();
+            const auto date=sys_days{month/std::min(from.day(),last)}.time_since_epoch().count()-epoch;
+            store_tick(out,std::uint64_t(date)*day_ticks+tick%day_ticks);kernel_.result(0);
+        });
+    // rtc+0x250C: 0 is Sunday.
+    kernel.bind("sceRtc",0x57726BC1,"sceRtcGetDayOfWeek",[this]{
+        const std::chrono::year_month_day date{std::chrono::year{static_cast<int>(kernel_.arg(0))},std::chrono::month{kernel_.arg(1)},std::chrono::day{kernel_.arg(2)}};
+        if(!date.ok())throw psprecomp::Error("sceRtcGetDayOfWeek: date outside the calendar is unsupported");
+        kernel_.result(std::chrono::weekday{std::chrono::sys_days{date}}.c_encoding());
+    });
+    kernel.bind("sceRtc",0x42307A17,"sceRtcIsLeapYear",[this]{
+        const auto year=static_cast<int>(kernel_.arg(0));
+        kernel_.result(year<=0?0x800001ff:std::chrono::year{year}.is_leap());
     });
     // rtc+0x16F8: sceRtcTickAddMinutes(local, utc, time zone + daylight saving minutes from sceRtcSetConf).
     kernel.bind("sceRtc",0x34885E0D,"sceRtcConvertUtcToLocalTime",[this,rtc_pointers,load_tick]{
@@ -640,6 +754,11 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     };
     for(const auto* library:{"sceOpenPSID","sceOpenPSID_driver"})
         kernel.bind(library,0xC69BEBCE,"sceOpenPSIDGetOpenPSID",open_psid);
+    // openpsid+0x3B4: the same identity for the network library, whose only defined kind is 1.
+    kernel.bind("sceOpenPSID_driver",0x19D579F0,"sceOpenPSID_driver_19D579F0",[this,open_psid]{
+        if(kernel_.arg(1)!=1){kernel_.result(0x80000004);return;}
+        open_psid();
+    });
     // Without an imported IdStorage the logical console has no factory NAND area: it reports itself
     // unformatted, so certificate/region readers such as chkreg take their original error paths.
     kernel.bind("sceIdStorage_driver",0xFEFA40C2,"sceIdStorageIsFormatted",[this]{kernel_.result(idstorage_.empty()?0:1);});
@@ -756,6 +875,25 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         if(!(power_flags_&0x1000))throw psprecomp::Error("scePowerIsSuspendRequired on battery is not modelled");
         return 0u;
     });
+    // power_01g+0x5910 estimates the minutes left only on battery; on the adapter there is no estimate.
+    supply(0x8EFB3FA2,"scePowerGetBatteryLifeTime",[this]{
+        if(!(power_flags_&0x1000))throw psprecomp::Error("scePowerGetBatteryLifeTime on battery is not modelled");
+        return 0u;
+    });
+    // power_01g+0x5774: 0 is present and not charging, as this battery stays full on the adapter.
+    supply(0xB4432BC8,"scePowerGetBatteryChargingStatus",[this]{return (power_flags_&0x80)?0u:0x802b0100u;});
+    // power_01g+0x3088: microseconds since the slot's last activity and those left to its threshold.
+    kernel.bind("scePower",0xEDC13FE5,"scePowerGetIdleTimer",[this]{
+        const auto slot=kernel_.arg(0),elapsed_out=kernel_.arg(1),left_out=kernel_.arg(2);
+        if(slot>=idle_.size()){kernel_.result(0x80000102);return;}
+        for(const auto out:{elapsed_out,left_out})if(out&&!kernel_.memory.contains(out,8)){kernel_.result(0x80000023);return;}
+        const std::uint64_t elapsed=kernel_.now()-idle_[slot].start,left=idle_[slot].threshold-elapsed;
+        if(elapsed_out){kernel_.memory.store32(elapsed_out,static_cast<unsigned>(elapsed));kernel_.memory.store32(elapsed_out+4,static_cast<unsigned>(elapsed>>32));}
+        if(left_out){kernel_.memory.store32(left_out,static_cast<unsigned>(left));kernel_.memory.store32(left_out+4,static_cast<unsigned>(left>>32));}
+        kernel_.result(static_cast<unsigned>(elapsed));
+    });
+    // power_01g+0x52C8: whether the console charges over USB, set from its model (power_01g+0x158); a PSP-1000 cannot.
+    kernel.bind("scePower_driver",0x5F5006D2,"scePower_driver_5F5006D2",[this]{kernel_.result(0);});
     supply(0x2085D15D,"scePowerGetBatteryLifePercent",[this]{return power_flags_&0x7f;});
     // power_01g: level 4 on AC, 3 on battery; the per-unit limit applies only while WLAN is active.
     supply(0x442BFBAC,"scePowerGetBacklightMaximum",[this]{return (power_flags_&0x1000)?4u:3u;});
@@ -834,7 +972,8 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         kernel_.result(0);
     });
     // usb.prx+0x78B4/+0x7B3C: "USBBusDriver" starts and stops the bus (0x80243001 when already in that state);
-    // other names are class drivers registered by modules such as usbstor, which need the bus (0x80243007).
+    // other names are class drivers registered by modules such as usbstor, which need the bus (0x80243007) and an
+    // inactive device (0x80243006). Their own start and stop functions run in the calling thread.
     auto usb_driver=[this](bool start){
         const auto name=kernel_.arg(0);
         if(!name||(name&0x80000000)){kernel_.result(0x80000103);return;}
@@ -844,8 +983,118 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
             usb_bus_started_=start;kernel_.result(0);return;
         }
         if(!usb_bus_started_){kernel_.result(0x80243007);return;}
-        throw psprecomp::Error("USB class driver is not modelled: "+driver);
+        if(usb_active_){kernel_.result(0x80243006);return;}
+        const auto find=[this,&driver](const std::vector<unsigned>& list){
+            return std::find_if(list.begin(),list.end(),[&](unsigned at){return kernel_.memory.read_c_string(kernel_.memory.load32(at),256)==driver;});
+        };
+        auto& from=start?usb_registered_:usb_started_;auto& to=start?usb_started_:usb_registered_;
+        const auto it=find(from);
+        if(it==from.end()){kernel_.result(find(to)==to.end()?0x80243005:0x80243001);return;}
+        const auto entry=*it;
+        kernel_.result(0);kernel_.machine.cpu().pc=kernel_.machine.cpu().gpr[31];
+        kernel_.invoke(kernel_.memory.load32(entry+(start?56:60)),kernel_.arg(1),kernel_.arg(2),0,[this,start,entry](unsigned status){
+            if(status&0x80000000){kernel_.result(status);return;}
+            auto& left=start?usb_registered_:usb_started_;auto& joined=start?usb_started_:usb_registered_;
+            std::erase(left,entry);joined.insert(joined.begin(),entry);kernel_.result(0);
+        });
     };
+    // usb.prx+0x8224/+0x8364: a class driver joins with its name, interface and start and stop functions.
+    kernel.bind("sceUsbBus_driver",0xB1644BE7,"sceUsbbdRegister",[this]{
+        const auto driver=kernel_.arg(0);auto& mem=kernel_.memory;
+        const auto name=driver&&mem.contains(driver,68)?mem.load32(driver):0;
+        if(!name||!mem.load32(driver+56)||!mem.load32(driver+60)){kernel_.result(0x80243002);return;}
+        const auto endpoints=mem.load32(driver+12);
+        if(const auto first=mem.load32(endpoints);!(first&0x80000000)&&first+mem.load32(endpoints+8)>8){kernel_.result(0x80243002);return;}
+        const auto text=mem.read_c_string(name,256);
+        for(const auto* list:{&usb_registered_,&usb_started_})for(const auto other:*list)
+            if(mem.read_c_string(mem.load32(other),256)==text){kernel_.result(0x80243001);return;}
+        usb_registered_.insert(usb_registered_.begin(),driver);kernel_.result(0);
+    });
+    kernel.bind("sceUsbBus_driver",0xC1E2A540,"sceUsbbdUnregister",[this]{
+        const auto driver=kernel_.arg(0);
+        if(!driver){kernel_.result(0x80243002);return;}
+        if(std::erase(usb_registered_,driver)){kernel_.result(0);return;}
+        kernel_.result(std::find(usb_started_.begin(),usb_started_.end(),driver)==usb_started_.end()?0x80243005:0x80243006);
+    });
+    // dmacman+0x1964/+0x388: a pool of 32 operation records whose free list a driver takes from and returns to.
+    // Linking and queueing a transfer stay unbound, so a driver that really starts one stops the session.
+    kernel.bind("DmacManForKernel",0x59615199,"DmacManForKernel_59615199",[this]{
+        auto& memory=kernel_.memory;
+        if(!dma_operations_){
+            dma_operations_=kernel_.allocate_kernel(33*64);
+            memory.zero(dma_operations_,33*64);
+            for(unsigned i=0;i<32;++i){
+                const auto op=dma_operations_+64*i;
+                memory.store32(op,i<31?op+64:0);memory.store32(op+4,i?op-64:0);
+                memory.store32(op+24,1u<<i);memory.store16(op+28,0x1000);
+            }
+            memory.store32(dma_operations_+32*64,dma_operations_);
+        }
+        const auto head=dma_operations_+32*64,op=memory.load32(head);
+        if(op){
+            memory.store32(head,memory.load32(op));
+            memory.store16(op+28,0);memory.store16(op+30,0xffff);memory.store16(op+52,0xffff);
+            for(const auto field:{8u,12u,16u})memory.store32(op+field,0);
+        }
+        kernel_.result(op);
+    });
+    kernel.bind("DmacManForKernel",0x745E19EF,"DmacManForKernel_745E19EF",[this]{
+        auto& memory=kernel_.memory;const auto op=kernel_.arg(0);
+        if(!op){kernel_.result(0x800202cf);return;}
+        if(!dma_operations_||op-dma_operations_>=32*64||(op-dma_operations_)%64)throw psprecomp::Error("Invalid DMA operation "+psprecomp::hex32(op));
+        const auto flags=memory.load16(op+28);
+        if(flags&0x1000){kernel_.result(0x800202c3);return;}
+        if(flags&1){kernel_.result(0x800202be);return;}
+        if(flags&2){kernel_.result(0x800202c0);return;}
+        const auto head=dma_operations_+32*64,next=memory.load32(head);
+        for(const auto field:{4u,16u,32u,36u,40u,44u,48u,56u})memory.store32(op+field,0);
+        memory.store32(op,next);memory.store16(op+30,0xffff);memory.store16(op+28,0x1000);
+        if(next)memory.store32(next+4,op);
+        memory.store32(head,op);kernel_.result(0);
+    });
+    // usb.prx+0x8A3C..+0x8A98: usbacc enables the accessory port; one is only powered once it is attached, never here.
+    kernel.bind("sceUsbBus_driver",0x90B82F55,"sceUsbBus_driver_90B82F55",[this]{usb_accessory_=true;kernel_.result(1);});
+    kernel.bind("sceUsbBus_driver",0x7B87815D,"sceUsbBus_driver_7B87815D",[this]{usb_accessory_=false;kernel_.result(0);});
+    kernel.bind("sceUsbBus_driver",0x48CCE3C1,"sceUsbBus_driver_48CCE3C1",[this]{kernel_.result(0);});
+    kernel.bind("sceUsbBus_driver",0xFBA2072B,"sceUsbBus_driver_FBA2072B",[this]{usb_accessory_request_|=usb_accessory_;kernel_.result(1);});
+    kernel.bind("sceUsbBus_driver",0x8A3EB5D2,"sceUsbBus_driver_8A3EB5D2",[this]{kernel_.result(usb_accessory_request_);});
+    // usb.prx+0x78/+0x2A8: activation needs the bus and a started class driver; the callback hears the new state.
+    auto usb_activate=[this](bool active){
+        unsigned error=0;
+        if(kernel_.in_interrupt())error=0x80020064;
+        else if(!usb_bus_started_)error=0x80243007;
+        else if(usb_active_==active)error=0x80243001;
+        else if(active&&usb_started_.empty())error=0x80243005;
+        if(error){kernel_.result(error);return;}
+        usb_active_=active;if(usb_callback_)kernel_.notify(*usb_callback_,usb_state());kernel_.result(0);
+    };
+    kernel.bind("sceUsb",0x586DB82C,"sceUsbActivate",[usb_activate]{usb_activate(true);});
+    kernel.bind("sceUsb",0xE20B23A6,"sceUsbActivateWithCharging",[this,usb_activate]{
+        if(kernel_.arg(1)>1){kernel_.result(0x80243002);return;}
+        usb_activate(true);  // this model cannot charge over USB, so the option changes nothing
+    });
+    kernel.bind("sceUsb",0xC572A9C8,"sceUsbDeactivate",[usb_activate]{usb_activate(false);});
+    kernel.bind("sceUsb",0xC21645A4,"sceUsbGetState",[this]{kernel_.result(usb_state());});
+    // usb.prx+0x3150: waits for state bits, all (0) or any (1) of them, up to an optional time.
+    auto usb_wait=[this](bool callbacks){
+        const auto mask=kernel_.arg(0),any=kernel_.arg(1),timeout=kernel_.arg(2);
+        if(!usb_bus_started_){kernel_.result(0x80243007);return;}
+        if(timeout&&!kernel_.memory.contains(timeout,4)){kernel_.result(0x800200d3);return;}
+        const auto due=timeout?kernel_.now()+kernel_.memory.load32(timeout):0;
+        kernel_.wait_device([this,mask,any,due,cancels=usb_cancels_]()->std::optional<unsigned>{
+            const auto state=usb_state();
+            if(any?(state&mask)!=0:(state&mask)==mask)return state;
+            if(cancels!=usb_cancels_)return 0x80243009;
+            if(due&&kernel_.now()>=due)return 0x80243008;
+            return {};
+        },callbacks);
+    };
+    kernel.bind("sceUsb",0x5BE0E002,"sceUsbWaitState",[usb_wait]{usb_wait(false);});
+    kernel.bind("sceUsb",0x616F2B61,"sceUsbWaitStateCB",[usb_wait]{usb_wait(true);});
+    kernel.bind("sceUsb",0x1C360735,"sceUsbWaitCancel",[this]{
+        if(!usb_bus_started_){kernel_.result(0x80243007);return;}
+        ++usb_cancels_;kernel_.result(0);
+    });
     kernel.bind("sceUsb",0xAE5DE6AF,"sceUsbStart",[usb_driver]{usb_driver(true);});
     kernel.bind("sceUsb",0xC2464FA0,"sceUsbStop",[usb_driver]{usb_driver(false);});
     // usb.prx+0x448/+0x538 register and unregister the one state callback; registering notifies the state.
@@ -853,7 +1102,7 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         const auto callback=kernel_.arg(0);
         if(!kernel_.has_callback(callback)){kernel_.result(0x80243002);return;}
         if(usb_callback_){kernel_.result(0x80243003);return;}
-        usb_callback_=callback;kernel_.notify(callback,0x111);kernel_.result(0);
+        usb_callback_=callback;kernel_.notify(callback,usb_state());kernel_.result(0);
     });
     kernel.bind("sceUsb",0x89DE0DC5,"sceUsb_89DE0DC5",[this]{
         const auto callback=kernel_.arg(0);

@@ -219,10 +219,10 @@ std::vector<std::uint8_t> render(bool direct,unsigned lanes,bool threaded){
     memory.dcache_range(vertices,320,true,false);
     command(0x12,0x800183);command(0x1e,0);command(0x55,0x654321);command(0x58,0xff);
     command(0x1d,0);command(0x22,0);command(0x37,0);
-    for(unsigned div:{1u,4u}){
+    for(unsigned div:{0u,1u,4u}){  // zero draws as one
         const auto before=ge.triangles;
         command(0x36,div|(div<<8));command(1,vertices&0xffffff);command(5,0x404);submit();
-        require(ge.triangles==before+2*div*div);
+        require(ge.triangles==before+2*std::max(1u,div*div));
         require((memory.device_load32(0x04000000+4*(12*64+12))&0xffffff)==0x654321);
     }
     // A 4x4 spline whose u/v edges are both open (repeated end knots) is the

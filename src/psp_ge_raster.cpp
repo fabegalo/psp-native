@@ -16,6 +16,11 @@
 
 namespace pspnative {
 namespace {
+// Bytes between texture rows for a buffer width in texels. Swizzled textures are read in 16-byte block columns: the GE
+// drops the rest of a width and reads at least one column (the browser stores 2-texel wide gradients that way).
+unsigned texture_row_bytes(unsigned stride,unsigned bits,bool swizzle){
+    return swizzle?std::max(stride*bits/8&~15u,16u):(stride*bits+7)/8;
+}
 // Bytes from a texture level's base to the byte after its last texel, or 0 for a swizzled stride that is not a
 // whole number of 16-byte block columns.
 std::uint64_t texture_extent(unsigned width,unsigned height,unsigned row_bytes,unsigned bits,bool swizzle){
@@ -131,7 +136,7 @@ std::optional<GeServices::Span> GeServices::texture_rows(float low,float high)co
     // Mip levels sample other memory than level 0's rows: their draws keep the whole view.
     if(!texture_memory_.bytes||(registers_[0xc2]&0x70000)||!(low>=-1048576.0f&&high<=1048576.0f&&low<=high))return std::nullopt;
     const unsigned height=1u<<((registers_[0xb8]>>8)&15),bits=std::array<unsigned,8>{16,16,16,32,4,8,16,32}[registers_[0xc3]&7];
-    const unsigned row_bytes=((registers_[0xa8]&0x7ff)*bits+7)/8;
+    const unsigned row_bytes=texture_row_bytes(registers_[0xa8]&0x7ff,bits,registers_[0xc2]&1);
     // Nearest sampling reads row floor(v), bilinear rows floor(v-0.5) and the next; one more row each way is margin.
     std::int64_t first=std::int64_t(std::floor(low))-2,last=std::int64_t(std::floor(high))+2;
     if(first<0||last>=std::int64_t(height)){
@@ -281,7 +286,7 @@ GeServices::TextureState GeServices::read_texture_state() const {
     // Checked lazily per texel, so primitives without textured pixels keep their previous behavior.
     s.invalid=s.width>512||s.height>512||!stride||s.format>7||(registers_[0xc2]&0xf80000);
     s.base=(registers_[0xa0]&0xfffff0)|((registers_[0xa8]&0xff0000)<<8);
-    s.bits=s.format<=2?16:s.format==3?32:s.format==4?4:s.format==5?8:s.format==6?16:32;s.row_bytes=(stride*s.bits+7)/8;
+    s.bits=s.format<=2?16:s.format==3?32:s.format==4?4:s.format==5?8:s.format==6?16:32;s.row_bytes=texture_row_bytes(stride,s.bits,registers_[0xc2]&1);
     s.max_level=(registers_[0xc2]>>16)&7;s.level_mode=registers_[0xc8]&3;s.bias=float(std::int8_t(registers_[0xc8]>>16))/16;
     s.min_filter=registers_[0xc6]&7;s.mag_filter=(registers_[0xc6]>>8)&7;s.lod=s.max_level||(registers_[0xc8]&0xff0003);
     s.clut_per_level=s.format>=4&&(registers_[0xc2]&0x100);s.slope=std::bit_cast<float>(registers_[0xd0]<<8);
@@ -289,7 +294,7 @@ GeServices::TextureState GeServices::read_texture_state() const {
     for(unsigned n=1;n<=s.max_level;++n){
         const auto level_size=registers_[0xb8+n],level_stride=registers_[0xa8+n]&0x7ff;
         auto& l=s.levels[n];l.base=(registers_[0xa0+n]&0xfffff0)|((registers_[0xa8+n]&0xff0000)<<8);
-        l.width=1u<<(level_size&15);l.height=1u<<((level_size>>8)&15);l.row_bytes=(level_stride*s.bits+7)/8;
+        l.width=1u<<(level_size&15);l.height=1u<<((level_size>>8)&15);l.row_bytes=texture_row_bytes(level_stride,s.bits,registers_[0xc2]&1);
         if(l.width>512||l.height>512||!level_stride)s.invalid=true;
     }
     s.swizzle=registers_[0xc2]&1;s.clamp_u=registers_[0xc7]&1;s.clamp_v=registers_[0xc7]&0x100;

@@ -92,6 +92,35 @@ int main(){try{
         require(two.sum[70]==100&&two.sum[71]==-100&&two.sum[72]==2&&two.sum[73]==-2&&src.front_frames()==72,"SRC gap at buffer boundary or gain");
         AudioGrain rest;rest.add(src,read);rest.add(src,read);
         require(src.buffers.empty()&&src.release()==0&&!src.reserved,"SRC drain and release");
+        // Menu music arrives at its own rate: 22050 Hz doubles every frame, halfway values in between.
+        require(src.reserve(64,12345)==0x8026000a&&src.reserve(64,22050)==0,"SRC rates");
+        src.buffers.push_back({0x1000,33,0x8000});
+        require(src.front_frames()==66,"SRC frames at half rate");
+        auto ramp=[](unsigned a){return static_cast<std::int16_t>(int((a&0xfff)/4)*100);};
+        AudioGrain half;half.add(src,ramp);
+        require(half.sum[0]==0&&half.sum[2]==50&&half.sum[4]==100&&half.sum[126]==3150&&src.front_frames()==2,"SRC interpolation");
+        AudioGrain end;end.add(src,ramp);
+        require(end.sum[0]==3200&&end.sum[2]==3200&&end.sum[4]==0&&src.release()==0,"SRC end at half rate");
+    }
+    {   // Playback speed: the recorded one changes nothing; others change the duration and keep the pitch.
+        constexpr unsigned frames=44100;
+        std::vector<std::int16_t> tone(2*frames);
+        for(unsigned i=0;i<frames;++i)tone[2*i]=tone[2*i+1]=static_cast<std::int16_t>(std::lround(12000*std::sin(i*2*3.14159265358979*441/44100)));
+        for(const unsigned speed:{2048u,1024u,3072u,4096u}){
+            pspnative::AudioStretch stretch;stretch.speed=speed;
+            for(unsigned at=0;at<frames;at+=2048)
+                stretch.write(std::span(tone).subspan(2*at,2*std::min(2048u,frames-at)));
+            stretch.finish();
+            const auto length=stretch.frames();const auto out=stretch.read(length);
+            if(speed==2048){require(out==tone&&!stretch.frames(),"Recorded speed must not change the samples");continue;}
+            require(std::abs(int(length)-int(std::uint64_t(frames)*2048/speed))<1600,"Playback speed duration");
+            unsigned rises=0;int peak=0,step=0;
+            for(unsigned i=1;i<length-600;++i){
+                rises+=out[2*i-2]<0&&out[2*i]>=0;peak=std::max(peak,std::abs(int(out[2*i])));step=std::max(step,std::abs(int(out[2*i])-out[2*i-2]));
+            }
+            require(std::abs(int(rises)-int((length-600)/100))<=2,"Playback speed pitch");
+            require(peak>11900&&peak<=12000&&step<1000,"Playback speed joins");  // the tone itself moves by at most 754
+        }
     }
     std::cout<<"Channel DMA, rest lengths, release, contention, SRC buffers and Q15 accumulation passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

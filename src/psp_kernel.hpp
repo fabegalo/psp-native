@@ -47,6 +47,13 @@ public:
     void tick();
     void delay(std::uint64_t usec, bool callbacks=false);
     unsigned create_event(std::string name,unsigned attributes,unsigned bits);
+    // SceKernelIdListType of a live object, 0 for no such UID.
+    unsigned object_type(unsigned id) const;
+    // Sets bits of a guest event flag for a device; false when the UID is no event flag.
+    bool set_event(unsigned id,unsigned bits) {
+        const auto it=events_.find(id);if(it==events_.end())return false;
+        it->second.bits|=bits;return true;
+    }
     // `event` and `mask` name the kernel event a thread status reports for the wait; 0 takes the shared device event.
     void wait_device(std::function<std::optional<unsigned>()> poll,bool callbacks=false,unsigned event=0,unsigned mask=0);
     void notify(unsigned callback, unsigned argument);
@@ -58,7 +65,9 @@ public:
     // sceKernelGetUserLevel of the current thread (kernel 8, user 0, VSH 4, ...).
     unsigned user_level() const {return (threads_.at(current_).attributes>>28)^8;}
     void invoke(unsigned entry, unsigned a0, unsigned a1, unsigned a2,std::function<void(unsigned)> finish={});
-    bool interrupt(unsigned entry,unsigned a0,unsigned a1,unsigned gp,unsigned a2=0);
+    // `prepare` may finish the handler's registers; `finish` takes the value it returns.
+    bool interrupt(unsigned entry,unsigned a0,unsigned a1,unsigned gp,unsigned a2=0,
+                   const std::function<void(psprecomp::AllegrexContext&)>& prepare={},std::function<void(unsigned)> finish={});
     std::function<void()> pump;
     psprecomp::Runtime& machine;
     psprecomp::GuestMemory& memory;
@@ -86,6 +95,7 @@ public:
     bool host_busy{};
     unsigned compiled_sdk{}, compiler_version{}, exit_callback{};
     std::array<std::uint8_t,8> qtgp2{};
+    unsigned cache_mode{};  // coprocessor 0 register 24, bit 0; init clears it on a PSP-1000
     // Main interrupt handlers (interruptman+0x123C). Only sources listed in
     // register_services() are accepted; none of them is raised yet.
     struct MainInterrupt {unsigned entry{},argument{},gp{};bool enabled{};};
@@ -103,7 +113,7 @@ public:
     std::vector<std::uint8_t> game_info_seed;
 private:
     friend class AotModules;
-    std::map<unsigned,unsigned> prx_targets_;
+    std::map<unsigned,unsigned> prx_targets_;  // 0 once the exporting module is unloaded
     std::map<std::pair<std::string,unsigned>,std::pair<std::string,std::function<void()>>> services_;
     static void prx_jump(psprecomp::Runtime&,psprecomp::AllegrexContext&);
     // Suspended is READY|SUSPEND; a suspended waiting thread stays Waiting with suspended set (WAIT|SUSPEND).
@@ -132,13 +142,13 @@ private:
         bool callbacks{},suspended{};
         // sceKernelExitDeleteThread: removed (stack released) once another thread runs.
         bool delete_on_exit{},host_call{};
-        int exit_status{};
+        int exit_status{static_cast<int>(0x800201a2)};  // DORMANT until started, then NOT_DORMANT until it ends
         std::vector<CallbackFrame> returns;
         std::function<std::optional<unsigned>()> poll;
         bool replace_context{};
         unsigned wait_hle{UINT32_MAX};  // import whose call made this thread wait
     };
-    struct Semaphore { int count{}, maximum{}; unsigned attributes{}; int initial{}; };
+    struct Semaphore { int count{}, maximum{}; unsigned attributes{}; int initial{}; std::string name; };
     struct Event { unsigned bits{}, attributes{},initial{};std::string name; };
     struct Callback { unsigned owner{}, entry{}, argument{}, count{}, notify_arg{}; };
     struct Pool { unsigned base{}, stride{}, count{}, attributes{}, next{}; std::set<unsigned> free; };
@@ -146,6 +156,11 @@ private:
     // Variable-size pool: 8-byte granules, an 8-byte header per block, blocks
     // taken from the top of the highest free range that fits.
     struct VarPool { std::string name; unsigned base{}, size{}, attributes{}; std::map<unsigned,unsigned> free, used; };
+    // An alarm (one deadline on the system clock) or a VTimer (its own clock, running while active).
+    struct Timer {
+        bool alarm{},active{};unsigned handler{},argument{},gp{};
+        std::uint64_t base{},schedule{};  // the clock reads base, plus the system time while active
+    };
     struct Mutex { std::string name; unsigned attributes{}, owner{}, initial{}; int count{}; };
     std::map<unsigned, unsigned> free_;
     std::map<unsigned, std::pair<unsigned,unsigned>> blocks_;
@@ -160,8 +175,11 @@ private:
     std::map<unsigned, Mailbox> mailboxes_;
     std::map<unsigned, VarPool> vpls_;
     std::map<unsigned, Mutex> mutexes_;
+    std::map<unsigned, Timer> timers_;
+    unsigned running_timer_{};  // whose handler is running
     std::set<std::string> traced_;
     bool dispatch_enabled_{true};
+    unsigned object_records_{},object_record_{};  // recent sysmem UID blocks shown to drivers
     unsigned current_{}, next_id_{0x100}, gp_{}, return_pc_{}, callback_return_pc_{};
     unsigned device_event_{};  // shared by device waits whose service names no event
     unsigned interrupt_thread_{},calling_hle_{UINT32_MAX};
@@ -175,7 +193,10 @@ private:
     void start(unsigned id, unsigned size, unsigned pointer);
     void reserve(unsigned first, unsigned size);
     void schedule(bool rotate=false);
+    std::string object_name(unsigned address) const;  // up to 31 characters, as the firmware keeps of a longer name
     void update_waiters();
+    std::uint64_t timer_due(const Timer& timer) const;  // system time of the next handler call, 0 for none
+    void dispatch_timers();
     unsigned take_fpl(Pool& pool);
     void allocate_fpl(bool blocking,bool callbacks);
     unsigned take_vpl(VarPool& pool,unsigned size);

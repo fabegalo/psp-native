@@ -7,6 +7,7 @@ are never executed or used as build scripts.
 """
 import argparse
 import contextlib
+import errno
 import functools
 import hashlib
 import json
@@ -99,13 +100,15 @@ def session_stop():
 
 
 def patiently(operation, *arguments, **options):
-    """On Windows an antivirus that is examining a new file or folder denies access to it for a moment."""
+    """On Windows an antivirus that is examining a new file or folder denies access to it for a moment.
+    A deleted file that it still holds also keeps its folder from being empty."""
     deadline = time.monotonic() + ACCESS_WAIT
     while True:
         try:
             return operation(*arguments, **options)
-        except PermissionError:
-            if os.name != 'nt' or time.monotonic() >= deadline:
+        except OSError as error:
+            held = isinstance(error, PermissionError) or error.errno == errno.ENOTEMPTY
+            if not held or os.name != 'nt' or time.monotonic() >= deadline:
                 raise
             time.sleep(0.05)
 
@@ -792,7 +795,7 @@ def runtime_sources():
     """Everything a session binary is built from besides the prepared library."""
     # VERSION exists in packages and CI; a checkout's computed version follows from these sources.
     files = [p for p in (ROOT / 'CMakeLists.txt', ROOT / 'VERSION', ROOT / 'deps.lock.json') if p.is_file()]
-    for folder in ('src', 'third_party/atrac'):
+    for folder in ('src', 'third_party/atrac', 'third_party/minimp3', 'third_party/aacdec'):
         files += sorted(p for p in (ROOT / folder).rglob('*') if p.is_file() and '__pycache__' not in p.parts)
     return {p.relative_to(ROOT).as_posix(): sha_file(p) for p in files}
 
@@ -1182,10 +1185,81 @@ VSH_661_01G = (
     (0x08310000, 'kd/chkreg.prx'), (0x08300000, 'kd/chnnlsv.prx'), (0x08320000, 'kd/utility.prx'),
     (0x08350000, 'kd/impose_01g.prx'), (0x08340000, 'kd/vshbridge.prx'), (0x08A00000, 'vsh/module/paf.prx'),
     (0x08C10000, 'vsh/module/common_gui.prx'), (0x08C00000, 'vsh/module/common_util.prx'),
-    (0x08900000, 'vsh/module/vshmain.prx'), (0x09F4C000, 'vsh/module/opening_plugin.prx'),
+    (0x089A3300, 'vsh/module/vshmain.prx'), (0x09F4C000, 'vsh/module/opening_plugin.prx'),
     (0x09FD0000, 'kd/mpeg_vsh.prx'), (0x09F5BE00, 'vsh/module/sysconf_plugin.prx'),
     (0x08800400, 'vsh/module/impose_plugin.prx'), (0x08805000, 'vsh/module/game_plugin.prx'),
+    # Plugins the XMB opens one at a time share the first free block, so their bases repeat; a path listed
+    # twice serves layouts or partitions that differ between the plugins that load it.
+    (0x08805000, 'vsh/module/savedata_plugin.prx'), (0x08805000, 'vsh/module/launcher_plugin.prx'),
+    (0x08805000, 'vsh/module/msvideo_plugin.prx'), (0x08805000, 'vsh/module/video_plugin.prx'),
+    (0x08805000, 'vsh/module/camera_plugin.prx'), (0x08805000, 'vsh/module/update_plugin.prx'),
+    (0x08805000, 'vsh/module/psn_plugin.prx'), (0x08805000, 'vsh/module/netplay_client_plugin.prx'),
+    (0x08805000, 'vsh/module/radioshack_plugin.prx'), (0x08805000, 'vsh/module/premo_plugin.prx'),
+    (0x08805000, 'vsh/module/lftv_plugin.prx'), (0x08809200, 'vsh/module/lftv_main_plugin.prx'),
+    (0x0886D400, 'vsh/module/lftv_middleware.prx'),
+    # Photo and Music: the browser with its parser and both players, then the column's own list.
+    (0x0880A400, 'vsh/module/content_browser.prx'), (0x08845900, 'vsh/module/file_parser_base.prx'),
+    (0x08850600, 'vsh/module/music_player.prx'), (0x08895100, 'vsh/module/music_parser.prx'),
+    (0x088AEC00, 'vsh/module/visualizer_plugin.prx'), (0x088C5100, 'vsh/module/photo_player.prx'),
+    (0x08903300, 'vsh/module/photo_main_plugin.prx'), (0x08905C00, 'vsh/module/photo_browser.prx'),
+    (0x08903300, 'vsh/module/music_main_plugin.prx'), (0x08905D00, 'vsh/module/music_browser.prx'),
+    # Video, and the plugins that open above another one.
+    (0x08808800, 'vsh/module/msvideo_main_plugin.prx'), (0x08809D00, 'vsh/module/video_main_plugin.prx'),
+    (0x08834300, 'vsh/module/htmlviewer_plugin.prx'), (0x088A0000, 'vsh/module/netconf_plugin.prx'),
+    (0x08860000, 'vsh/module/osk_plugin.prx'), (0x088F0000, 'vsh/module/auth_plugin.prx'),
+    (0x088E0000, 'vsh/module/dnas_plugin.prx'), (0x088D0000, 'vsh/module/libpspvmc.prx'),
+    # RSS Channel above the players, the information board, and the pieces other plugins add.
+    (0x08903300, 'vsh/module/rss_main_plugin.prx'), (0x08907F00, 'vsh/module/rss_common.prx'),
+    (0x08920400, 'vsh/module/rss_browser.prx'), (0x08937500, 'vsh/module/rss_downloader.prx'),
+    (0x08948C00, 'vsh/module/rss_subscriber.prx'), (0x08850600, 'vsh/module/content_browser.prx'),
+    (0x08951000, 'vsh/module/recommend_launcher_plugin.prx'), (0x08954600, 'vsh/module/recommend_main.prx'),
+    (0x08956F00, 'vsh/module/recommend_browser.prx'), (0x08951000, 'vsh/module/adhoc_transfer.prx'),
+    (0x08960200, 'vsh/module/netconf_plugin_auto_bfl.prx'), (0x08960200, 'vsh/module/netconf_plugin_auto_nec.prx'),
+    (0x09F5B400, 'kd/pspnet_adhoc_transfer_int.prx'),
+    # Kernel drivers that plugins load go below the boot drivers.
+    (0x08280000, 'kd/ifhandle.prx'), (0x08283E00, 'kd/memab.prx'), (0x08287D00, 'kd/pspnet_adhoc_auth.prx'),
+    (0x0828C800, 'kd/http_storage.prx'), (0x0828D200, 'kd/cert_loader.prx'), (0x0828E600, 'kd/mcctrl.prx'),
+    (0x0828FE00, 'kd/np_core.prx'), (0x08290D00, 'kd/libdnas_core.prx'), (0x08295E00, 'kd/mlnbridge.prx'),
+    (0x082A7400, 'kd/mlnbridge_msapp.prx'), (0x082A7D00, 'kd/mgvideo.prx'), (0x082B2F00, 'kd/usbacc.prx'),
+    (0x082B3D00, 'kd/usbcam.prx'), (0x082BD400, 'kd/usbstor.prx'), (0x082BFB00, 'kd/usbstormgr.prx'),
+    (0x082C6D00, 'kd/usbstorms.prx'), (0x082CC600, 'kd/usbstorboot.prx'), (0x082CE300, 'kd/lflash_fatfmt.prx'),
+    # Network libraries stay together in the large block below the thread stacks.
+    (0x09E40000, 'kd/pspnet.prx'), (0x09E4C900, 'kd/pspnet_adhoc.prx'), (0x09E54400, 'kd/pspnet_adhocctl.prx'),
+    (0x09E5C500, 'kd/pspnet_adhoc_matching.prx'), (0x09E61100, 'kd/pspnet_inet.prx'),
+    (0x09E96F00, 'kd/pspnet_resolver.prx'), (0x09E99A00, 'kd/pspnet_apctl.prx'), (0x09EB2500, 'kd/libssl.prx'),
+    (0x09EE4100, 'kd/libhttp.prx'), (0x09F00900, 'kd/libparse_http.prx'), (0x09F01200, 'kd/libparse_uri.prx'),
+    (0x09F03E00, 'kd/np.prx'), (0x09F09E00, 'kd/np_auth.prx'), (0x09F0D800, 'kd/np_service.prx'),
+    (0x09F1F400, 'kd/np_commerce2.prx'), (0x09F2A200, 'kd/np_commerce2_store.prx'),
+    (0x09F44500, 'kd/np_commerce2_regcam.prx'),
+    # Media and service libraries take the second free block from its end.
+    (0x08903300, 'vsh/module/mcore.prx'), (0x08909A00, 'vsh/module/mlncmn.prx'), (0x08944800, 'kd/mp4msv.prx'),
+    (0x08944800, 'vsh/module/mlnbb.prx'),
+    (0x0896A700, 'kd/libasfparser.prx'), (0x08977E00, 'kd/libdnas.prx'), (0x0897C300, 'kd/libupdown.prx'),
+    (0x08980300, 'kd/pspnet_upnp.prx'), (0x0898B800, 'kd/pspnet_wispr.prx'), (0x0898FA00, 'kd/libaudiocodec2.prx'),
+    (0x08994800, 'kd/pspnet_adhoc_download.prx'), (0x08BD4000, 'vsh/module/mlnusb.prx'),
+    (0x08BF0800, 'vsh/module/libfont_arib.prx'),
+    # Plugins with little memory of their own load the network libraries in the volatile memory partition.
+    (0x08690000, 'kd/pspnet.prx'), (0x0869C900, 'kd/pspnet_inet.prx'), (0x086D2700, 'kd/pspnet_apctl.prx'),
+    (0x086EB200, 'kd/pspnet_resolver.prx'), (0x086EDD00, 'kd/libparse_http.prx'), (0x086EE600, 'kd/libparse_uri.prx'),
+    (0x086F1200, 'kd/libhttp.prx'), (0x0870DA00, 'kd/libssl.prx'), (0x0873F600, 'kd/libdnas.prx'),
+    (0x08743B00, 'kd/np.prx'), (0x08749B00, 'kd/np_auth.prx'), (0x0874D500, 'kd/np_service.prx'),
+    (0x0875F100, 'kd/np_commerce2.prx'), (0x08769F00, 'kd/np_commerce2_store.prx'),
+    (0x08784200, 'kd/np_commerce2_regcam.prx'),
+    # The Internet Browser: only libwww is loaded in the volatile memory partition.
+    (0x08400000, 'vsh/module/libwww.prx'), (0x09E37300, 'vsh/module/netfront.prx'),
+    (0x08859000, 'vsh/module/mm_flash.prx'), (0x08933600, 'vsh/module/htmlviewer_ui.prx'),
+    (0x08BD4000, 'vsh/module/libslim.prx'), (0x08BE9400, 'vsh/module/libfont_hv.prx'),
+    (0x08BF5000, 'vsh/module/hvauth_r.prx'), (0x09F5F000, 'vsh/module/osk_plugin.prx'),
+    (0x09F79000, 'vsh/module/auth_plugin.prx'), (0x09F7BE00, 'vsh/module/netconf_plugin.prx'),
+    (0x09FA3E00, 'kd/pspnet_upnp.prx'), (0x08C04300, 'kd/pspnet_wispr.prx'),
+    (0x08C04300, 'vsh/module/netconf_plugin_auto_bfl.prx'), (0x08C04300, 'vsh/module/netconf_plugin_auto_nec.prx'),
+    # Coming from RSS Channel or Internet Radio, the network pools are already at the start of that partition.
+    (0x0844B000, 'vsh/module/libwww.prx'), (0x08470800, 'vsh/module/libwww.prx'),
+    # Remote Play runs above psn_plugin; a card with videos brings the network libraries up before the player.
+    (0x08813200, 'vsh/module/premo_plugin.prx'), (0x09E37300, 'vsh/module/msvideo_main_plugin.prx'),
+    (0x0896A700, 'vsh/module/mcore.prx'),
 )
+VSH_BOOT_COUNT = 1 + [path for _, path in VSH_661_01G].index('vsh/module/vshmain.prx')
 
 
 # Modules the original utility.prx loads itself during a game's savedata request (A12/A16). It locks the
@@ -1534,6 +1608,14 @@ def generate_prx_inputs(generator, jobs, parallelism):
         return list(pool.map(generate, jobs))
 
 
+def run_modules(command, modules, **kw):
+    """Run psp-aot-check with its modules in a file: the whole XMB set exceeds a Windows command line."""
+    with temporary_folder(dir=LOCAL) as folder:
+        listing = Path(folder) / 'modules.txt'
+        listing.write_bytes(''.join(field + '\n' for field in modules).encode())
+        run([*command, '--modules', listing], **kw)
+
+
 def prepare_prxs(args):
     """Prepare relocatable images by source and base, independently of any game."""
     cmake = shutil.which('cmake')
@@ -1541,7 +1623,9 @@ def prepare_prxs(args):
     if not checking and (not cmake or not shutil.which('ninja')):
         raise ValueError('PRX preparation needs CMake and Ninja')
     sources = [(args.load_base, args.content)] + [(int(base, 0), Path(path)) for base, path in args.prx]
-    if len({base for base, _ in sources}) != len(sources):
+    # Only XMB plugins that never coexist may share a base; the boot images and explicit --prx mappings may not.
+    exclusive = sources[:VSH_BOOT_COUNT] if args.vsh_set else sources
+    if len({base for base, _ in exclusive}) != len(exclusive) or len(set(sources)) != len(sources):
         raise ValueError('Duplicate PRX mapping')
     # The game is a separate boot (LoadExec), so its user-partition base never coexists with the VSH images.
     game = umd_game(args.umd, prepare=not checking) if args.umd else None
@@ -1610,7 +1694,7 @@ def prepare_prxs(args):
                     raise ValueError('PRX changed during publication')
                 replace(copy, root / (digest + extension))
             candidates[root] = (root / (digest + extension), digest)
-    command = [BUILD / ('psp-aot-check' + EXE)]
+    command, modules = [BUILD / ('psp-aot-check' + EXE)], []
     game_env = {}
     if game:
         source, identity = requests.pop()
@@ -1635,6 +1719,9 @@ def prepare_prxs(args):
         if names.count('vshmain.prx') != 1:
             raise ValueError('Direct VSH startup needs exactly one vshmain.prx')
         command.extend(['--start-vsh', str(names.index('vshmain.prx') + 1)])
+    elif args.vsh_set:
+        # The boot images stay resident together; each plugin then registers and retires alone.
+        command.extend(['--resident', str(VSH_BOOT_COUNT)])
     elif args.start_prxs or args.cycle_prxs:
         command.extend(['--cycle' if args.cycle_prxs else '--start', str(len(requests))])
     if args.guest:
@@ -1657,14 +1744,14 @@ def prepare_prxs(args):
         if not artifact or sha_file(source) != identity['source']:
             raise ValueError('Unverified PRX before mapping')
         binary, digest = artifact
-        command.extend([source, binary, identity['source'], digest, identity['base']])
+        modules.extend([str(source), str(binary), identity['source'], digest, identity['base']])
     if args.savedata_catalog:
         with temporary_folder(dir=LOCAL) as stick:
             command.insert(stick_index, stick)
             if args.savedata_roundtrip:
                 env = dict(os.environ, PSP_NATIVE_PROBE_STICK=str(Path(stick).resolve()))
                 for operation in ('--list-save', '--list-load'):
-                    run([command[0], operation, *command[2:]], env=env)
+                    run_modules([command[0], operation, *command[2:]], modules, env=env)
                     slot = Path(stick) / 'PSP' / 'SAVEDATA' / (sfo['DISC_ID'] + '00')
                     param, payload = slot / 'PARAM.SFO', slot / 'DATA.BIN'
                     if not (0 < param.stat().st_size <= SFO_LIMIT and payload.stat().st_size > 0):
@@ -1681,7 +1768,7 @@ def prepare_prxs(args):
                     else:
                         print('Savedata roundtrip verified in a fresh process', flush=True)
             else:
-                run(command)
+                run_modules(command, modules)
     elif args.start_vsh:
         print('Stage: Starting PSP', flush=True)
         # A game started from the XMB renders like a direct session: same GE execution, raster lanes and memory.
@@ -1716,7 +1803,7 @@ def prepare_prxs(args):
                 print('Console IdStorage: absent', flush=True)
             command.insert(3, console)
             with session_stop():
-                run(command, env=env)
+                run_modules(command, modules, env=env)
         else:
             region = args.console_region or 'us'
             if region == 'none':
@@ -1727,9 +1814,9 @@ def prepare_prxs(args):
             with temporary_folder(dir=LOCAL) as stick:
                 command.insert(3, stick)
                 with session_stop():
-                    run(command, env=env)
+                    run_modules(command, modules, env=env)
     else:
-        run(command, env=dict(os.environ, **game_env))
+        run_modules(command, modules, env=dict(os.environ, **game_env))
     # Publish only after the host accepts the ABI, mappings and registration.
     for identity, _, _ in pending:
         root = prx_cache(identity)

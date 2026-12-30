@@ -233,7 +233,18 @@ int main(){try{
         require(rename_entry("ms0:/new","another")==0x80010002);
         require(std::filesystem::file_size(root/"ms0"/"FINAL"/"check.bin")==4);
         require(rename_entry("ms0:/FINAL","NEW")==0);
+        // Deleting an item from the XMB: files go one by one, then each folder once it is empty.
+        path("ms0:/NEW");require(call(0x1117C65F,{name})==0x8001005a&&call(0xF27A9C51,{name})==0x80010015);
+        path("ms0:/NEW/check.bin");require(call(0x1117C65F,{name})==0x80010014&&call(0xF27A9C51,{name})==0&&call(0xF27A9C51,{name})==0x80010002);
+        path("fatms0:/new");require(call(0x1117C65F,{name})==0&&call(0x1117C65F,{name})==0x80010002);
+        require(!std::filesystem::exists(root/"ms0"/"NEW")&&!std::filesystem::exists(root/"ms0"/"FINAL"));
+        path("ms0:/");require(call(0x1117C65F,{name})==0x80010016);
+        path("ms0:/ASYNC.BIN");const auto queued=call(0x109F50BC,{name,0x602,0777});m.store32(data,0x04030201);
+        require(call(0x0FACAB19,{queued,data,4})==0&&call(0x42EC03AC,{queued,data,4})==0x80020329);storage.pump();
+        require(call(0xE23EEC33,{queued,result})==0&&m.load32(result)==4&&m.load32(result+4)==0&&call(0x810C4BC3,{queued})==0);
+        require(std::filesystem::file_size(root/"ms0"/"ASYNC.BIN")==4&&call(0xF27A9C51,{name})==0);
         path("flash0:/NEW");require(call(0x06A70004,{name,0777})==0x8001001e);
+        require(call(0x1117C65F,{name})==0x8001001e&&call(0xF27A9C51,{name})==0x8001001e);
         {
             // flash1 is writable FAT on its console overlay; the extracted original stays untouched.
             std::filesystem::create_directories(root/"F1"/"vsh"/"theme");std::filesystem::create_directories(root/"flash1");
@@ -244,8 +255,30 @@ int main(){try{
         }
         path("ms0:/../disc.iso");require(call(0xB29DDF9C,{name})==0x80010002);
         path("ms0:");m.store32(result,data);require(call(0x54F5FB11,{name,0x02425818,result,4,0,0})==0&&m.load32(data+4)<=m.load32(data)&&m.load32(data+12)==512&&m.load32(data+16)==64);
-        path("fatms0:");m.store32(data,7);
+        // Only the PSP Go has internal storage.
+        path("ef0:");require(call(0x54F5FB11,{name,0x02425818,result,4,0,0})==0x80020321);
+        path("fatms0:");require(call(0x54F5FB11,{name,0x0240d81e,0,0,0,0})==0);m.store32(data,7);
         require(call(0x54F5FB11,{name,0x02425823,0,0,data,4})==0&&m.load32(data)==1&&call(0x54F5FB11,{name,0x02425823,0,0,0,4})==0x80010016);
+        {   // 0x02415830 moves a file between directories of the volume and never replaces one.
+            const auto stick=root/"ms0"/"MOVE";std::filesystem::create_directories(stick/"A");std::filesystem::create_directories(stick/"B");
+            std::ofstream(stick/"A"/"one")<<"1";std::ofstream(stick/"B"/"two")<<"2";
+            const auto text=[&](unsigned at,std::string_view value){for(unsigned i=0;i<=value.size();++i)m.store8(at+i,i<value.size()?value[i]:0);};
+            const auto move=[&](std::string_view from,std::string_view to){
+                text(data+64,from);text(data+192,to);m.store32(data,data+64);m.store32(data+4,data+192);
+                path("ms0:");return call(0x54F5FB11,{name,0x02415830,data,8,0,0});
+            };
+            require(move("/MOVE/A/one","/MOVE/B/two")==0x80010011&&move("/MOVE/A/none","/MOVE/B/x")==0x80010002);
+            require(move("/MOVE/A/one","ms0:/MOVE/B/x")==0x80010016&&call(0x54F5FB11,{name,0x02415830,data,4,0,0})==0x80010016);
+            require(move("/MOVE/A/one","/MOVE/B/one")==0&&!std::filesystem::exists(stick/"A"/"one")&&std::filesystem::file_size(stick/"B"/"one")==1);
+            require(move("/MOVE/B/one","/../../moved")==0&&std::filesystem::exists(root/"ms0"/"moved"));  // stays on the card
+        }
+        path("msstor0:");
+        const auto card=call(0x109F50BC,{name,1,0});require(card<0x80000000);
+        for(unsigned at=0;at<100;at+=4)m.store32(data+at,0x55555555);
+        require(call(0x63632449,{card,0x02125803,0,0,data,95})==0x80220183&&call(0x63632449,{card,0x02125803,0,0,data,96})==0);
+        require(m.load32(data)==0&&m.load32(data+92)==0&&m.load32(data+96)==0x55555555&&call(0x810C4BC3,{card})==0);
+        require(call(0x54F5FB11,{name,0x02125802,0,0,data,4})==0&&m.load32(data)==0);
+        path("msstor0p1:");const auto bare=call(0x109F50BC,{name,1,0});require(bare<0x80000000&&call(0x810C4BC3,{bare})==0);
         path("msstor0p1:/");
         const auto partition=call(0x109F50BC,{name,1,0});
         require(partition<0x80000000);
@@ -261,6 +294,16 @@ int main(){try{
         path("mscmhc0:");
         require(call(0x54F5FB11,{name,0x02025806,0,0,data,3})==0x80220081);
         require(call(0x54F5FB11,{name,0x02025806,0,0,data,4})==0&&m.load32(data)==1);
+        // An event flag registered with the controller learns at once of the inserted card, until it is removed.
+        m.store32(result,1);require(call(0x54F5FB11,{name,0x0203d802,result,4,data,4})==0x80220081);
+        {
+            auto& cpu=runtime.cpu();m.store32(data+32,0x6d73);unsigned at=4;for(const auto a:{data+32,0u,0u,0u})cpu.gpr[at++]=a;
+            runtime.invoke_import("ThreadManForUser",0x55C20A00,cpu);const auto event=cpu.gpr[2];require(event<0x80000000);
+            m.store32(result,event);require(call(0x54F5FB11,{name,0x0203d802,result,4,data,4})==0&&m.load32(data)==0);
+            cpu.gpr[4]=event;cpu.gpr[5]=1;cpu.gpr[6]=0x20;cpu.gpr[7]=data+8;cpu.gpr[8]=0;
+            runtime.invoke_import("ThreadManForUser",0x30FD48F0,cpu);require(cpu.gpr[2]==0&&m.load32(data+8)==1);
+            m.store32(result,0);require(call(0x54F5FB11,{name,0x0201d803,result,4})==0&&call(0x54F5FB11,{name,0x0201d803,result,4})==0x80220081);
+        }
         m.store32(data+4,123);
         require(call(0x54F5FB11,{name,0x02015807,0,0,data,3})==0x80220081);
         require(call(0x54F5FB11,{name,0x02015807,result,4,data,4})==0x80220081);
@@ -369,6 +412,23 @@ int main(){try{
             // Imported physical pairs replace the reconstruction; flags without bit 31 never match.
             storage.import_disc_regions({{0x21,0x80000000u},{0x02,0x00000000u}});
             require(validate(0x20,1)==1&&validate(0,0xF)==0&&validate(0,2)==0);
+            {   // The format empties the card for the console, closes its files and keeps the folder's contents beside it.
+                const auto stick=root/"ms0",kept=root/"ms0.before-format-1";std::ofstream(stick/"KEEP")<<"player data";
+                const auto io=[&](unsigned nid,std::string_view text,std::initializer_list<unsigned> rest){
+                    auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;
+                    for(unsigned i=0;i<=text.size();++i)runtime.memory().store8(name+i,static_cast<std::uint8_t>(i<text.size()?text[i]:0));
+                    cpu.gpr[4]=name;unsigned r=5;for(const auto v:rest)cpu.gpr[r++]=v;
+                    runtime.invoke_import("IoFileMgrForUser",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];};
+                const auto open=io(0x109F50BC,"ms0:/KEEP",{1,0});require(open<0x80000000);
+                runtime.memory().store32(input,0);
+                require(io(0x54F5FB11,"fatms0:",{0x0241d813,input,4,0,0})==0x80010016&&std::filesystem::exists(stick/"KEEP"));
+                runtime.memory().store32(input,input+8);runtime.memory().store32(input+8,0);
+                require(io(0x54F5FB11,"fatms0:",{0x0241d813,input,4,0,0})==0);
+                require(std::filesystem::is_empty(stick)&&std::filesystem::file_size(kept/"KEEP")==11);
+                runtime.cpu().gpr[4]=open;runtime.invoke_import("IoFileMgrForUser",0x810C4BC3,runtime.cpu());require(runtime.cpu().gpr[2]==0x80020323);
+                require(io(0x109F50BC,"ms0:/KEEP",{1,0})==0x80010002&&io(0x06A70004,"ms0:/PSP",{0x1ff})==0);
+                require(io(0x54F5FB11,"fatms0:",{0x0241d813,input,4,0,0})==0&&std::filesystem::is_directory(root/"ms0.before-format-2"/"PSP")&&std::filesystem::exists(kept/"KEEP"));
+            }
             // sceKernelLoadExecVSHDisc (loadexec+0x2384): only a VSH-level caller reaches the reboot.
             auto call=[&](const char* library,unsigned nid,std::initializer_list<unsigned> values){
                 auto& cpu=runtime.cpu();cpu.pc=0x08000400;cpu.gpr[31]=0x08000400;unsigned r=4;for(const auto v:values)cpu.gpr[r++]=v;
@@ -377,6 +437,7 @@ int main(){try{
             const std::string boot="disc0:/PSP_GAME/SYSDIR/EBOOT.BIN";
             for(unsigned i=0;i<=boot.size();++i)runtime.memory().store8(path+i,i<boot.size()?static_cast<std::uint8_t>(boot[i]):0);
             require(call("LoadExecForKernel",0xD8320A28,{path,0})==0x80020149&&!runtime.stopped()&&!kernel.load_exec);
+            require(call("LoadExecForKernel",0x08F7166C,{0})==0x80020149&&!runtime.stopped()&&!kernel.load_exec);
             // A kernel caller creates a VSH thread (attributes 0xC0000000); the boot thread exits so it runs.
             runtime.register_function(0x08000400,&entry,"vsh thread");
             for(unsigned i=0;i<4;++i)runtime.memory().store8(thread_name+i,static_cast<std::uint8_t>("vsh"[i]));
@@ -396,6 +457,11 @@ int main(){try{
             require(runtime.stopped()&&kernel.load_exec&&kernel.load_exec->api==0x120&&kernel.load_exec->path==boot&&kernel.load_exec->key=="game"&&
                     kernel.load_exec->arguments.size()==boot.size()+1&&kernel.load_exec->arguments.back()==0&&
                     kernel.load_exec->vshmain_arguments==std::vector<std::uint8_t>{1,2,3,4});
+            // The VSH restarts itself: no path, its own arguments back.
+            kernel.load_exec.reset();runtime.memory().store32(param+4,0);
+            call("LoadExecForKernel",0x08F7166C,{param});
+            require(kernel.load_exec&&kernel.load_exec->api==0x220&&kernel.load_exec->path.empty()&&kernel.load_exec->key=="vsh"&&
+                    kernel.load_exec->arguments.empty()&&kernel.load_exec->vshmain_arguments==std::vector<std::uint8_t>{1,2,3,4});
         }
         // Missing, malformed and unknown fields stop instead of answering.
         for(const auto& [umd,region]:std::vector<std::pair<std::string,std::optional<std::pair<std::uint16_t,unsigned>>>>{

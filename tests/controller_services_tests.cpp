@@ -62,6 +62,12 @@ int main() {
             pspnative::HostWindow window;pspnative::ControllerServices controls(kernel,window);pspnative::DeviceServices devices(kernel,false);
             pspnative::DisplayServices display(kernel,window);
             runtime.invoke_import("sceDisplay",0xDBA6C4C4,runtime.cpu());
+            {   // sceDisplayGetMode: every output is optional and a kernel address is refused.
+                auto& cpu=runtime.cpu();auto& ram=runtime.memory();constexpr unsigned at=0x08900000;const auto saved=cpu.gpr;
+                auto mode=[&](unsigned a,unsigned b,unsigned c){cpu.gpr[4]=a;cpu.gpr[5]=b;cpu.gpr[6]=c;runtime.invoke_import("sceDisplay",0xDEA197D4,cpu);require(!runtime.stopped());return cpu.gpr[2];};
+                ram.store32(at,1);require(mode(0,0,0)==0&&mode(at,at+4,at+8)==0&&ram.load32(at)==0&&ram.load32(at+4)==480&&ram.load32(at+8)==272);
+                require(mode(at,0x88900000,0)==0x80000023);cpu.gpr=saved;
+            }
             require(runtime.cpu().fpr[0]==59.9400599f);
             {   // Hcount counts the frame's 286 lines from vblank start; lines 0-13 are vblank, where
                 // sceDisplayWaitVblank returns 1 without waiting. Each query waits for a line range with margin.
@@ -152,6 +158,13 @@ int main() {
             require(call(0x3A622550,output,1)==1&&runtime.memory().load32(output+4)==8);
             const auto stamp=runtime.memory().load32(output);
             require(call(0x1F803938,output,1)==1&&runtime.memory().load32(output)==stamp);
+            // The port reader: the console's controls in 48-byte samples, and no external port.
+            auto port=[&](unsigned index,unsigned count){runtime.cpu().gpr[6]=count;return call(0x5A36B1C2,index,output);};
+            for(unsigned at=0;at<96;at+=4)runtime.memory().store32(output+at,0xAAAAAAAA);
+            require(port(0,1)==1&&runtime.memory().load32(output)==stamp&&runtime.memory().load32(output+4)==8);
+            require(runtime.memory().load32(output+8)==0x80808080&&runtime.memory().load32(output+44)==0&&runtime.memory().load32(output+48)==0xAAAAAAAA);
+            require(port(1,1)==0x80000004&&port(3,1)==0x800001fe&&port(0,0)==0x80000104&&port(0,65)==0x80000104);
+            require((runtime.cpu().gpr[4]=1,runtime.invoke_import("sceCtrl_driver",0x6C86AF22,runtime.cpu()),runtime.cpu().gpr[2]==0));
             require(call(0x3A622550,output,1)==1&&runtime.memory().load32(output)==stamp);
             kernel.power_idle_tick=0;require(call(0xA7144800,0,128)==0);sample(0,128);require(kernel.power_idle_tick>0);
             kernel.power_idle_tick=0;runtime.cpu().gpr[4]=0;runtime.invoke_import("sceSuspendForUser",0x090CCB3F,runtime.cpu());require(kernel.power_idle_tick>0);

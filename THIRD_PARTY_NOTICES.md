@@ -25,6 +25,8 @@ games, firmware, saves, captures, caches and AOT translations.
 | psp-native launcher, CLI, importer and runtime sources | BSD-3-Clause ([LICENSE](LICENSE)). |
 | PSPRecomp core (sparse source cone at the pinned revision, with the locked patches) | MIT; its `LICENSE` stays in `external/psprecomp`, and `external/psprecomp-source.json` records each file's SHA-256. Title profiles are excluded. |
 | ATRAC3/ATRAC3+ decoder | LGPL-2.1-or-later. Shipped as complete source (`third_party/atrac`) and built on the user's computer into the separate, replaceable `psp_atrac` library; no binary of it is in the package. |
+| minimp3 (MP3 decoder) | CC0-1.0 (public domain). Shipped as source with its `LICENSE` in `third_party/minimp3` and built on the user's computer. |
+| PacketVideo AAC decoder (from Android 4.0.4) | Apache-2.0, `third_party/aacdec/LICENSE`. Many files also keep the ISO/IEC notice that releases the reference code only for products conforming to the MPEG-2/MPEG-4 audio standards; it is used here only as an AAC-LC decoder. Shipped as source and built on the user's computer. |
 | Qt 6.8.3 (Core, Gui, Qml, Quick, Svg, image formats, platform plugins) | LGPL-3.0, dynamically linked libraries the user can replace. `licenses/Qt` holds the license texts and third-party attributions of each module and `SOURCES.txt` the exact source archives and their SHA-256. |
 | SDL 3.4.22 (Linux and macOS packages) | Zlib; shared library and headers in `sdl3/`, built by CI from the pinned source. `licenses/SDL3/LICENSE.txt`. |
 | FFmpeg libavcodec (Linux) | LGPL-2.1-or-later. Not in any package: the user's computer downloads the pinned FFmpeg 8.1.4 source and compiles a shared, replaceable library with only the H.264 decoder; its license text goes with each session. |

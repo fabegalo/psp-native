@@ -22,6 +22,8 @@
 #include <charconv>
 #include <cstdlib>
 #include <deque>
+#include <functional>
+#include <optional>
 #include <string_view>
 #include <iostream>
 #include <mutex>
@@ -38,6 +40,10 @@ struct AudioServices::State {
     // sceVaudio (vaudio.prx) settings; its ME-side ALC/effect output is not modelled.
     int vaudio_alc{},vaudio_effect{};
     bool vaudio_dirty{};
+    // Its output reservation: samples per call, and with buffering the two calls joined in one internal buffer.
+    unsigned vaudio_samples{},vaudio_buffer{},vaudio_side{};
+    bool vaudio_joined{},vaudio_second{};
+    std::optional<AudioStretch> vaudio_stretch;
     static constexpr unsigned lead=2048;
     AudioSrc src;
     void render(Kernel& kernel){
@@ -302,10 +308,9 @@ AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_un
     bind(0x43196845,"sceAudioOutput2Release",[this]{std::lock_guard lock(state_->mutex);kernel_.result(state_->src.release());});
     // audio+0x20EC: volume above 0xFFFFF is rejected; a NULL buffer returns 0; otherwise the buffer takes a free
     // DMA slot, and the call returns the reserved sample count once a slot is free again.
-    bind(0x2D53F36E,"sceAudioOutput2OutputBlocking",[this]{
-        const auto volume=kernel_.arg(0),buffer=kernel_.arg(1);
-        if(volume>0xfffff){kernel_.result(0x8026000b);return;}
-        auto submit=[this,volume,buffer,queued=false,slot=std::shared_ptr<int>{}]() mutable -> std::optional<unsigned> {
+    using Submit=std::function<std::optional<unsigned>()>;
+    auto src_submit=[this](unsigned volume,unsigned buffer)->Submit{
+        return [this,volume,buffer,queued=false,slot=std::shared_ptr<int>{}]() mutable -> std::optional<unsigned> {
             std::lock_guard lock(state_->mutex);
             if(!state_->error.empty())throw psprecomp::Error(state_->error);
             auto& src=state_->src;
@@ -328,8 +333,109 @@ AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_un
             if(src.full()){if(!slot){slot=std::make_shared<int>();src.waiter=slot;}return {};}
             return src.samples;
         };
+    };
+    auto src_wait=[this](Submit submit){
         if(const auto result=submit())kernel_.result(*result);
         else kernel_.wait_device(std::move(submit),false,state_->event,1u<<8);
+    };
+    auto src_output=[this,src_submit,src_wait](unsigned volume,unsigned buffer){
+        if(volume>0xfffff){kernel_.result(0x8026000b);return;}
+        src_wait(src_submit(volume,buffer));
+    };
+    bind(0x2D53F36E,"sceAudioOutput2OutputBlocking",[this,src_output]{src_output(kernel_.arg(0),kernel_.arg(1));});
+    // vaudio+0xAC8, +0x6E8 and +0x264: the SRC channel at the caller's rate. sceVaudioChReserveBuffering joins two
+    // calls of at most 1024 samples in one of the library's own buffers.
+    auto vaudio_reserve=[this](bool buffering,bool stretch=false){
+        const auto samples=kernel_.arg(0),rate=kernel_.arg(1),channels=kernel_.arg(2);
+        std::unique_lock lock(state_->mutex);
+        auto& s=*state_;
+        if(samples<256||samples>2048){kernel_.result(0x80000104);return;}
+        if(channels!=2&&channels!=4){kernel_.result(0x80000108);return;}
+        if(s.vaudio_samples){kernel_.result(0x80000021);return;}
+        if(channels==4)throw psprecomp::Error("sceVaudio four-channel output is not modelled");
+        const bool joined=buffering&&samples<=1024;
+        if(const auto error=s.src.reserve(joined?2*samples:samples,rate)){kernel_.result(error);return;}
+        if((joined||stretch)&&!s.vaudio_buffer)s.vaudio_buffer=kernel_.allocate_kernel(16384);
+        s.vaudio_stretch.reset();if(stretch)s.vaudio_stretch.emplace();
+        s.vaudio_samples=samples;s.vaudio_joined=joined;s.vaudio_second=false;s.vaudio_side=0;s.vaudio_dirty=true;
+        lock.unlock();state_->open();kernel_.result(0);
+    };
+    auto vaudio_output=[this,src_output,src_submit,src_wait]{
+        const auto volume=kernel_.arg(0);auto buffer=kernel_.arg(1);
+        if(std::unique_lock lock(state_->mutex);state_->vaudio_stretch&&state_->vaudio_samples){
+            // vaudio+0x0: one input block gives zero or more output blocks, each played in turn; the result is 0.
+            auto& s=*state_;const auto bytes=s.vaudio_samples*4;
+            if(volume>0xfffff){kernel_.result(0x8026000b);return;}
+            if(buffer&&(s.vaudio_effect||(s.vaudio_alc&&!(s.vaudio_samples&7))))
+                throw psprecomp::Error("sceVaudio effect and dynamic normalizer output is not modelled");
+            if(buffer){
+                if(buffer&0x80000000){kernel_.result(0x80000023);return;}
+                if((buffer&1)||!kernel_.memory.contains(buffer,bytes))throw psprecomp::Error("sceVaudio buffer outside guest memory");
+                std::vector<std::int16_t> pcm(bytes/2);
+                for(unsigned i=0;i<pcm.size();++i)pcm[i]=static_cast<std::int16_t>(kernel_.memory.load16(buffer+2*i));
+                s.vaudio_stretch->write(pcm);
+            }else s.vaudio_stretch->finish();
+            lock.unlock();
+            src_wait([this,volume,flush=!buffer,src_submit,submit=Submit{}]() mutable->std::optional<unsigned>{
+                for(;;){
+                    if(submit){
+                        if(!submit())return {};
+                        submit={};
+                    }
+                    std::lock_guard lock(state_->mutex);
+                    auto& s=*state_;
+                    if(!s.vaudio_stretch||!s.src.reserved)return 0;
+                    const auto ready=s.vaudio_stretch->frames();
+                    if(ready<s.src.samples&&!(flush&&ready))return 0;
+                    const auto side=s.vaudio_buffer+8192*s.vaudio_side;s.vaudio_side^=1;
+                    const auto block=s.vaudio_stretch->read(s.src.samples);
+                    for(unsigned i=0;i<block.size();++i)kernel_.memory.store16(side+2*i,static_cast<std::uint16_t>(block[i]));
+                    submit=src_submit(volume,side);
+                }
+            });
+            return;
+        }
+        {
+            std::lock_guard lock(state_->mutex);
+            auto& s=*state_;
+            if(!s.vaudio_samples){kernel_.result(0x80000001);return;}
+            const auto bytes=s.vaudio_samples*4;
+            if(buffer&&(s.vaudio_effect||(s.vaudio_alc&&!(s.vaudio_samples&7))))
+                throw psprecomp::Error("sceVaudio effect and dynamic normalizer output is not modelled");
+            if(s.vaudio_joined){
+                const auto half=s.vaudio_buffer+8192*s.vaudio_side;
+                if(buffer){
+                    if((buffer&1)||!kernel_.memory.contains(buffer,bytes))throw psprecomp::Error("sceVaudio buffer outside guest memory");
+                    for(unsigned i=0;i<bytes;i+=2)kernel_.memory.store16(half+(s.vaudio_second?bytes:0)+i,kernel_.memory.load16(buffer+i));
+                    s.vaudio_second=!s.vaudio_second;
+                    if(s.vaudio_second){kernel_.result(0);return;}
+                }else if(s.vaudio_second){
+                    kernel_.memory.zero(half+bytes,bytes);s.vaudio_second=false;
+                }else{kernel_.result(0);return;}
+                buffer=half;s.vaudio_side^=1;
+            }
+        }
+        src_output(volume,buffer);
+    };
+    auto vaudio_release=[this]{
+        std::lock_guard lock(state_->mutex);
+        const auto status=state_->src.release();
+        if(!status){state_->vaudio_samples=0;state_->vaudio_stretch.reset();}
+        kernel_.result(status);
+    };
+    for(const auto* library:{"sceVaudio","sceVaudio_driver"}){
+        kernel.bind(library,0x03B6807D,"sceVaudioChReserve",[vaudio_reserve]{vaudio_reserve(false);});
+        kernel.bind(library,0x27ACC20B,"sceVaudioChReserveBuffering",[vaudio_reserve]{vaudio_reserve(true);});
+        kernel.bind(library,0x8986295E,"sceVaudioOutputBlocking",vaudio_output);
+        kernel.bind(library,0x67585DFD,"sceVaudioChRelease",vaudio_release);
+    }
+    // vaudio+0x19C and +0x5FC: the buffered channel with a playback speed, 2048 being the recorded one.
+    kernel.bind("sceVaudio",0xE8E78DC8,"sceVaudio_E8E78DC8",[vaudio_reserve]{vaudio_reserve(true,true);});
+    kernel.bind("sceVaudio",0x504E4745,"sceVaudio_504E4745",[this]{
+        const auto speed=kernel_.arg(0);std::lock_guard lock(state_->mutex);
+        if(!state_->vaudio_stretch){kernel_.result(0x80000001);return;}
+        if(speed<1024||speed>4096){kernel_.result(0x800001fe);return;}
+        state_->vaudio_stretch->speed=speed;kernel_.result(0);
     });
     bind(0x136CAF51,"sceAudioOutputBlocking",[this]{output(false,true);});
     bind(0x8C1009B2,"sceAudioOutput",[this]{output(false,false);});

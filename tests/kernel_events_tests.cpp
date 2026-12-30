@@ -3,6 +3,7 @@
 #include "psp_storage.hpp"
 #include "psp_devices.hpp"
 #include <iostream>
+#include <vector>
 #include <stdexcept>
 #include <source_location>
 
@@ -117,5 +118,167 @@ void umd_timeout() {
     cpu.gpr[4]=0x20;runtime.invoke_import("sceUmdUser",0x56202973,cpu);require(cpu.gpr[2]==0x800201a8&&!runtime.stopped());
     cpu.gpr[4]=1;runtime.invoke_import("sceUmdUser",0x8EF08FCE,cpu);require(cpu.gpr[2]==0&&!runtime.stopped());
 }
+// VTimers and alarms call their handlers in interrupt context, restore the waiting thread and end when a handler returns 0.
+struct TimerCall {unsigned first,common,gp;std::uint64_t schedule,clock;bool vtimer,interrupt;};
+std::vector<TimerCall> timer_calls;
+std::uint64_t wide(psprecomp::GuestMemory& memory,unsigned at){return std::uint64_t(memory.load32(at+4))<<32|memory.load32(at);}
+void vtimer_handler(psprecomp::Runtime& runtime,psprecomp::AllegrexContext& cpu) {
+    auto& mem=runtime.memory();const auto id=cpu.gpr[4];
+    timer_calls.push_back({id,cpu.gpr[7],cpu.gpr[28],wide(mem,cpu.gpr[5]),wide(mem,cpu.gpr[6]),true,kernel->in_interrupt()});
+    runtime.invoke_import("ThreadManForUser",0xD0AEEE87,cpu);require(cpu.gpr[2]==0x800201bf);
+    unsigned ticks=0;for(const auto& call:timer_calls)ticks+=call.vtimer;
+    cpu.gpr[2]=ticks<3?2000:0;cpu.pc=cpu.gpr[31];
 }
-int main(){try{for(unsigned mode=0;mode<8;++mode)test(mode);umd_timeout();std::cout<<"Callbacks, sleep/wakeup, ready FPL/UMD waits, discless UMD activation, USB state callback, UMD timeout, Memory Stick insertion and IRQs preserve the original thread context\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+void alarm_handler(psprecomp::Runtime&,psprecomp::AllegrexContext& cpu) {
+    timer_calls.push_back({cpu.gpr[4],0,cpu.gpr[28],0,0,false,kernel->in_interrupt()});cpu.gpr[2]=0;cpu.pc=cpu.gpr[31];
+}
+void timers_done(psprecomp::Runtime& runtime,psprecomp::AllegrexContext& cpu) {
+    require(cpu.gpr[16]==0xdeadbeef&&cpu.gpr[2]==0&&!kernel->in_interrupt());runtime.stop("timers done");
+}
+void timers() {
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
+    runtime.register_function(0x08804000,&timers_done,"done");runtime.register_function(0x08804010,&vtimer_handler,"vtimer");
+    runtime.register_function(0x08804018,&alarm_handler,"alarm");
+    pspnative::Kernel owner(runtime,image,0x08804000);kernel=&owner;owner.boot(0x08804000,"timers");timer_calls.clear();
+    auto& cpu=runtime.cpu();cpu.gpr[31]=0x08804000;
+    auto call=[&](unsigned nid,std::initializer_list<unsigned> args){
+        unsigned i=4;for(auto a:args)cpu.gpr[i++]=a;
+        runtime.invoke_import("ThreadManForUser",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];
+    };
+    runtime.memory().store32(0x08804200,0x6263);
+    const auto id=call(0x20FFF560,{0x08804200,0}),alarm=call(0x6652B8CA,{3000,0x08804018,77});
+    require(id<0x80000000&&alarm<0x80000000&&call(0xC68D9437,{alarm})==0x800201be&&call(0x7E65B999,{id})==0x8002019f);
+    require(call(0xC0B3FFD2,{id})==0&&cpu.gpr[3]==0&&call(0xC0B3FFD2,{1})==~0u&&cpu.gpr[3]==~0u);
+    cpu.gpr[28]=0x1234;
+    require(call(0x53B00E9A,{id,0,2000,0,0x08804010,55})==0);
+    require(call(0xD0AEEE87,{id})==0&&call(0xC68D9437,{id})==0&&call(0xC68D9437,{id})==1);
+    const auto cancelled=call(0x6652B8CA,{1000,0x08804018,1});
+    require(call(0x7E65B999,{cancelled})==0&&call(0x7E65B999,{cancelled})==0x8002019f);
+    cpu.gpr[16]=0xdeadbeef;call(0xCEADEB47,{30000});
+    runtime.run(cpu.pc,64);require(runtime.stop_reason()=="timers done");
+    unsigned alarms=0;std::vector<TimerCall> ticks;
+    for(const auto& c:timer_calls){require(c.interrupt);if(c.vtimer)ticks.push_back(c);else{++alarms;require(c.first==77);}}
+    require(alarms==1&&ticks.size()==3);
+    for(unsigned i=0;i<ticks.size();++i)
+        require(ticks[i].first==id&&ticks[i].common==55&&ticks[i].gp==0x1234&&ticks[i].schedule==2000u*(i+1)&&ticks[i].clock>=ticks[i].schedule);
+}
+// A USB class driver joins the bus, its own start function runs in the caller, and no cable ever attaches.
+unsigned class_result{};
+void class_start(psprecomp::Runtime&,psprecomp::AllegrexContext& cpu) {
+    require(cpu.gpr[4]==4&&cpu.gpr[5]==0x08901000);cpu.gpr[2]=class_result;cpu.pc=cpu.gpr[31];
+}
+void usb_returned(psprecomp::Runtime& runtime,psprecomp::AllegrexContext&) {runtime.stop("USB call returned");}
+void usb_class_driver() {
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
+    runtime.register_function(0x08804000,&usb_returned,"returned");runtime.register_function(0x08804010,&class_start,"class");
+    pspnative::Kernel owner(runtime,image,0x08804000);kernel=&owner;owner.boot(0x08804000,"usb");
+    pspnative::DeviceServices devices(owner,false);auto& cpu=runtime.cpu();auto& mem=runtime.memory();
+    auto call=[&](const char* library,unsigned nid,std::initializer_list<unsigned> args){
+        unsigned i=4;for(auto a:args)cpu.gpr[i++]=a;
+        runtime.invoke_import(library,nid,cpu);require(!runtime.stopped()||runtime.stop_reason()=="USB call returned");return cpu.gpr[2];
+    };
+    auto run=[&](unsigned nid,unsigned name){
+        cpu.gpr[31]=0x08804000;call("sceUsb",nid,{name,4,0x08901000});
+        runtime.run(cpu.pc,16);require(runtime.stop_reason()=="USB call returned");return cpu.gpr[2];
+    };
+    constexpr unsigned bus=0x08901100,name=0x08901120,driver=0x08901140,endpoints=0x089011c0;
+    const std::string texts[]{"USBBusDriver","USBTest"};
+    for(unsigned i=0;i<2;++i)mem.copy_in(i?name:bus,std::span(reinterpret_cast<const std::uint8_t*>(texts[i].c_str()),texts[i].size()+1));
+    mem.zero(driver,68);mem.store32(driver,name);mem.store32(endpoints,~0u);mem.store32(endpoints+8,1);mem.store32(driver+12,endpoints);
+    require(call("sceUsbBus_driver",0xB1644BE7,{driver})==0x80243002);
+    mem.store32(driver+56,0x08804010);mem.store32(driver+60,0x08804010);
+    require(call("sceUsbBus_driver",0xB1644BE7,{driver})==0&&call("sceUsbBus_driver",0xB1644BE7,{driver})==0x80243001);
+    require(call("sceUsb",0x586DB82C,{0})==0x80243007&&call("sceUsb",0xAE5DE6AF,{bus,0,0})==0&&call("sceUsb",0x586DB82C,{0})==0x80243005);
+    class_result=0x80000001;require(run(0xAE5DE6AF,name)==0x80000001);
+    class_result=0;require(run(0xAE5DE6AF,name)==0&&call("sceUsb",0xAE5DE6AF,{name,4,0x08901000})==0x80243001);
+    require(call("sceUsb",0xC21645A4,{})==0x111&&call("sceUsb",0x586DB82C,{0})==0&&call("sceUsb",0xC21645A4,{})==0x211);
+    require(call("sceUsb",0xC2464FA0,{name,4,0x08901000})==0x80243006&&call("sceUsb",0xC572A9C8,{})==0&&call("sceUsb",0xC572A9C8,{})==0x80243001);
+    require(call("sceUsbBus_driver",0xC1E2A540,{driver})==0x80243006&&run(0xC2464FA0,name)==0);
+    require(call("sceUsbBus_driver",0xC1E2A540,{driver})==0&&call("sceUsbBus_driver",0xC1E2A540,{driver})==0x80243005);
+    // DMA operations come from a pool of 32 and go back to it once.
+    std::vector<unsigned> operations;
+    while(const auto operation=call("DmacManForKernel",0x59615199,{}))operations.push_back(operation);
+    require(operations.size()==32&&call("DmacManForKernel",0x745E19EF,{0})==0x800202cf);
+    require(call("DmacManForKernel",0x745E19EF,{operations[5]})==0&&call("DmacManForKernel",0x745E19EF,{operations[5]})==0x800202c3);
+    require(call("DmacManForKernel",0x59615199,{})==operations[5]&&call("DmacManForKernel",0x59615199,{})==0);
+    // Tick arithmetic across a leap day: 2024-01-31 12:00 plus a month is 2024-02-29, plus a year 2025-02-28.
+    constexpr unsigned date=0x08902000,tick=date+16;
+    auto set=[&](unsigned year,unsigned month,unsigned day){
+        const unsigned parts[]={year,month,day,12,0,0,7,0};for(unsigned i=0;i<8;++i)mem.store16(date+2*i,static_cast<std::uint16_t>(parts[i]));
+        require(call("sceRtc",0x6FF40ACC,{date,tick})==0);
+    };
+    auto shows=[&](unsigned year,unsigned month,unsigned day,unsigned hour){
+        require(call("sceRtc",0x7ED29E40,{date,tick})==0);
+        return mem.load16(date)==year&&mem.load16(date+2)==month&&mem.load16(date+4)==day&&mem.load16(date+6)==hour&&mem.load32(date+12)==7;
+    };
+    set(2024,1,31);require(call("sceRtc",0xDBF74F1B,{tick,tick,1})==0&&shows(2024,2,29,12));
+    require(call("sceRtc",0x42842C77,{tick,tick,1})==0&&shows(2025,2,28,12)&&call("sceRtc",0xDBF74F1B,{tick,tick,~0u-13})==0&&shows(2023,12,28,12));
+    require(call("sceRtc",0xE51B4B7A,{tick,tick,4})==0&&shows(2024,1,1,12)&&call("sceRtc",0x26D7A24A,{tick,tick,~0u-12})==0&&shows(2023,12,31,23));
+    require(call("sceRtc",0xE6605BCA,{tick,tick,120,0})==0&&shows(2024,1,1,1)&&call("sceRtc",0xF2A4AFE5,{tick,tick,~0u-3599,~0u})==0&&shows(2024,1,1,0));
+    require(call("sceRtc",0x57726BC1,{2026,12,29})==2&&call("sceRtc",0x42307A17,{2024})==1&&call("sceRtc",0x42307A17,{2100})==0);
+    mem.store32(tick,~0u);require(call("sceWlanDrv",0x0C622081,{tick})==0x80000108&&mem.load32(tick)==0);
+    // The WLAN switch is off, so attaching the driver fails as on the console.
+    require(call("sceWlanDrv_lib",0x482CAE9A,{})==0x80410d0c);
+}
+void cancelled_waits() {
+    psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
+    runtime.register_function(0x08804000,&timers_done,"done");
+    pspnative::Kernel owner(runtime,image,0x08804000);kernel=&owner;owner.boot(0x08804000,"status");
+    auto& cpu=runtime.cpu();auto& mem=runtime.memory();
+    auto call=[&](unsigned nid,std::initializer_list<unsigned> args){
+        unsigned i=4;for(auto a:args)cpu.gpr[i++]=a;
+        runtime.invoke_import("ThreadManForUser",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];
+    };
+    constexpr unsigned name=0x08804200,info=0x08901000;mem.store32(name,0x616d6573);mem.store32(name+4,0);
+    const auto sema=call(0xD6DA4BA1,{name,0x100,2,5,0});
+    require(call(0x58B1F937,{sema,1})==0);mem.zero(info,64);mem.store32(info,56);
+    require(call(0xBC6FEBC5,{sema,info})==0&&mem.load32(info)==56&&mem.load32(info+4)==0x616d6573&&mem.load32(info+36)==0x100);
+    require(mem.load32(info+40)==2&&mem.load32(info+44)==1&&mem.load32(info+48)==5&&mem.load32(info+52)==0);
+    require(call(0xBC6FEBC5,{1,info})==0x80020199);
+    // The firmware keeps 31 characters of a longer name (the Internet Browser passes one).
+    for(unsigned i=0;i<64;++i)mem.store8(info+128+i,'x');
+    const auto named=call(0x55C20A00,{info+128,0,0,0});mem.zero(info,64);mem.store32(info,52);
+    require(named<0x80000000&&call(0xA66B0120,{named,info})==0&&mem.load8(info+34)=='x'&&mem.load8(info+35)==0);
+    const auto event=call(0x55C20A00,{name,0,1,0}),mailbox=call(0x8125221D,{name,0,0});
+    mem.store32(info,9);require(call(0xCD203292,{event,6,info})==0&&mem.load32(info)==0);
+    require(call(0x30FD48F0,{event,6,0,0,0})==0&&call(0xCD203292,{1,0,0})==0x8002019a);
+    mem.store32(info,9);require(call(0x87D4DD36,{mailbox,info})==0&&mem.load32(info)==0&&call(0x87D4DD36,{1,0})==0x8002019b);
+    require(call(0xC11BA8C4,{1,0})==0x800201a1);
+    // Waiting for a thread that never started answers at once: the PlayStation Network items wait for one.
+    const auto idle=call(0x446D8DE6,{name,0x08804000,0x30,0x1000,0x80000000,0});
+    require(idle<0x80000000&&call(0x278C0DF5,{idle,0})==0x800201a2&&call(0x3B183E26,{idle})==0x800201a2);
+    require(call(0x278C0DF5,{0,0})==0x80020197&&call(0x278C0DF5,{1,0})==0x80020198&&call(0x3B183E26,{1})==0x80020198);
+    require(call(0x2C34E053,{0})==0x80020197&&call(0x2C34E053,{1})==0x80020198&&call(0x2C34E053,{idle})==0x800201a6);
+    require(call(0xF475845D,{idle,0,0})==0&&call(0x3B183E26,{idle})==0x800201a4&&call(0x616403BA,{idle})==0&&call(0x3B183E26,{idle})==0x800201ac);
+    auto system=[&](const char* library,unsigned nid,std::initializer_list<unsigned> args){
+        unsigned i=4;for(auto a:args)cpu.gpr[i++]=a;
+        runtime.invoke_import(library,nid,cpu);require(!runtime.stopped());return cpu.gpr[2];
+    };
+    require(system("ThreadManForKernel",0x57CF62DD,{sema})==2&&system("ThreadManForKernel",0x57CF62DD,{1})==0x800200d2);
+    require(system("SysMemForKernel",0xC90B0992,{event,info})==0&&mem.load32(mem.load32(info)+12)==event&&mem.load8(mem.load32(info)+22)==0xff);
+    require(system("SysMemForKernel",0xC90B0992,{1,info})==0x800200cb);
+    auto text=[&](unsigned at,const char* value){unsigned i=0;do mem.store8(at+i,static_cast<std::uint8_t>(value[i]));while(value[i++]);};
+    text(info+128,"  -0x1Fz");
+    require(system("SysclibForKernel",0x47DD934D,{info+128,info,0})==static_cast<unsigned>(-31)&&mem.load32(info)==info+128+7);
+    text(info+128,"779");require(system("SysclibForKernel",0x47DD934D,{info+128,info,8})==63&&mem.load32(info)==info+128+2);
+    text(info+128,"n=%d %s");text(info+192,"ok");
+    require(system("SysclibForKernel",0x7661E728,{info+256,info+128,7,info+192})==6&&mem.read_c_string(info+256,16)=="n=7 ok");
+    // Hashing in pieces, across block and padding boundaries, equals the RFC 1321 and FIPS 180 digests.
+    struct Hash {unsigned init,update,finish,once,size,word;};
+    for(const auto& hash:{Hash{0x9E5C5086,0x61E1E525,0xB8D24E78,0xC8186A58,16,0x98500190},Hash{0xF8FCD5BA,0x346F6DA8,0x585F1C09,0x840259F1,20,0x363e99a9}}){
+        constexpr unsigned context=0x08903000,data=context+128,out=context+512;
+        for(unsigned i=0;i<200;++i)mem.store8(data+i,static_cast<std::uint8_t>(i<3?'a'+i:i));
+        for(const unsigned length:{0u,3u,55u,56u,64u,119u,200u}){
+            require(system("UtilsForUser",hash.init,{context})==0);
+            for(unsigned at=0;at<length;at+=37)require(system("UtilsForUser",hash.update,{context,data+at,std::min(37u,length-at)})==0);
+            require(system("UtilsForUser",hash.finish,{context,out})==0&&system("UtilsForUser",hash.finish,{context,out+32})==0);
+            require(system("UtilsForKernel",hash.once,{data,length,out+64})==0);
+            for(unsigned i=0;i<hash.size;++i)require(mem.load8(out+i)==mem.load8(out+64+i)&&mem.load8(out+i)==mem.load8(out+32+i));
+            if(length==3)require(mem.load32(out)==hash.word);
+        }
+        require(system("UtilsForUser",hash.update,{context,data,1})==~0u&&system("UtilsForUser",hash.init,{0})==0x800200d3);
+    }
+    require(system("SysclibForKernel",0xEC6F1CF2,{info+320,info+256})==info+320&&mem.read_c_string(info+320,16)=="n=7 ok");
+}
+}
+int main(){try{for(unsigned mode=0;mode<8;++mode)test(mode);umd_timeout();timers();usb_class_driver();cancelled_waits();std::cout<<"VTimers, alarms, USB class drivers, callbacks, sleep/wakeup, ready FPL/UMD waits, discless UMD activation, USB state callback, UMD timeout, Memory Stick insertion and IRQs preserve the original thread context\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

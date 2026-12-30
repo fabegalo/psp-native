@@ -35,7 +35,12 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
     bind(0xDBA6C4C4,"sceDisplayGetFramePerSec",[this]{
         kernel_.machine.cpu().fpr[0]=pixel_clock_mhz*1000000.0f/frame_clocks;
     });
-    bind(0xDEA197D4,"sceDisplayGetMode",[this]{kernel_.memory.store32(kernel_.arg(0),0);kernel_.memory.store32(kernel_.arg(1),480);kernel_.memory.store32(kernel_.arg(2),272);kernel_.result(0);});
+    bind(0xDEA197D4,"sceDisplayGetMode",[this]{  // display+0x1704: every output is optional
+        constexpr unsigned values[]{0,480,272};
+        for(unsigned i=0;i<3;++i)if(kernel_.arg(i)&0x80000000){kernel_.result(0x80000023);return;}
+        for(unsigned i=0;i<3;++i)if(kernel_.arg(i))kernel_.memory.store32(kernel_.arg(i),values[i]);
+        kernel_.result(0);
+    });
     bind(0xEEDA2E54,"sceDisplayGetFrameBuf",[this]{const auto sync=kernel_.arg(3);if(sync>1){kernel_.result(0x80000107);return;}const auto& level=levels_[2];const auto& buffer=sync&&level.latched?level.pending:level.shown;if(kernel_.arg(0))kernel_.memory.store32(kernel_.arg(0),buffer.address);if(kernel_.arg(1))kernel_.memory.store32(kernel_.arg(1),buffer.stride);if(kernel_.arg(2))kernel_.memory.store32(kernel_.arg(2),buffer.format);kernel_.result(0);});
     // 6.61 display driver export (display_01g+0x1DE0) returning the state word that
     // only its SM1 debugger path (sceKernelSm1ReferOperations) sets; zero on retail units.

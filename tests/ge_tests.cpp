@@ -71,6 +71,10 @@ int main(){try{
     cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011e);command(0x21,0);command(0x1e,1);command(0xa8,0x080020);command(0xb8,0x0305);command(0xb0,clut&0xffffff);command(0xb1,0x080000);command(0xc5,0xff03);command(0xc4,2);command(0xc2,1);command(0xc3,4);command(0xc6,0);command(4,(6<<16)|2);command(15,0);command(12,0);
     memory.dcache_range(texture,128,true,false);memory.dcache_range(clut,64,true,false);submit();
     require(memory.device_load32(0x04000000)==0x440000ff&&memory.device_load32(0x04000004)==0x4400ff00&&memory.device_load32(0x04000000+512*4)==0x44ff0000&&memory.device_load32(0x04000000+512*4+4)==0x44ffffff);
+    // A swizzled buffer narrower than a 16-byte block column (2 texels here) still advances by whole blocks.
+    for(unsigned y=0;y<2;++y)for(unsigned x=0;x<2;++x)memory.device_store32(0x04000000+(y*512+x)*4,0x44000000);
+    cursor=list;command(1,vertices&0xffffff);command(0xa8,0x080002);command(0xb8,0x0301);command(4,(6<<16)|2);command(15,0);command(12,0);submit();
+    require(memory.device_load32(0x04000000)==0x440000ff&&memory.device_load32(0x04000004)==0x4400ff00&&memory.device_load32(0x04000000+512*4)==0x44ff0000&&memory.device_load32(0x04000000+512*4+4)==0x44ffffff);
     for(unsigned i=0;i<4;++i)memory.store32(texture+4*i,colors[i]);memory.dcache_range(texture,16,true,false);
     for(unsigned i=0;i<2;++i){memory.store32(vertices+12*i,0xffffffff);memory.store16(vertices+12*i+4,i*2);memory.store16(vertices+12*i+6,i*2);memory.store16(vertices+12*i+8,0);}
     cursor=list;command(1,vertices&0xffffff);command(0x12,0x80011c);command(0xa8,0x080002);command(0xb8,0x0101);command(0xc2,0);command(0xc3,3);command(0xc6,0x101);command(4,(6<<16)|2);command(15,0);command(12,0);submit();

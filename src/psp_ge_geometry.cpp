@@ -278,11 +278,10 @@ GeServices::Bounds GeServices::finish_geometry(unsigned arena){
 // Patches evaluate in object space, before the regular projection and clip.
 // Positions, texture coordinates and vertex colors follow the same basis.
 void GeServices::check_patch(const char* kind){
-    const unsigned du=registers_[0x36]&255,dv=(registers_[0x36]>>8)&255;
     const auto type=registers_[0x12];
     // Lit patches generate their normals, so control points with their own normals and patch
     // culling (PCE, 0x26) are not modelled.
-    if(!du||!dv||(registers_[0x37]&3)||(registers_[0xd3]&1)||(type&0x60)||
+    if((registers_[0x37]&3)||(registers_[0xd3]&1)||(type&0x60)||
        (registers_[0x26]&1)||((type>>11)&3)==3)
         unsupported(std::string("Unsupported GE ")+kind+" layout "+psprecomp::hex32(type)+" division "+
                     psprecomp::hex32(registers_[0x36])+" primitive "+psprecomp::hex32(registers_[0x37]));
@@ -402,6 +401,9 @@ void GeServices::patch_mesh(const std::vector<Vertex>& grid,unsigned columns,uns
         geometry(4,unsigned(strip.size()),strip.data());
     }
 }
+// Patch divisions (0x36) are bytes, and zero draws as one (PPSSPP's behaviour reference). The original browser
+// overflows one: an unsized toolbar element, 65535 pixels wide at 128 per division, wholly outside the drawing range.
+static unsigned patch_steps(unsigned division){return std::max(1u,division&255);}
 // Cubic tensor-product Bezier patches share a control row/column every three points.
 void GeServices::bezier(unsigned value) {
     const unsigned width=value&255,height=(value>>8)&255;
@@ -411,7 +413,7 @@ void GeServices::bezier(unsigned value) {
     prepare_raster_memory();
     ++draws;
     const auto controls=patch_controls(width*height);
-    const auto u=bezier_samples(width,registers_[0x36]&255),v=bezier_samples(height,(registers_[0x36]>>8)&255);
+    const auto u=bezier_samples(width,patch_steps(registers_[0x36])),v=bezier_samples(height,patch_steps(registers_[0x36]>>8));
     patch_mesh(evaluate_patch(controls,width,u,v,!(registers_[0x12]&3),patch_normals()),unsigned(u.first.size()),unsigned(v.first.size()));
 }
 // Command 0x06: u/v counts in bits 0-15, u/v edge types in bits 16-19.
@@ -422,7 +424,7 @@ void GeServices::spline(unsigned value) {
     prepare_raster_memory();
     ++draws;
     const auto controls=patch_controls(width*height);
-    const auto u=spline_samples(width,(value>>16)&3,registers_[0x36]&255),v=spline_samples(height,(value>>18)&3,(registers_[0x36]>>8)&255);
+    const auto u=spline_samples(width,(value>>16)&3,patch_steps(registers_[0x36])),v=spline_samples(height,(value>>18)&3,patch_steps(registers_[0x36]>>8));
     patch_mesh(evaluate_patch(controls,width,u,v,!(registers_[0x12]&3),patch_normals()),unsigned(u.first.size()),unsigned(v.first.size()));
 }
 void GeServices::geometry(unsigned type,unsigned count,const Vertex* mesh) {

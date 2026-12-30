@@ -1,0 +1,27 @@
+diff --git a/src/elf32.cpp b/src/elf32.cpp
+index f186c72..aa1844d 100644
+--- a/src/elf32.cpp
++++ b/src/elf32.cpp
+@@ -496,7 +496,12 @@ std::vector<PspVariableOperand> Elf32Image::variable_operands(
+                     const auto site = (word & 0x03ffffffu) * 4;
+                     check(site, 4);
+                     const auto op = memory.load32(site) >> 26;
+-                    if (!((kind == 5 && op == 15) || (kind == 6 && (op == 9 || op == 35 || op == 43))))
++                    // HI16 is a lui; LO16 is the signed immediate of addiu or of a load or store: lb lh lw lbu lhu
++                    // (32 33 35 36 37), sb sh sw (40 41 43), lwc1 swc1 (49 57).
++                    const bool low = op == 9 || op == 32 || op == 33 || (op >= 35 && op <= 37) ||
++                                     op == 40 || op == 41 || op == 43 || op == 49 || op == 57;
++                    // Kind 2 is a pointer in data that takes the whole address.
++                    if (!(kind == 2 || (kind == 5 && op == 15) || (kind == 6 && low)))
+                         throw Error("Unsupported variable relocation at " + hex32(site));
+                     if (!sites.insert(site).second) throw Error("Duplicate PRX variable operand");
+                     result.push_back({library, nid, site, kind});
+@@ -523,6 +528,8 @@ std::vector<PspImport> Elf32Image::scan_imports(const GuestMemory &memory, const
+             throw Error("Corrupt PSP import table length at " + hex32(cursor));
+         }
+         const std::string library = memory.read_c_string(libname, 128u);
++        // A library imported only for its variables has no function tables.
++        if (!count) { cursor += table_bytes; continue; }
+         if (!memory.contains(nid_table, static_cast<std::size_t>(count) * 4u)) throw Error("PSP import NID table outside RAM");
+         if (!memory.contains(stub_table, static_cast<std::size_t>(count) * 8u)) throw Error("PSP import stub table outside RAM");
+         for (std::uint16_t i = 0; i < count; ++i) {
