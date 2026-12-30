@@ -40,7 +40,7 @@ unsigned virtual_key(SDL_Keycode key) {
 }
 }
 struct HostWindow::State {
-    SDL_Window* window{};SDL_Renderer* renderer{};SDL_Texture* texture{};SDL_Gamepad* gamepad{};
+    std::string title;SDL_Window* window{};SDL_Renderer* renderer{};SDL_Texture* texture{};SDL_Gamepad* gamepad{};
     HostKeyboard keyboard;mutable XInputHome pad_home;KeyMap keymap;unsigned scale{window_scale()};
     bool video{},focused{},close{},raster_toggle{};mutable bool home{};
     std::optional<HostAutomation> automation;
@@ -80,7 +80,8 @@ struct HostWindow::State {
         }
     }
 };
-HostWindow::HostWindow():state_(std::make_unique<State>()) {
+HostWindow::HostWindow(std::string_view console):state_(std::make_unique<State>()) {
+    state_->title="psp-native | "+std::string(console)+" native session";
     if(const auto* file=std::getenv("PSP_NATIVE_INPUT_FILE");file&&*file)state_->automation.emplace(std::filesystem::path(file));
     try{if(const auto* text=std::getenv("PSP_NATIVE_KEYMAP"))state_->keymap=KeyMap::parse(text);}
     catch(const std::invalid_argument& error){throw psprecomp::Error(error.what());}
@@ -101,7 +102,7 @@ void HostWindow::show() {
         if(!SDL_InitSubSystem(SDL_INIT_VIDEO|SDL_INIT_GAMEPAD))throw failure("Cannot start the SDL window system");
         s.video=true;
     }
-    if(!SDL_CreateWindowAndRenderer("psp-native | PSP-1000 native session",int(480*s.scale),int(272*s.scale),
+    if(!SDL_CreateWindowAndRenderer(s.title.c_str(),int(480*s.scale),int(272*s.scale),
                                     SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY,&s.window,&s.renderer))
         throw failure("Cannot create framebuffer window");
     // Same memory layout as the Win32 adapter's 32-bit BI_RGB bitmap.
@@ -143,6 +144,7 @@ ControllerState HostWindow::controls() const {
     const auto& map=s.keymap.keys;
     for(unsigned i=0;i<KeyMap::buttons.size();++i)if(keys[map[i]])result.buttons|=KeyMap::buttons[i];
     if(keys[map[KeyMap::Home]])result.special|=0x10000;
+    if(state_->keymap.slides(keys))result.special|=KeyMap::slider_bit;
     if(s.gamepad){
         constexpr std::pair<SDL_GamepadButton,unsigned> buttons[]={
             {SDL_GAMEPAD_BUTTON_DPAD_UP,0x0001},{SDL_GAMEPAD_BUTTON_DPAD_DOWN,0x0002},{SDL_GAMEPAD_BUTTON_DPAD_LEFT,0x0004},

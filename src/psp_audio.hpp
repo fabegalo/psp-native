@@ -16,5 +16,7 @@ private:
     Kernel& kernel_;
     std::unique_ptr<State> state_;
     void output(bool panned,bool blocking);
+    void bind_input();
+    void pump_input();
 };
 }

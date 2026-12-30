@@ -90,10 +90,11 @@ unsigned AotModules::load(const AotArtifact& a,bool main){
         size=std::max(size,s.vaddr+s.memory_size);
     }
     size=(size+255)&~255u;
-    const bool user=a.base>=0x08800000&&!main;
-    if(!size||a.base<0x08000000||!kernel.memory.contains(a.base,size))throw Error("Unavailable PRX range");
+    const auto part=kernel.partition(kernel.partition_at(a.base));
+    const bool user=part.id==2&&!main;
+    if(!size||!part.size)throw Error("Unavailable PRX range");
     if(main){
-        if(a.base<0x08800000||!images.empty())throw Error("A main module is the first user image");
+        if(part.id!=2||!images.empty())throw Error("A main module is the first user image");
         for(const auto& s:elf.segments())if(s.type==1&&s.memory_size)
             for(const auto& [start,bytes]:kernel.free_)if(a.base+s.vaddr<start+bytes&&start<a.base+s.vaddr+s.memory_size)
                 throw Error("Main module segment is not reserved by the kernel");
@@ -105,14 +106,14 @@ unsigned AotModules::load(const AotArtifact& a,bool main){
             // Name the free user blocks so an offline base can be chosen from the guest's real layout.
             std::string blocks;
             for(const auto& [start,bytes]:kernel.free_)if(bytes>=size)blocks+=" "+psprecomp::hex32(start)+"+"+psprecomp::hex32(bytes);
-            throw Error("PRX "+psprecomp::hex32(a.base)+"+"+psprecomp::hex32(size)+" overlaps a resident allocation; free:"+blocks);
+            throw Error("PRX "+a.image.filename().string()+" "+psprecomp::hex32(a.base)+"+"+psprecomp::hex32(size)+" overlaps a resident allocation; free:"+blocks);
         }
     }else{
-        if(a.base+size>(a.base<0x08400000?0x08400000u:0x08800000u))throw Error("PRX crosses partition");
+        if(a.base+size>part.base+part.size)throw Error("PRX crosses partition");
         for(auto [uid,range]:kernel.prx_blocks_)if(a.base<range.first+range.second&&range.first<a.base+size){
             // As above, name the free blocks of this partition.
             std::map<unsigned,unsigned> used;for(const auto& [other,block]:kernel.prx_blocks_)used.insert(block);
-            std::string blocks;unsigned at=a.base&~0x3fffffu;const unsigned top=at+0x400000;
+            std::string blocks;unsigned at=part.base;const unsigned top=at+part.size;
             used.emplace(top,0);
             for(const auto& [start,bytes]:used){
                 if(start<at||start>top)continue;
@@ -352,9 +353,6 @@ FirmwareBindings bind_firmware_aliases(Kernel& kernel,const std::filesystem::pat
 }
 namespace {
 constexpr auto boundary="Pending firmware module request";
-unsigned partition(unsigned address){
-    return address<0x08400000?1:address<0x08800000?5:2;
-}
 }
 namespace {
 unsigned image_size(const std::filesystem::path& path){
@@ -375,11 +373,11 @@ const AotArtifact* AotModules::prepared(const std::string& path,unsigned request
     const auto [begin,end]=firmware.equal_range(path);
     for(auto it=begin;it!=end;++it){
         const auto& a=it->second;
-        if(requested&&partition(a.base)!=requested)continue;
+        if(requested&&kernel.partition_at(a.base)!=kernel.partition(requested).id)continue;
         if(!first)first=&a;
         const auto size=image_size(a.image);
         bool available;
-        if(partition(a.base)==2){
+        if(kernel.partition_at(a.base)==2){
             const auto block=kernel.free_.upper_bound(a.base);
             available=block!=kernel.free_.begin()&&std::uint64_t(a.base)+size<=std::uint64_t(std::prev(block)->first)+std::prev(block)->second;
         }else available=std::none_of(kernel.prx_blocks_.begin(),kernel.prx_blocks_.end(),[&](const auto& block){
@@ -467,9 +465,9 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
             throw Error("No verified offline PRX for "+path+request);
         }
         const auto& artifact=*found;
-        const auto part=partition(artifact.base);
+        const auto part=kernel.partition_at(artifact.base);
         // Partition 0 is the default: 1 for a kernel driver, 2 for a user module.
-        auto mpid=[&](unsigned at){const auto id=kernel.memory.load32(option+at);return id==0||id==part;};
+        auto mpid=[&](unsigned at){const auto id=kernel.memory.load32(option+at);return id==0||kernel.partition(id).id==part;};
         if(kernel.arg(1)||!kernel.memory.contains(option,20)||kernel.memory.load32(option)!=20||
            !mpid(4)||!mpid(8)||
            kernel.memory.load8(option+16)!=0||kernel.memory.load8(option+17)!=1)
@@ -493,6 +491,12 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
         if(kernel.in_interrupt()){kernel.result(0x80020064);return;}
         if(kernel.user_level()!=4){kernel.result(0x80020149);return;}
         const auto path=kernel.memory.read_c_string(kernel.arg(0),1024);
+        if(path=="flash0:/vsh/module/skype_plugin.prx") {
+            // Skype's engine, skype_skyhost.prx, decrypts its own code as it runs, so it has no offline preparation.
+            // The plugins wait forever without it and HOME does not close them; refused here, the XMB stays in its menu.
+            std::cout<<"Refused PRX "<<path<<": Skype's engine rewrites its own code\n";
+            kernel.result(0x80020148);return;  // unsupported PRX type
+        }
         const auto option=kernel.arg(2);
         const bool options=option&&kernel.memory.contains(option,20);
         const auto* found=prepared(path,options?kernel.memory.load32(option+4):0);
@@ -505,12 +509,13 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
                         std::to_string(options?kernel.memory.load32(option+4):0)+"; free:"+blocks+")");
         }
         const auto& artifact=*found;
-        const auto part=partition(artifact.base);
+        const auto part=kernel.partition_at(artifact.base);
         // Partition ids may be 0 (the default: partition 2 for a user module, 1 for a kernel driver). The low/high
-        // position is the allocator's placement; an AOT image always occupies its prepared base.
-        auto mpid=[&](unsigned at){const auto id=kernel.memory.load32(option+at);return id==0||id==part;};
+        // position is the allocator's placement; an AOT image always occupies its prepared base. The word at +12 has no
+        // meaning: vshmain+0xC010 leaves its stack's contents there when it loads the flash formatter.
+        auto mpid=[&](unsigned at){const auto id=kernel.memory.load32(option+at);return id==0||kernel.partition(id).id==part;};
         if(kernel.arg(1)||(option&&(!kernel.memory.contains(option,20)||kernel.memory.load32(option)!=20||
-           !mpid(4)||!mpid(8)||kernel.memory.load32(option+12)||
+           !mpid(4)||!mpid(8)||
            kernel.memory.load8(option+16)>1||kernel.memory.load8(option+17)!=1)))
             throw Error("Unsupported VSH load options for "+path+(option&&kernel.memory.contains(option,20)?
                 " option="+psprecomp::hex32(kernel.memory.load32(option))+","+psprecomp::hex32(kernel.memory.load32(option+4))+","+
@@ -538,7 +543,7 @@ void AotModules::bind_firmware(UtilityModules& services,DeviceServices& devices,
         // Without options the module's own start thread parameters apply.
         if((status&&((status&3)||!kernel.memory.contains(status,4)))||
            (opts&&(!kernel.memory.contains(opts,20)||kernel.memory.load32(opts)!=20||
-           (kernel.memory.load32(opts+4)&&kernel.memory.load32(opts+4)!=partition(images.at(id).base)))))
+           (kernel.memory.load32(opts+4)&&kernel.partition(kernel.memory.load32(opts+4)).id!=kernel.partition_at(images.at(id).base)))))
             throw Error("Unsupported firmware start/stop options");
         if(!kernel.interrupts_enabled||!kernel.dispatch_enabled()){kernel.result(0x800201a7);return;}
         if(auto& image=images.at(id);!has_lifecycle(id,starting)){
@@ -602,7 +607,7 @@ void AotModules::begin(unsigned id,bool start,unsigned priority,unsigned stack,u
         attributes|=level==0x800?0xc0000000u:level==0x600?0xb0000000u:level==0x400?0xa0000000u:level==0x200?0x90000000u:0x80000000u;
     }
     const auto uid=kernel.new_thread(start?"module_start":"module_stop",fn->address,priority,stack,attributes,
-                                     partition(image.base));
+                                     kernel.partition_at(image.base));
     if(uid>=0x80000000)throw Error("Cannot allocate PRX thread "+psprecomp::hex32(uid));
     auto& thread=kernel.threads_.at(uid);
     thread.gp=image.gp;
@@ -706,7 +711,7 @@ void AotModules::retire(unsigned id){
     for(const auto& imp:image.imports)kernel.prx_targets_.erase(imp.stub_address);
     for(auto [address,length]:image.guards)kernel.memory.unprotect_executable(address,length);
     kernel.memory.dcache_range(image.base,image.size,false,true);
-    if(image.base>=0x08800000&&!image.main)kernel.release(image.base,image.size);
+    if(kernel.partition_at(image.base)==2&&!image.main)kernel.release(image.base,image.size);
     kernel.prx_blocks_.erase(image.block);
     close_native(image.native);
     images.erase(id);

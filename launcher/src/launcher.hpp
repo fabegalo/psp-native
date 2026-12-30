@@ -245,6 +245,7 @@ private:
     void run_job(const QString& id, const QString& title, const QString& mode, const QString& stage,
                  const QStringList& arguments, const QString& data);
     void refresh_disc_routes();
+    [[nodiscard]] QString model() const;
     QString launch_target(const QString& id) const;
     QString xmb_data() const;
     QJsonObject xmb_settings() const;

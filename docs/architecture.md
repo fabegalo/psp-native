@@ -25,7 +25,8 @@ Fix new-title failures in shared components. A hardware profile is not a title p
 
 ## Hardware profiles
 
-Planned profiles, not implemented support. Hardware facts are cross-checked against
+All five models run (`src/psp_profile.hpp`; `--model`).
+[docs/testing.md](testing.md) states what each has been checked with. Hardware facts are cross-checked against
 the [PSP hardware reference](https://www.psdevwiki.com/psp/Hardware) and
 [model matrix](https://www.psdevwiki.com/psp/SKU_Models); exact motherboard/firmware
 compatibility and device registers still need validation.
@@ -37,6 +38,39 @@ compatibility and device registers still need validation.
 | PSP-3000 / 03g, 04g, 07g, 09g | 64 MiB | UMD; Memory Stick PRO Duo | Built-in microphone and revised display; Wi-Fi; video-out; generation-specific firmware modules. |
 | PSP Go / N1000 / 05g | 64 MiB | No UMD; 16 GB internal user storage; Memory Stick Micro M2 | ef0:/ versus ms0:/, Bluetooth, slider, microphone and video-out. |
 | PSP Street / E1000 / 11g | 64 MiB | UMD; Memory Stick PRO Duo | No Wi-Fi/Bluetooth; mono built-in speaker; no video-out. |
+
+A PSP-2000 session starts the 02g flash modules with 64 MiB of RAM and 4 MiB of eDRAM.
+Its partitions depend on the boot (sysmem+0x119a8). In a game the user partition keeps its
+24 MiB and the extra RAM is partitions 9 (0x0A000000, 24 MiB) and 8 (0x0B800000, 4 MiB).
+The XMB has 8 MiB for the kernel, 48 MiB for the user and 8 MiB of volatile memory at
+0x0B800000. Skype, which only 64 MiB models offer, is refused when its plugin loads: its
+engine rewrites its own code, which offline translation cannot represent. A console starts
+with 2 MiB of eDRAM mapped and the browser maps all of it (sceGeEdramSetSize): the window is
+then linear, without mirrors, and depth stays in address order, because the GE's byte
+arrangement there is not established. The Media Engine runs me_t2img for every mode. The
+video encoder answers as with no cable connected.
+
+The PSP-3000 profile is the first board, 03g; 04g, 07g and 09g have other panel, codec and
+pops variants and are not selectable. With 02g it shares memory, codec, power and impose. Its
+display driver keeps the LCD's colour space and adaptive backlight, which change the panel and
+not the host image, and hpremote reports the built-in microphone to user code. Recording
+(sceAudioInput) runs on every profile at the converter's real rate and returns silence: no
+host microphone is opened. In the XMB, models after the PSP-1000 mount a read-only flash3,
+which holds nothing here.
+
+The PSP Go starts from its own update package (`BOOTABLE` 2) and has no UMD drive, so it
+refuses discs. System Storage is `ef0:`, a folder beside the Memory Stick's; formatting it, as with
+the card, keeps the previous files under `*.before-format-N`. `eflash0a:__hibernation` keeps only
+its header (`hibernation.bin`): a game cannot be stored, so HOME > Pause Game sends the original
+drivers the events of a sleep and of an immediate waking, and the game goes on. F9 slides the screen, and
+closing it shows the original clock and calendar. The Bluetooth radio turns on and searches with no
+device around; a registered device stops the runtime. When the settings are corrupted, every model
+runs the original repair, whose new file system on `lflash0:0,1` empties the console's flash1.
+
+The PSP Street starts from the same update package as the PSP-1000 to 3000 and shares power, impose
+and mesg_led code with 03g. Its display driver has no video encoder and refuses the panel mode
+calls 03g adds; hpremote reports no built-in microphone. The original vshmain leaves out the
+network columns and settings itself, from the model number.
 
 Main RAM is not all user-allocatable RAM. Preserve kernel partitions and model-specific
 UMD cache allocation. System flash and Go user storage are distinct devices. Speaker
@@ -563,7 +597,7 @@ generator, then compiles a generic module library with CMake. Its receipt is
 explicitly `runnable=false`: a compiled module is not qualified gameplay. The local
 `psp-session` executable embeds its module SHA-256/load base, checks the original
 ELF and optional ISO identity, then enters original code through the generic kernel.
-Current bring-up uses a 32 MiB PSP-1000 environment and a bounded diagnostic session.
+The session builds its memory, kernel and window from the selected hardware profile and is a bounded diagnostic one.
 
 The core is a sparse local dependency under `external/psprecomp`; bootstrap excludes
 profiles, checks its commit, applies only locked patches and verifies 25 source

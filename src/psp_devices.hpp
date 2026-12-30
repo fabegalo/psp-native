@@ -27,6 +27,7 @@ private:
     // hpremote state+0x1EC..0x1FC: pressed and released edges, keys seen down and up, and remote samples
     // since the last read. Only remote key packets write it; the host console never attaches a remote.
     std::array<unsigned,4> hprm_latch_{};unsigned hprm_samples_{};
+    std::uint8_t hprm_output_{};
     bool codec_muted_{};
 };
 class DeviceServices {
@@ -73,6 +74,10 @@ private:
     // disconnected, no connection) and one state callback may be registered.
     unsigned dma_operations_{};  // dmacman pool, its free list head after the 32 records
     bool usb_bus_started_{},usb_active_{},usb_accessory_{},usb_accessory_request_{};
+    // The controller of a console that has one: usb_host's bus, bsman's radio switch, volume and per-device settings.
+    void bind_bluetooth();
+    bool usb_host_{},bluetooth_on_{};unsigned bluetooth_volume_{};std::array<unsigned,8> bluetooth_settings_{};
+    std::uint64_t bluetooth_search_end_{};std::array<unsigned,6> bluetooth_listeners_{};
     unsigned usb_cancels_{};
     std::vector<unsigned> usb_registered_,usb_started_;  // class drivers (sceUsbbdRegister descriptors)
     // Bus 0x200 active or 0x100, cable 0x10 unplugged, connection 1 idle: no host computer is ever attached.
@@ -90,6 +95,10 @@ private:
     bool rtc_alarmed_{};
     static std::uint64_t rtc_tick();
     unsigned power_suspend_word_{},power_request_{};
+    // The system events of a sleep that ends at once (scePower_driver_D79B0122), one handler at a time.
+    struct Sleep {unsigned step{},call{},tries{};bool busy{};std::uint64_t next{};std::vector<std::pair<unsigned,unsigned>> handlers;};
+    std::optional<Sleep> sleep_;unsigned sleep_block_{};
+    void advance_sleep();
     unsigned impose_language_{1},impose_buttons_{1};
     std::array<unsigned,2> impose_record_{};
     bool init_running_{};

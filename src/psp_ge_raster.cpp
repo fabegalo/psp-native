@@ -76,7 +76,7 @@ void GeServices::resolve_raster_memory() {
     depth_memory_=writable(zbase,zsize);
     // A translated mirror permutes bytes within one 2 MiB image. Distinct rows
     // remain disjoint unless the view wraps. Workers still use checked device I/O.
-    if(!depth_memory_.bytes && zbase>=0x04000000 && zbase<0x04800000 &&
+    if(!depth_memory_.bytes && memory.vram_size()==0x200000 && zbase>=0x04000000 && zbase<0x04800000 &&
        zsize && (zbase&0x1fffff)+zsize<=0x200000)
         depth_memory_={nullptr,zbase,unsigned(zsize)};
     // Lanes may run beside the decoder, so draws whose pixels could stop at an unsupported operation stay serial.

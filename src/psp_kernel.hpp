@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include "psp_cost.hpp"
+#include "psp_profile.hpp"
 #include "psprecomp/elf32.hpp"
 #include "psprecomp/runtime.hpp"
 #include <chrono>
@@ -14,7 +15,9 @@ namespace pspnative {
 class Kernel {
 public:
     static void wake_idle();  // ends the current or next idle_sleep early; callable from any host thread
-    explicit Kernel(psprecomp::Runtime& machine, const psprecomp::Elf32Image& image, unsigned base);
+    // The machine's memory must have the profile's sizes. `vsh` boots the XMB, whose partitions can differ.
+    explicit Kernel(psprecomp::Runtime& machine, const psprecomp::Elf32Image& image, unsigned base,
+                    const HardwareProfile& profile=psp_1000,bool vsh=false);
     ~Kernel();
     // The start thread a module asks for in module_start_thread_parameter (export 0x0F7C276C); a field it
     // leaves out or sets to zero keeps the module manager's default (priority 32, 256 KiB stack).
@@ -27,6 +30,8 @@ public:
                         unsigned priority,unsigned stack_size,unsigned partition);
     bool call_done(unsigned uid) const;
     std::optional<int> collect_call(unsigned uid);
+    // The registered system event handlers whose type mask (word 2) covers the event, newest first, as {entry, gp}.
+    std::vector<std::pair<unsigned,unsigned>> system_event_handlers(unsigned event) const;
     void bind(std::string library, unsigned nid, std::string name, std::function<void()> function);
     // Binds library/nid to the service already bound as source_library/source_nid.
     // Used only where the original firmware exports one code address under both NIDs.
@@ -57,6 +62,7 @@ public:
     // `event` and `mask` name the kernel event a thread status reports for the wait; 0 takes the shared device event.
     void wait_device(std::function<std::optional<unsigned>()> poll,bool callbacks=false,unsigned event=0,unsigned mask=0);
     void notify(unsigned callback, unsigned argument);
+    bool has_event_flag(unsigned id) const {return events_.contains(id);}
     bool has_callback(unsigned id) const {return callbacks_.contains(id);}
     unsigned callback_notifications(unsigned id) const {return callbacks_.at(id).count;}
     bool in_interrupt() const {return interrupt_thread_!=0;}
@@ -71,6 +77,17 @@ public:
     std::function<void()> pump;
     psprecomp::Runtime& machine;
     psprecomp::GuestMemory& memory;
+    const HardwareProfile& profile;
+    const bool large_vsh;  // the XMB's own partitions on a model with 64 MiB
+    // sysmem's partitions as this runtime serves them: 1 holds the kernel (the firmware's 1, 3 and 4), 5 is volatile
+    // and 2 the user partition: 24 MiB, except in the XMB of a model with 64 MiB (sysmem+0x119a8). That boot gives
+    // the kernel 8 MiB and the user 48 MiB, with 8 MiB of volatile memory at the end; a game there keeps the 32 MiB
+    // layout and adds the kernel's 9 (24 MiB) and 8 (4 MiB, also named 12). 11 exists only with a boot flag.
+    struct Partition {unsigned id{},base{},size{};};
+    Partition partition(unsigned id) const;
+    // The partition that holds a physical address; 0 for none.
+    unsigned partition_at(unsigned address) const;
+    bool kernel_address(unsigned address) const {const auto id=partition_at(memory.canonical(address));return id!=2&&id!=5;}
     bool exited{},exit_requested{};
     // sceKernelLoadExecVSH* (loadexec+0x2384): the reboot the session supervisor performs once the machine
     // stops. Fields follow loadexec+0x29A4's copy of SceKernelLoadExecVSHParam (args/argp, key defaulting
@@ -95,7 +112,7 @@ public:
     bool host_busy{};
     unsigned compiled_sdk{}, compiler_version{}, exit_callback{};
     std::array<std::uint8_t,8> qtgp2{};
-    unsigned cache_mode{};  // coprocessor 0 register 24, bit 0; init clears it on a PSP-1000
+    unsigned cache_mode{};  // coprocessor 0 register 24, bit 0; init clears it on a PSP-1000 and a PSP-2000
     // Main interrupt handlers (interruptman+0x123C). Only sources listed in
     // register_services() are accepted; none of them is raised yet.
     struct MainInterrupt {unsigned entry{},argument{},gp{};bool enabled{};};
@@ -118,10 +135,10 @@ private:
     static void prx_jump(psprecomp::Runtime&,psprecomp::AllegrexContext&);
     // Suspended is READY|SUSPEND; a suspended waiting thread stays Waiting with suspended set (WAIT|SUSPEND).
     enum class State { Dormant, Ready, Running, Waiting, Dead, Suspended };
-    enum class Wait { None=0, Sleep=1, Delay=2, Semaphore=3, Event=4, Mailbox=5, VarPool=6, FixedPool=7, ThreadEnd=9, Mutex=13, LwMutex=14, Device=-1 };
+    enum class Wait { None=0, Sleep=1, Delay=2, Semaphore=3, Event=4, Mailbox=5, VarPool=6, FixedPool=7, MessagePipe=8, ThreadEnd=9, Mutex=13, LwMutex=14, Device=-1 };
     struct WaitState {
         Wait type{};unsigned id{},count{},mode{},out{},timeout{};std::uint64_t due{};bool callbacks{};
-        std::function<std::optional<unsigned>()> poll;
+        std::function<std::optional<unsigned>()> poll;unsigned moved_to{};
     };
     struct CallbackFrame {
         psprecomp::AllegrexContext cpu;
@@ -138,6 +155,7 @@ private:
         unsigned initial_priority{},preemptions{},releases{};
         std::uint64_t run_us{},scheduled_at{};
         unsigned wait_id{}, count{}, mode{}, out{}, timeout{};
+        unsigned moved_to{};  // message pipes: where the bytes moved so far are stored, or 0
         std::uint64_t due{}, order{};
         bool callbacks{},suspended{};
         // sceKernelExitDeleteThread: removed (stack released) once another thread runs.
@@ -153,6 +171,8 @@ private:
     struct Callback { unsigned owner{}, entry{}, argument{}, count{}, notify_arg{}; };
     struct Pool { unsigned base{}, stride{}, count{}, attributes{}, next{}; std::set<unsigned> free; };
     struct Mailbox { unsigned attributes{}; std::deque<unsigned> messages; };
+    // A ring of bytes. `started` is a waiter that already moved some: it stays ahead of better priorities.
+    struct MessagePipe { std::string name; unsigned base{}, size{}, attributes{}, read{}, used{}, started{}; };
     // Variable-size pool: 8-byte granules, an 8-byte header per block, blocks
     // taken from the top of the highest free range that fits.
     struct VarPool { std::string name; unsigned base{}, size{}, attributes{}; std::map<unsigned,unsigned> free, used; };
@@ -173,6 +193,10 @@ private:
     std::map<unsigned, Callback> callbacks_;
     std::map<unsigned, Pool> pools_;
     std::map<unsigned, Mailbox> mailboxes_;
+    std::map<unsigned, MessagePipe> pipes_;
+    Thread* pipe_waiter(unsigned id,const MessagePipe& pipe,bool receiving,unsigned* uid=nullptr);
+    unsigned pipe_transfer(unsigned id,MessagePipe& pipe,bool receiving,unsigned& address,unsigned& left,bool whole);
+    void use_pipe(bool receiving,bool blocking,bool callbacks);
     std::map<unsigned, VarPool> vpls_;
     std::map<unsigned, Mutex> mutexes_;
     std::map<unsigned, Timer> timers_;
@@ -190,6 +214,8 @@ private:
                         unsigned stack_partition=2);
     unsigned game_info_{};
     unsigned allocate_firmware(unsigned partition,unsigned size,unsigned alignment,bool high);
+    // The error a caller gets for asking a stack or pool from a partition it may not use, 0 when it may.
+    unsigned partition_error(unsigned partition) const;
     void start(unsigned id, unsigned size, unsigned pointer);
     void reserve(unsigned first, unsigned size);
     void schedule(bool rotate=false);

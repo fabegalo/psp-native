@@ -158,7 +158,7 @@ void Automation::check_saves() {
     for (const auto& b : launcher_.keyBindings())
         if (b.toMap().value(QStringLiteral("button")) == QStringLiteral("Start") && b.toMap().value(QStringLiteral("vk")).toInt() != 0x0d)
             fail(QStringLiteral("controls: reset"));
-    if (!launcher_.setSessionSetting(QStringLiteral("ge"), QStringLiteral("sync")) || launcher_.setSessionSetting(QStringLiteral("model"), QStringLiteral("psp-go")) ||
+    if (!launcher_.setSessionSetting(QStringLiteral("ge"), QStringLiteral("sync")) || launcher_.setSessionSetting(QStringLiteral("model"), QStringLiteral("psp-0000")) ||
         launcher_.setSessionSetting(QStringLiteral("lanes"), QStringLiteral("9")) || launcher_.sessionSettings().value(QStringLiteral("ge")) != QStringLiteral("sync"))
         fail(QStringLiteral("session settings: validation"));
     launcher_.resetSessionSettings();
@@ -181,14 +181,21 @@ void Automation::check_saves() {
                put(folder + QStringLiteral("/kd/registry.prx"), "test") && put(folder + QStringLiteral("/vsh/module/vshmain.prx"), "test") &&
                put(folder + QStringLiteral("/vsh/etc/version.txt"), "release:6.61:");
     };
-    if (!install(QStringLiteral("first")) || console::installed_flash(fixture.path(), {update}).isEmpty() ||
-        !install(QStringLiteral("second")) || !console::installed_flash(fixture.path(), {update}).isEmpty())
+    const QString disc_model = QStringLiteral("psp-1000"), go = QStringLiteral("psp-go");
+    if (!install(QStringLiteral("first")) || console::installed_flash(fixture.path(), {update}, disc_model).isEmpty() ||
+        !console::installed_flash(fixture.path(), {update}, go).isEmpty() ||
+        !install(QStringLiteral("second")) || !console::installed_flash(fixture.path(), {update}, disc_model).isEmpty())
         fail(QStringLiteral("XMB: installed flash discovery or ambiguity"));
     // The update file alone is a system source; an unsupported package or a vanished file is not.
     Entry other = update;
     other.status = QStringLiteral("unsupported");
-    if (!console::system_update({update}, {}).isEmpty() || !put(update.path, "pbp") ||
-        console::system_update({other, update}, {}) != update.path || !console::system_update({other}, {}).isEmpty())
+    Entry go_update = update;
+    go_update.role = QStringLiteral("system-update-go");
+    go_update.path = data.filePath(QStringLiteral("GO.PBP"));
+    if (!console::system_update({update}, {}, disc_model).isEmpty() || !put(update.path, "pbp") || !put(go_update.path, "pbp") ||
+        console::system_update({other, go_update, update}, {}, disc_model) != update.path ||
+        console::system_update({update, go_update}, {}, go) != go_update.path || !console::system_update({update}, {}, go).isEmpty() ||
+        !console::system_update({other}, {}, disc_model).isEmpty())
         fail(QStringLiteral("XMB: system update selection"));
     const auto fresh = console::command(nullptr, QStringLiteral("play"), true, {{QStringLiteral("xmbUpdate"), update.path}},
                                         fixture.path(), fixture.path());
@@ -225,6 +232,14 @@ void Automation::check_saves() {
     if (!put(catalog, "{}") || !refused() ||
         !put(catalog, record(QStringLiteral("PSP_GAME/SYSDIR/BOOT.BIN"))) || !refused())
         return fail(QStringLiteral("XMB: catalog filter"));
+    // The PSP Go starts neither a disc nor the other models' system software.
+    const auto session = settings.value(QStringLiteral("session"));
+    settings.insert(QStringLiteral("session"), QJsonObject{{QStringLiteral("model"), go}});
+    settings.insert(QStringLiteral("xmbUpdate"), go_update.path);
+    if (request(&disc, "prepare").error.isEmpty() || request(nullptr, "play").arguments.value(2) != go_update.path)
+        fail(QStringLiteral("XMB: PSP Go without a drive"));
+    settings.insert(QStringLiteral("session"), session);
+    settings.remove(QStringLiteral("xmbUpdate"));
     disc.status = QStringLiteral("ready");
     if (!request(&disc, "prepare").arguments.contains(QStringLiteral("--umd")) || !refused() ||
         request(&disc, "prepare", false).error.isEmpty() || request(&disc, "play", false).error.isEmpty())
@@ -240,7 +255,7 @@ void Automation::check_saves() {
     const auto prep = request(&disc, "prepare").arguments;
     const auto play = request(&disc, "play").arguments;
     if (prep.value(1) != QStringLiteral("prepare-prx") || prep.value(2) != flash || !prep.contains(QStringLiteral("--vsh-set")) ||
-        !prep.contains(disc.path) || prep.contains(QStringLiteral("--start-vsh")) || prep.contains(QStringLiteral("--console-state")) ||
+        !prep.contains(disc.path) || !prep.join(' ').contains(QStringLiteral("--model psp-1000")) || prep.contains(QStringLiteral("--start-vsh")) || prep.contains(QStringLiteral("--console-state")) ||
         play.value(1) != QStringLiteral("check-prx") || !play.contains(QStringLiteral("--start-vsh")) ||
         !play.contains(QStringLiteral("--console-state")) || !play.contains(QStringLiteral("--vsh-set")) ||
         !play.join(' ').contains(QStringLiteral("--umd ") + disc.path) || !play.join(' ').contains(QStringLiteral("--seconds 0")) ||

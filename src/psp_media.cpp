@@ -39,17 +39,23 @@ constexpr unsigned codec_magic=0x05100601;
 // me_sdimg (mode 1, pictures wider than 480) runs in main memory, linked at 0x08300000: +0xc03c gives its list
 // 0x78700 bytes at 0x08387900, the end of kernel partition 3, and its decoder (+0x21d84) keeps every picture in
 // eDRAM within 2 MiB. Codecs only take the addresses of that list, so no guest memory backs it.
+// me_t2img replaces them all on a console with 4 MiB of eDRAM: +0x21884 gives its list 0x80000 bytes at 0x180000.
+// Its decoder (+0x66644) accepts pictures of up to 4 MiB at a base the original driver passes, which only the ME
+// reads; here they take the upper 2 MiB.
 // avcodec treats every address whose low 29 bits are at most 0x3FFFFF as an ME address.
 struct MediaEngine {
-    static constexpr unsigned local_size=0x200000;
-    std::vector<std::uint8_t> local=std::vector<std::uint8_t>(local_size);
+    explicit MediaEngine(bool large_edram):large(large_edram),local_size(large?0x400000:0x200000),local(local_size) {}
+    const bool large;
+    const unsigned local_size;
+    std::vector<std::uint8_t> local;
     std::map<unsigned,std::pair<unsigned,bool>> blocks;  // header address -> {size with header, used}
     unsigned mode{};
-    unsigned heap_base() const {return mode==1?0x08387900:mode==4?0x127D80:0x18EA80;}
-    unsigned heap_end() const {return mode==1?0x08400000:local_size;}
+    unsigned heap_base() const {return large?0x180000:mode==1?0x08387900:mode==4?0x127D80:0x18EA80;}
+    unsigned heap_end() const {return large?0x200000:mode==1?0x08400000:local_size;}
     // Decoded pictures are kept below the image's own data (near 0x188000 in meimg, from 0x101000 in me_blimg),
     // in the eDRAM the H.264 decoder works in.
-    unsigned picture_store_end() const {return mode==1?local_size:mode==4?0x101000:0x188000;}
+    unsigned picture_store() const {return large?0x200000:0;}
+    unsigned picture_store_end() const {return large||mode==1?local_size:mode==4?0x101000:0x188000;}
     static bool address(unsigned value) {return (value&0x1fffffffu)<=0x3fffffu;}
     bool live() const {for(const auto& [at,block]:blocks)if(block.second)return true;return false;}
     // The image's entry clears its eDRAM and starts the heap.
@@ -79,7 +85,7 @@ struct MediaEngine {
     }
     std::uint8_t* span(unsigned at,std::size_t bytes) {
         at&=0x1fffffffu;
-        if(at>=local_size||bytes>local_size-at)throw psprecomp::Error("Media Engine eDRAM access outside its 2 MiB: "+psprecomp::hex32(at));
+        if(at>=local_size||bytes>local_size-at)throw psprecomp::Error("Media Engine access outside its eDRAM: "+psprecomp::hex32(at));
         return local.data()+at;
     }
 };
@@ -122,7 +128,7 @@ struct MediaServices::Avcodec {
     bool avc_power{};  // sysreg 0xBC100070 bit 2
     unsigned csc_width{512},csc_mode{};std::array<std::uint8_t,22> csc_matrix{};
     static constexpr std::array<std::uint8_t,22> builtin_matrix{0x95,0,0,0,0xcc,0,0x95,0,0xce,3,0x98,3,0x95,0,2,1,0,0,0x10,0,1,0};
-    Avcodec() {engine.boot(2);csc_matrix=builtin_matrix;}  // me_wrapper module_start boots mode 2
+    explicit Avcodec(bool large_edram):engine(large_edram) {engine.boot(large_edram?3:2);csc_matrix=builtin_matrix;}  // me_wrapper module_start boots mode 2
     void clear() {
         for(auto& v:video)v=Video{};audio.clear();
         if(engine.live())engine.boot(engine.mode);
@@ -130,16 +136,17 @@ struct MediaServices::Avcodec {
 };
 void MediaServices::bind_media_engine(const std::filesystem::path& flash0){
     // me_wrapper sceMeBootStart: modes 1-4 select me_sdimg, meimg (2 and 3 share it and switch
-    // without a reload), meimg and me_blimg. The 01g Tachyon keeps mode 2 (newer ones map it to 3
-    // and boot me_t2img). The original's 0x64000-byte limit applies to the encrypted image;
+    // without a reload), meimg and me_blimg. The 01g Tachyon keeps mode 2; the 02g one (above
+    // 0x4FFFFF) maps it to 3 and boots me_t2img for every change of mode. The original's 0x64000-byte limit applies to the encrypted image;
     // flash0 here holds the decrypted one, so only its presence is checked.
     kernel_.bind("sceMeCore_driver",0x5DFF5C50,"sceMeBootStart",[this,flash0]{
-        auto& me=avcodec_->engine;const auto mode=kernel_.arg(0);
+        auto& me=avcodec_->engine;auto mode=kernel_.arg(0);
         if(mode-1>=4){kernel_.result(0x80000102);return;}
+        if(me.large&&mode==2)mode=3;
         if(mode==me.mode){kernel_.result(0);return;}
-        const bool shared=(mode==3&&me.mode==2)||(mode==2&&me.mode==3);
+        const bool shared=!me.large&&((mode==3&&me.mode==2)||(mode==2&&me.mode==3));
         if(!shared){
-            const char* image=mode==1?"me_sdimg.img":mode==4?"me_blimg.img":"meimg.img";
+            const char* image=me.large?"me_t2img.img":mode==1?"me_sdimg.img":mode==4?"me_blimg.img":"meimg.img";
             if(!std::filesystem::is_regular_file(flash0/"kd"/"resource"/image)){kernel_.result(0x80010002);return;}
             if(me.live())throw psprecomp::Error("Media Engine reboot with live codec memory");
             me.boot(mode);kernel_.result(0);return;
@@ -288,7 +295,7 @@ void MediaServices::register_avcodec() {
         const PictureLayout layout(v.width,v.height);
         // The decoder's picture buffers, four where they fit, live in the eDRAM below the ME data and heap.
         const auto end=a.engine.picture_store_end();
-        v.slots=std::min(4u,end/layout.total);v.next=0;
+        v.slots=std::min(4u,(end-a.engine.picture_store())/layout.total);v.next=0;
         if(v.slots<2)throw psprecomp::Error("AVC picture store exceeds Media Engine eDRAM");
         for(unsigned i=0;i<v.slots;++i)v.pictures[i]=end-(v.slots-i)*layout.total;
         m.store32(ctx+0x08,0);me_result(0,0);
@@ -513,11 +520,12 @@ void MediaServices::register_avcodec() {
         }
         if(codec==0x1003){
             // me_wrapper+0xC24: the accepted rates; +0x2C and +0x2D are the later models' extra modes (ME commands
-            // 0x95 and 0x97, which double the output for spectral band replication).
+            // 0x95 and 0x97, the second making room for the doubled output of spectral band replication). The players set
+            // +0x2D from the model and take the rate from the bytes each decode reports. Only the low-complexity part is
+            // decoded here, 1024 samples on every model, so a stream's replicated upper band stays silent.
             static constexpr std::array<unsigned,11> rates{96000,88200,64000,48000,44100,32000,24000,22050,16000,11025,8000};
             const auto rate=m.load32(ctx+0x28);
             if(std::ranges::find(rates,rate)==rates.end()){kernel_.result(audio_error(-1));return;}
-            if(m.load8(ctx+0x2d))throw psprecomp::Error("AAC with doubled output is not modelled");
             // Observed: the first two frames after Init yield no samples.
             a.audio[ctx]=Avcodec::Audio{codec,0,2,2,std::make_shared<AacDecoder>(rate),true,2};me_result(0,230);return;
         }
@@ -748,7 +756,7 @@ void MediaServices::register_avcodec() {
         base_bind(nid,name,[name=std::string(name)]{throw psprecomp::Error(name+" is not modelled");});
 }
 MediaServices::~MediaServices()=default;
-MediaServices::MediaServices(Kernel& kernel,UtilityModules& modules):kernel_(kernel),modules_(modules),avcodec_(std::make_unique<Avcodec>()) {
+MediaServices::MediaServices(Kernel& kernel,UtilityModules& modules):kernel_(kernel),modules_(modules),avcodec_(std::make_unique<Avcodec>(kernel.profile.edram_size>0x200000)) {
     // Loading or unloading AVCODEC drops every codec instance and the ME memory they held.
     modules.provide(0x300,"AVCODEC",[this]{avcodec_->clear();},[this]{avcodec_->clear();});
     modules.provide(0x302,"ATRAC3PLUS",[this]{if(!modules_.audio_codec())throw psprecomp::Error("ATRAC requires an audio codec");},[this]{atrac_.clear();});

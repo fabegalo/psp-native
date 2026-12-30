@@ -227,7 +227,10 @@ class Containers(unittest.TestCase):
             def extract(args, **kwargs):
                 self.assertEqual(args[1:], ['-A', '-O', 'out', 'update.pbp'])
                 flash = Path(kwargs['cwd']) / 'out/F0'
-                for relative in {path for _, path in psp.VSH_661_01G + psp.GAME_SAVEDATA_661_01G} - set(missing):
+                models = ('psp-go',) if sfo['BOOTABLE'] == 2 else ('psp-1000', 'psp-2000', 'psp-3000', 'psp-street')
+                for relative in ({path for model in models
+                                  for _, path in psp.vsh_modules(model) + psp.GAME_SAVEDATA_661_01G}
+                                 | {f'vsh/etc/index_{psp.MODELS[model]}.dat' for model in models}) - set(missing):
                     (flash / relative).parent.mkdir(parents=True, exist_ok=True)
                     (flash / relative).write_bytes(b'\x7fELF' + relative.encode())
                 (flash.parent / 'F1/registry').mkdir(parents=True)
@@ -239,9 +242,8 @@ class Containers(unittest.TestCase):
                     patch.object(psp, 'vsh_index', return_value=('container', 'text', 'basis')), \
                     patch.object(psp.subprocess, 'run', side_effect=extract) as tool:
                 self.assertEqual(psp.identify(package)['status'], 'ready')
-                for key, value, message in (('UPDATER_VER', '6.60', '6.60 is not supported'), ('BOOTABLE', 2, 'PSP Go')):
-                    with patch.dict(sfo, {key: value}), self.assertRaisesRegex(ValueError, message):
-                        psp.install_firmware(package)
+                with patch.dict(sfo, UPDATER_VER='6.60'), self.assertRaisesRegex(ValueError, '6.60 is not supported'):
+                    psp.install_firmware(package)
                 tool.assert_not_called()
                 missing.append('kd/registry.prx')
                 with self.assertRaisesRegex(ValueError, 'kd/registry.prx'):
@@ -268,6 +270,17 @@ class Containers(unittest.TestCase):
                     psp.import_content(package)
                 self.assertEqual(psp.system_flash(flash), flash)
                 self.assertEqual(package.read_bytes(), b'synthetic update')
+                # The PSP Go has a package of its own; neither system starts on the other's consoles.
+                self.assertEqual(psp.flash_models(flash), ['psp-1000', 'psp-2000', 'psp-3000', 'psp-street'])
+                go = root / 'go.PBP'
+                go.write_bytes(b'synthetic Go update')
+                with patch.dict(sfo, BOOTABLE=2):
+                    own = psp.install_firmware(go)
+                self.assertEqual(psp.flash_models(own), ['psp-go'])
+                for system, model in ((flash, 'psp-go'), (own, 'psp-3000')):
+                    with patch.object(sys, 'argv', ['psp.py', 'prepare-prx', str(system), '--vsh-set', '--model', model]), \
+                            self.assertRaisesRegex(ValueError, 'This system software is for'):
+                        psp.main()
 
     def test_iso_commands_share_vsh_and_never_fall_through_to_direct(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(psp, 'LOCAL', Path(tmp)), \
@@ -295,6 +308,12 @@ class Containers(unittest.TestCase):
                 self.assertEqual(args.start_vsh, mode == 'play')
                 self.assertEqual(args.console_state, mode == 'play')
                 self.assertFalse(args.prepare_missing)
+            # The PSP Go has no drive for the disc.
+            for request in (['play', str(iso), '--flash0', str(flash)],
+                            ['prepare-prx', str(flash), '--vsh-set', '--umd', str(iso)]):
+                with patch.object(sys, 'argv', ['psp.py', *request, '--model', 'psp-go']), \
+                        self.assertRaisesRegex(ValueError, 'no UMD drive'):
+                    psp.main()
             direct.assert_not_called()
             standalone.assert_not_called()
 
@@ -489,6 +508,13 @@ class Containers(unittest.TestCase):
             with self.assertRaisesRegex(psp.MissingPrx, 'Prepare the disc'):
                 psp.start_prepared_vsh(args)
             check.assert_called_once_with(args)
+        # Another model's driver is prepared without touching the disc, whose own module is then checked again.
+        missing = psp.MissingPrx()
+        missing.variant = True
+        with patch.object(psp, 'prepare_prxs', side_effect=[missing, None, None]) as check:
+            psp.start_prepared_vsh(args)
+            self.assertEqual([(c.args[0].command, c.args[0].umd) for c in check.call_args_list],
+                             [('check-prx', 'disc.iso'), ('prepare-prx', None), ('check-prx', 'disc.iso')])
         with patch.object(psp, 'prepare_prxs') as check:
             psp.start_prepared_vsh(args)
             check.assert_called_once_with(args)
@@ -699,10 +725,18 @@ class Containers(unittest.TestCase):
             (flash / 'vsh/etc').mkdir(parents=True)
             container = bytearray(0x150 + 0x100)
             container[0xB0:0xB4] = len(text).to_bytes(4, 'little')
-            container[0xD0:0xD4] = psp.INDEX_TAG.to_bytes(4, 'little')
+            container[0xD0:0xD4] = psp.INDEX_TAGS['01g'].to_bytes(4, 'little')
             (flash / 'vsh/etc/index_01g.dat').write_bytes(container)
             (flash / 'vsh/etc/version.txt').write_bytes(text)
             source = Path(tmp) / 'index_01g.dat'
+            # Another model reads its own container, whose tag differs.
+            (flash / 'vsh/etc/index_02g.dat').write_bytes(container)
+            with self.assertRaisesRegex(ValueError, 'index_02g.dat is not'):
+                psp.vsh_index(flash, 'psp-2000')
+            container[0xD0:0xD4] = psp.INDEX_TAGS['02g'].to_bytes(4, 'little')
+            (flash / 'vsh/etc/index_02g.dat').write_bytes(container)
+            self.assertEqual(psp.vsh_index(flash, 'psp-2000')[0].name, 'index_02g.dat')
+            container[0xD0:0xD4] = psp.INDEX_TAGS['01g'].to_bytes(4, 'little')
             # Without an import, the same installation's version.txt is the provisional plaintext.
             self.assertEqual(psp.vsh_index(flash)[1:], (flash / 'vsh/etc/version.txt', 'provisional version.txt'))
             (flash / 'vsh/etc/version.txt').write_bytes(text + b'x')
@@ -797,6 +831,28 @@ class Containers(unittest.TestCase):
                 psp.import_idstorage(fresh, dump(tmp / 'plain', {'0x0050.bin': leaf(5)}))
             self.assertIn('region table absent; certificate leaf absent', output.getvalue())
 
+    def test_model_modules(self):
+        first, second = psp.vsh_modules(), psp.vsh_modules('psp-2000')
+        self.assertEqual(first, psp.VSH_661_01G)
+        def moved(base):  # the XMB's volatile partition and the end of its user partition are elsewhere with 64 MiB
+            return 0x08400000 <= base < 0x08800000 or base >= 0x09000000
+        self.assertEqual([(a, b) for a, b in zip(first, second) if a != b and not moved(a[0])],
+                         [((0x08350000, 'kd/impose_01g.prx'), (0x08350000, 'kd/impose_02g.prx'))])
+        shifted = {(base + (0x01800000 if base >= 0x09000000 else 0x03400000), path)
+                   for base, path in first if moved(base)}
+        self.assertEqual({b for a, b in zip(first, second) if moved(a[0])}, shifted)
+        self.assertLess(max(base for base, _ in second), 0x0C000000)
+        self.assertEqual(len(second), len(first))
+        # Consoles with the same memory differ only in their own drivers.
+        self.assertEqual([(a, b) for a, b in zip(second, psp.vsh_modules('psp-3000')) if a != b],
+                         [((0x08350000, 'kd/impose_02g.prx'), (0x08350000, 'kd/impose_03g.prx'))])
+        self.assertEqual([(a, b) for a, b in zip(second, psp.vsh_modules('psp-street')) if a != b],
+                         [((0x08350000, 'kd/impose_02g.prx'), (0x08350000, 'kd/impose_11g.prx'))])
+        # The PSP Go's package has other modules.
+        go = psp.vsh_modules('psp-go')
+        self.assertLessEqual({'kd/impose_05g.prx', 'vsh/module/slide_plugin.prx', 'vsh/module/bluetooth_plugin.prx'},
+                             {path for _, path in go})
+
     def test_console_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             console = Path(tmp)
@@ -806,6 +862,9 @@ class Containers(unittest.TestCase):
             self.assertEqual(psp.console_settings(console, 'us')['region'], 'us')
             with self.assertRaisesRegex(ValueError, 'created with region us'):
                 psp.console_settings(console, 'none')
+            # Another model is another console.
+            with self.assertRaisesRegex(ValueError, 'Invalid console settings'):
+                psp.console_settings(console, None, 'psp-2000')
             # A console created without IdStorage stays without it.
             other = console / 'other'
             other.mkdir()

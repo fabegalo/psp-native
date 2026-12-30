@@ -1,0 +1,12 @@
+--- a/tools/codegen_main.cpp
++++ b/tools/codegen_main.cpp
+@@ -1513,7 +1513,8 @@
+                   std::uint32_t load_base,
+                   std::uint32_t unit_span_bytes) {
+     const auto elf = psprecomp::Elf32Image::from_file(elf_path);
+-    psprecomp::GuestMemory memory;
++    // The largest PSP memory: later models also place modules above the first 32 MiB.
++    psprecomp::GuestMemory memory(64u * 1024u * 1024u);
+     (void)elf.load_and_relocate(memory, load_base);
+     std::vector<psprecomp::PspImport> imports;
+     variable_sites.clear();

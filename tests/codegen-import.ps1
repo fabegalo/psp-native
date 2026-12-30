@@ -24,12 +24,12 @@ try {
     U32 0x650 7;U32 0x654 1;U32 0x658 2;U32 0x65C 0x08804080;U32 0x660 0x180;U32 0x664 52
     U32 0x678 29;U32 0x67C 3;U32 0x688 0x500;U32 0x68C $names.Length
     $elf = Join-Path $root 'import.elf'
-    function Generate([string]$Name) {
+    function Generate([string]$Name,[string]$Base='0x08804000') {
         [IO.File]::WriteAllBytes($elf,$bytes)
         $generated = Join-Path $root $Name
         $info = [Diagnostics.ProcessStartInfo]::new()
         $info.FileName=$Codegen;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
-        foreach ($arg in @($elf,'--auto',$generated,'0x08804000','0x4000')) { $info.ArgumentList.Add($arg) }
+        foreach ($arg in @($elf,'--auto',$generated,$Base,'0x4000')) { $info.ArgumentList.Add($arg) }
         $process = [Diagnostics.Process]::Start($info)
         if (-not $process.WaitForExit(5000)) { $process.Kill($true);$process.WaitForExit();throw 'Code emission did not terminate' }
         if ($process.ExitCode) { throw 'ELF fixture was rejected by codegen' }
@@ -136,6 +136,14 @@ try {
             throw 'Track a taken delay-slot pointer up to the call unless its register is overwritten'
         }
     }
+    # A model with 64 MiB of RAM also runs modules above the first 32 MiB.
+    for ($at=0;$at -lt $bytes.Length;$at+=4) {
+        $value = [BitConverter]::ToUInt32($bytes,$at)
+        if ($value -ge 0x08804000 -and $value -lt 0x08810000) { U32 $at ($value+0x02800000) }
+    }
+    $generated = Generate 'high-memory' '0x0B004000'
+    $unit = Get-Content -LiteralPath (Join-Path $generated 'generated_unit_0000.cpp') -Raw
+    if (-not $unit.Contains('L_0B004000:')) { throw 'Missing code above the first 32 MiB' }
     Write-Output 'Imports, VFPU transfers/packing, native targets, cache and signed immediate instruction contracts passed.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($root)

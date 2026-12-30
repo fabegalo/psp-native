@@ -1,0 +1,144 @@
+--- a/include/psprecomp/guest_memory.hpp
++++ b/include/psprecomp/guest_memory.hpp
+@@ -32,7 +32,7 @@
+     static constexpr std::uint32_t kVramAddressSpan = kVramSize * kVramMirrorCount;
+     static constexpr std::uint32_t kPhysicalBase = 0x08000000u;
+ 
+-    explicit GuestMemory(std::uint32_t size_bytes = 32u * 1024u * 1024u);
++    explicit GuestMemory(std::uint32_t size_bytes = 32u * 1024u * 1024u, std::uint32_t edram_bytes = kVramSize);
+ 
+     // The AOT fast paths below index cached region pointers, so an instance may
+     // not be relocated after construction.  Runtime owns exactly one by value
+@@ -47,6 +47,9 @@
+     [[nodiscard]] std::uint32_t vram_size() const noexcept;
+     [[nodiscard]] std::uint32_t vram_translation_width() const noexcept { return vram_translation_width_.load(std::memory_order_relaxed); }
+     std::uint32_t set_vram_translation_width(std::uint32_t width);
++    // Later models have 4 MiB of eDRAM and a register that maps all of it, linearly from the start of the
++    // window. How the rest of the window behaves then is not established, so it is left unmapped.
++    void set_vram_size(std::uint32_t bytes);
+     // Allegrex uses cached/uncached MIPS aliases; this maps addresses such as
+     // 0x44000000 and 0x88000000 to the physical VRAM/RAM windows.
+     //
+@@ -293,8 +296,9 @@
+     [[nodiscard]] ResolvedAddress resolve(std::uint32_t address, std::size_t length) const;
+     [[nodiscard]] bool is_vram_window(std::uint32_t canonical_address) const noexcept;
+     [[nodiscard]] std::size_t vram_offset(std::uint32_t canonical_address) const noexcept;
+-    [[nodiscard]] static std::size_t vram_offset(std::uint32_t canonical_address, std::uint32_t width) noexcept;
+-    [[nodiscard]] static std::size_t vram_run(std::uint32_t canonical_address, std::uint32_t width) noexcept;
++    [[nodiscard]] std::size_t vram_offset(std::uint32_t canonical_address, std::uint32_t width) const noexcept;
++    [[nodiscard]] std::size_t vram_run(std::uint32_t canonical_address, std::uint32_t width) const noexcept;
++    [[nodiscard]] std::uint32_t vram_span() const noexcept { return vram_size() == kVramSize ? kVramAddressSpan : vram_size(); }
+     [[nodiscard]] std::uint32_t load_vram(std::uint32_t address, unsigned length) const;
+     void store_vram(std::uint32_t address, std::uint32_t value, unsigned length);
+     [[nodiscard]] const std::vector<std::uint8_t> &region_bytes(Region region) const noexcept;
+@@ -352,6 +356,7 @@
+     std::vector<std::uint8_t> scratchpad_;
+     std::vector<std::uint8_t> vram_;
+     std::atomic<std::uint32_t> vram_translation_width_{0x400u};
++    std::atomic<std::uint32_t> vram_mapped_{kVramSize};
+     std::vector<std::uint8_t> bytes_;
+     // Cached view of bytes_ for the inline fast paths.  Neither region is ever
+     // resized after construction, so these stay valid for the object's life.
+--- a/include/psprecomp/runtime.hpp
++++ b/include/psprecomp/runtime.hpp
+@@ -78,7 +78,7 @@
+     using HleFunction = std::function<void(Runtime &, AllegrexContext &)>;
+     using NativeFastPath = void (*)(Runtime &, AllegrexContext &);
+ 
+-    explicit Runtime(std::uint32_t ram_size = 32u * 1024u * 1024u);
++    explicit Runtime(std::uint32_t ram_size = 32u * 1024u * 1024u, std::uint32_t edram_size = GuestMemory::kVramSize);
+ 
+     GuestMemory &memory() noexcept { return memory_; }
+     const GuestMemory &memory() const noexcept { return memory_; }
+--- a/src/guest_memory.cpp
++++ b/src/guest_memory.cpp
+@@ -70,11 +70,12 @@
+ }
+ }
+ 
+-GuestMemory::GuestMemory(std::uint32_t size_bytes)
+-    : scratchpad_(kScratchpadSize, 0u), vram_(kVramSize, 0u), bytes_(size_bytes, 0u), write_watch_enabled_(std::getenv("PSPRECOMP_WATCH_WRITE") != nullptr) {
++GuestMemory::GuestMemory(std::uint32_t size_bytes, std::uint32_t edram_bytes)
++    : scratchpad_(kScratchpadSize, 0u), vram_(edram_bytes, 0u), bytes_(size_bytes, 0u), write_watch_enabled_(std::getenv("PSPRECOMP_WATCH_WRITE") != nullptr) {
+     if (size_bytes != 32u * 1024u * 1024u && size_bytes != 64u * 1024u * 1024u) {
+         throw Error("PSP RAM size must be 32 MiB or 64 MiB");
+     }
++    if (edram_bytes != kVramSize && edram_bytes != 2u * kVramSize) throw Error("PSP eDRAM size must be 2 MiB or 4 MiB");
+     // Bind the inline AOT fast paths to main RAM.  bytes_ is never resized
+     // afterwards, and the instance is non-copyable, so this stays valid.
+     ram_data_ = bytes_.data();
+@@ -84,11 +85,17 @@
+ }
+ 
+ std::uint32_t GuestMemory::size() const noexcept { return static_cast<std::uint32_t>(bytes_.size()); }
+-std::uint32_t GuestMemory::vram_size() const noexcept { return static_cast<std::uint32_t>(vram_.size()); }
++std::uint32_t GuestMemory::vram_size() const noexcept { return vram_mapped_.load(std::memory_order_relaxed); }
+ 
+ bool GuestMemory::is_vram_window(std::uint32_t canonical_address) const noexcept {
+     return canonical_address >= kVramPhysicalBase &&
+-           canonical_address < kVramPhysicalBase + kVramAddressSpan;
++           canonical_address < kVramPhysicalBase + kVramAddressSpan &&
++           canonical_address < kVramPhysicalBase + vram_span();
++}
++
++void GuestMemory::set_vram_size(std::uint32_t bytes) {
++    if ((bytes != kVramSize && bytes != 2u * kVramSize) || bytes > vram_.size()) throw Error("Invalid eDRAM mapping size");
++    vram_mapped_.store(bytes, std::memory_order_seq_cst);
+ }
+ 
+ std::uint32_t GuestMemory::set_vram_translation_width(std::uint32_t width) {
+@@ -99,7 +106,8 @@
+ std::size_t GuestMemory::vram_offset(std::uint32_t canonical_address) const noexcept {
+     return vram_offset(canonical_address, vram_translation_width());
+ }
+-std::size_t GuestMemory::vram_offset(std::uint32_t address, std::uint32_t width) noexcept {
++std::size_t GuestMemory::vram_offset(std::uint32_t address, std::uint32_t width) const noexcept {
++    if (vram_size() != kVramSize) return address - kVramPhysicalBase;
+     const auto mirror = ((address - kVramPhysicalBase) / kVramSize) & 3u;
+     auto offset = (address - kVramPhysicalBase) & (kVramSize - 1u);
+     if (!(mirror & 1u)) return offset;
+@@ -117,7 +125,8 @@
+     }
+     return offset ^ (width ? (width << 3u) | 0x40u : 0x600u);
+ }
+-std::size_t GuestMemory::vram_run(std::uint32_t address, std::uint32_t width) noexcept {
++std::size_t GuestMemory::vram_run(std::uint32_t address, std::uint32_t width) const noexcept {
++    if (vram_size() != kVramSize) return vram_size() - (address - kVramPhysicalBase);
+     const auto offset = (address - kVramPhysicalBase) & (kVramSize - 1u);
+     const auto mirror = ((address - kVramPhysicalBase) / kVramSize) & 3u;
+     if (!(mirror & 1u)) return kVramSize - offset;
+@@ -160,7 +169,7 @@
+     const std::uint32_t c = canonical(address);
+     const std::uint64_t end = static_cast<std::uint64_t>(c) + static_cast<std::uint64_t>(length);
+     if (c >= kScratchpadBase && end <= std::uint64_t(kScratchpadBase) + kScratchpadSize) return true;
+-    if (is_vram_window(c) && end <= static_cast<std::uint64_t>(kVramPhysicalBase) + kVramAddressSpan)
++    if (is_vram_window(c) && end <= static_cast<std::uint64_t>(kVramPhysicalBase) + vram_span())
+         return true;
+     if (c >= kPhysicalBase && end <= static_cast<std::uint64_t>(kPhysicalBase) + bytes_.size())
+         return true;
+@@ -386,11 +395,11 @@
+     }
+     if (is_vram_window(c)) {
+         // Mapped views depend on a mutable controller register: do not lend persistent host pointers.
+-        if (((c - kVramPhysicalBase) / kVramSize) & 1u) return nullptr;
++        if (vram_size() == kVramSize && (((c - kVramPhysicalBase) / kVramSize) & 1u)) return nullptr;
+         const std::size_t offset = vram_offset(c);
+-        // A run that would wrap past the end of the 2 MiB EDRAM image is not
++        // A run that would wrap past the end of the mapped EDRAM image is not
+         // contiguous in host memory even though it is legal in guest space.
+-        if (offset + length <= vram_.size()) return vram_.data() + offset;
++        if (offset + length <= vram_size()) return vram_.data() + offset;
+         return nullptr;
+     }
+     if (c < kPhysicalBase) return nullptr;
+--- a/src/runtime.cpp
++++ b/src/runtime.cpp
+@@ -134,7 +134,7 @@
+     return generation == g_runtime_thread_switch_generation_fast;
+ }
+ 
+-Runtime::Runtime(std::uint32_t ram_size) : memory_(ram_size) {
++Runtime::Runtime(std::uint32_t ram_size, std::uint32_t edram_size) : memory_(ram_size, edram_size) {
+     // Most commercial PSP titles use a few hundred import stubs. Seed a small
+     // binding table so first use of a late-numbered import does not reallocate
+     // in the middle of guest execution; larger profiles can still grow it.

@@ -27,7 +27,7 @@ unsigned window_scale();
 void write_capture(const std::filesystem::path& directory,std::span<const std::uint32_t> pixels);
 class HostWindow {
 public:
-    HostWindow();
+    explicit HostWindow(std::string_view console="PSP-1000");  // the model its title names
     ~HostWindow();
     void show();
     void pump();

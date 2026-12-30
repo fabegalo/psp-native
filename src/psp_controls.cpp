@@ -28,12 +28,13 @@ ControllerServices::ControllerServices(Kernel& kernel,HostWindow& window):kernel
     kernel.bind("sceCtrl_driver",0x6C86AF22,"sceCtrl_driver_6C86AF22",[this]{kernel_.result(0);});
     // ctrl+0x1B60: 48-byte samples of a port. Port 0 is the console's own controls, without the
     // extended values; ports 1 and 2 answer that nothing is registered.
-    kernel.bind("sceCtrl",0x5A36B1C2,"sceCtrlPeekBufferPositive2",[this]{
+    for(const auto [library,nid]:{std::pair{"sceCtrl",0x5A36B1C2u},{"sceCtrl_driver",0xD4692E77u}})
+        kernel.bind(library,nid,"sceCtrlPeekBufferPositive2",[this,kernel_caller=std::string(library)=="sceCtrl_driver"]{
         const auto port=kernel_.arg(0),address=kernel_.arg(1),count=kernel_.arg(2);
         if(!count||count>64){kernel_.result(0x80000104);return;}
         if(port>2){kernel_.result(0x800001fe);return;}
         if((address&3)||!kernel_.memory.contains(address,count*48)){kernel_.result(0x80000023);return;}
-        kernel_.result(port?0x80000004:copy_latest(address,count,false,48));
+        kernel_.result(port?0x80000004:copy_latest(address,count,kernel_caller,48));
     });
     kernel.bind("sceCtrl",0x1F4011E6,"sceCtrlSetSamplingMode",[this]{const auto mode=kernel_.arg(0);if(mode>1){kernel_.result(0x80000107);return;}kernel_.result(mode_);mode_=mode;});
     kernel.bind("sceCtrl",0x6A2774F3,"sceCtrlSetSamplingCycle",[this]{const auto cycle=kernel_.arg(0);if(cycle&&(cycle<5555||cycle>20000)){kernel_.result(0x80000107);return;}kernel_.result(cycle_);cycle_=cycle;next_=kernel_.now()+cycle;vblank_=vblank_index(kernel_.now());});
@@ -53,15 +54,16 @@ ControllerServices::ControllerServices(Kernel& kernel,HostWindow& window):kernel
             if(!count||count>64||!kernel_.memory.contains(address,count*16)){kernel_.result(0x80000107);return;}
             kernel_.result(copy_latest(address,count,kernel_caller));
         });
-    kernel.bind("sceCtrl",0x1F803938,"sceCtrlReadBufferPositive",[this]{
-        const auto address=kernel_.arg(0),count=kernel_.arg(1);
-        if(!count||count>64||!kernel_.memory.contains(address,count*16)){kernel_.result(0x80000107);return;}
-        kernel_.wait_device([this,address,count]()->std::optional<unsigned>{
-            if(!unread_)return {};
-            const auto available=copy_latest(address,std::min(count,unread_));
-            unread_=0;return available;
+    for(const auto [library,nid]:{std::pair{"sceCtrl",0x1F803938u},{"sceCtrl_driver",0xBE30CED0u}})
+        kernel.bind(library,nid,"sceCtrlReadBufferPositive",[this,kernel_caller=std::string(library)=="sceCtrl_driver"]{
+            const auto address=kernel_.arg(0),count=kernel_.arg(1);
+            if(!count||count>64||!kernel_.memory.contains(address,count*16)){kernel_.result(0x80000107);return;}
+            kernel_.wait_device([this,address,count,kernel_caller]()->std::optional<unsigned>{
+                if(!unread_)return {};
+                const auto available=copy_latest(address,std::min(count,unread_),kernel_caller);
+                unread_=0;return available;
+            });
         });
-    });
 }
 unsigned& ControllerServices::pass(){
     if(!pass_){const auto type=kernel_.application_type;pass_=type==0x100||type==0x110||type==0x300?0x3FFFFu:0x3F3F9u;}
@@ -93,6 +95,13 @@ void ControllerServices::pump() {
     if(state.buttons||(idle_reset_>=0&&movement>=idle_reset_)){if(kernel_.power_tick)kernel_.power_tick(0);kernel_.power_idle_tick=now;}
     // 6.61 ctrl+0xBD0 stores the kernel word. The callbacks at +0xCA8/+0xED8
     // compare and receive that raw input, before the user mask at +0xD3C.
+    // Bit 29 is the slider of a console that has one, open at first; each press of the host's switch moves it.
+    const bool slide=state.special&slider_open;state.special&=~slider_open;
+    if(kernel_.profile.slider){
+        if(slide&&!slide_pressed_)slider_=!slider_;
+        if(slider_)state.special|=slider_open;
+    }
+    slide_pressed_=slide;
     const auto raw=state.buttons|state.special;
     state.buttons=(state.buttons&pass())|forced_;
     // Catch-up samples share the host observation; consuming its tap midway loses it on latest-sample reads.

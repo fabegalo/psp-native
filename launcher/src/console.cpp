@@ -13,6 +13,7 @@
 namespace nl::console {
 namespace {
 const QString kUpdate = QStringLiteral("system-update");
+const QString kGoUpdate = QStringLiteral("system-update-go");  // the PSP Go has its own package
 
 struct Binding { const char* button; int vk; };
 // Same names and defaults as the session (src/host_keyboard.hpp KeyMap).
@@ -123,10 +124,14 @@ QVariantList models() {
     };
     return {model("psp-1000", "PSP-1000", "32 MiB", "UMD · Memory Stick PRO Duo", true,
                   "Direct UMD boot and original 6.61 XMB."),
-            model("psp-2000", "PSP-2000", "64 MiB", "UMD · Memory Stick PRO Duo", false, "Revised memory and cache use; not implemented."),
-            model("psp-3000", "PSP-3000", "64 MiB", "UMD · Memory Stick PRO Duo · microphone", false, "Generation-specific firmware modules; not implemented."),
-            model("psp-go", "PSP Go (N1000)", "64 MiB", "16 GB internal storage · Memory Stick Micro M2", false, "No UMD; ef0:/ storage; not implemented."),
-            model("psp-street", "PSP Street (E1000)", "64 MiB", "UMD · Memory Stick PRO Duo", false, "No Wi-Fi, mono speaker; not implemented.")};
+            model("psp-2000", "PSP-2000", "64 MiB", "UMD · Memory Stick PRO Duo", true,
+                  "Original 6.61 XMB and direct UMD boot with 64 MiB."),
+            model("psp-3000", "PSP-3000", "64 MiB", "UMD · Memory Stick PRO Duo · microphone", true,
+                  "Original 6.61 XMB and direct UMD boot with 64 MiB; the microphone records silence."),
+            model("psp-go", "PSP Go (N1000)", "64 MiB", "System Storage · Memory Stick Micro M2 · Bluetooth", true,
+                  "Original 6.61 XMB from the PSP Go's own update. It has no UMD drive, so disc games do not start on it."),
+            model("psp-street", "PSP Street (E1000)", "64 MiB", "UMD · Memory Stick PRO Duo", true,
+                  "Original 6.61 XMB and direct UMD boot with 64 MiB; no Wi-Fi.")};
 }
 
 bool model_functional(const QString& id) {
@@ -134,6 +139,9 @@ bool model_functional(const QString& id) {
         if (value.toMap().value(QStringLiteral("id")).toString() == id) return value.toMap().value(QStringLiteral("functional")).toBool();
     return false;
 }
+
+bool model_has_drive(const QString& id) { return id != QLatin1String("psp-go"); }
+QString model_update(const QString& id) { return model_has_drive(id) ? kUpdate : kGoUpdate; }
 
 QVariantMap session_settings(const QJsonObject& settings) {
     QVariantMap result = kSessionDefaults;
@@ -171,29 +179,34 @@ const Entry* active_firmware(const QVector<Entry>& entries, const QVariantMap& a
 }
 
 QVariantList firmware_slots(const QVector<Entry>& entries, const QVariantMap& active, const QString& root) {
-    const Entry* update = active_firmware(entries, active, kUpdate);
-    int count = 0;
-    for (const auto& e : entries) count += e.kind == QLatin1String("firmware") && e.role == kUpdate;
-    return {QVariantMap{
-        {QStringLiteral("role"), kUpdate},
-        {QStringLiteral("title"), QStringLiteral("PSP system software update")},
-        {QStringLiteral("icon"), QStringLiteral("chip")},
-        {QStringLiteral("description"),
-         QStringLiteral("The 6.61 update installs the original PSP system. Your file is only read.")},
-        {QStringLiteral("expected"), QStringLiteral("EBOOT.PBP · DATA.PSAR")},
-        {QStringLiteral("requiredFor"), QStringLiteral("PSP menu and games")},
-        {QStringLiteral("folder"), QDir::toNativeSeparators(QDir(root).filePath(QStringLiteral("content/firmware")))},
-        {QStringLiteral("ready"), update != nullptr},
-        {QStringLiteral("optional"), true},
-        {QStringLiteral("activeId"), update ? update->id : QString()},
-        {QStringLiteral("activePath"), update ? QDir::toNativeSeparators(update->path) : QString()},
-        {QStringLiteral("count"), count},
-    }};
+    const auto slot = [&](const QString& role, const QString& title, const QString& description) {
+        const Entry* update = active_firmware(entries, active, role);
+        int count = 0;
+        for (const auto& e : entries) count += e.kind == QLatin1String("firmware") && e.role == role;
+        return QVariantMap{
+            {QStringLiteral("role"), role},
+            {QStringLiteral("title"), title},
+            {QStringLiteral("icon"), QStringLiteral("chip")},
+            {QStringLiteral("description"), description},
+            {QStringLiteral("expected"), QStringLiteral("EBOOT.PBP · DATA.PSAR")},
+            {QStringLiteral("requiredFor"), QStringLiteral("PSP menu and games")},
+            {QStringLiteral("folder"), QDir::toNativeSeparators(QDir(root).filePath(QStringLiteral("content/firmware")))},
+            {QStringLiteral("ready"), update != nullptr},
+            {QStringLiteral("optional"), true},
+            {QStringLiteral("activeId"), update ? update->id : QString()},
+            {QStringLiteral("activePath"), update ? QDir::toNativeSeparators(update->path) : QString()},
+            {QStringLiteral("count"), count},
+        };
+    };
+    return {slot(kUpdate, QStringLiteral("PSP system software update"),
+                 QStringLiteral("The 6.61 update installs the original PSP system. Your file is only read.")),
+            slot(kGoUpdate, QStringLiteral("PSP Go system software update"),
+                 QStringLiteral("Only the PSP Go uses this one: its 6.61 update is a separate file."))};
 }
 
 // Suggest only an unambiguous installation bound to a known 6.61 update.
 // No discovery outside the active CLI data tree, and no settings are written.
-QString installed_flash(const QString& data, const QVector<Entry>& entries) {
+QString installed_flash(const QString& data, const QVector<Entry>& entries, const QString& model) {
     static const QRegularExpression digest(QStringLiteral("^[a-fA-F0-9]{64}$"));
     const QDir base(data);
     QStringList profiles{base.absolutePath()};
@@ -202,7 +215,7 @@ QString installed_flash(const QString& data, const QVector<Entry>& entries) {
             profiles << dir.absoluteFilePath();
     QString candidate;
     for (const auto& update : entries) {
-        if (update.kind != QLatin1String("firmware") || update.role != kUpdate || update.headerTitle != QLatin1String("6.61") ||
+        if (update.kind != QLatin1String("firmware") || update.role != model_update(model) || update.headerTitle != QLatin1String("6.61") ||
             !update.ready() || !digest.match(update.sha256).hasMatch()) continue;
         for (const QString& profile : profiles) {
             const QDir flash(QDir(profile).filePath(QStringLiteral("firmware/%1/F0").arg(update.sha256)));
@@ -289,11 +302,12 @@ bool flash_available(const QString& flash) {
            QFileInfo(QDir(flash).filePath(QStringLiteral("kd/registry.prx"))).isFile();
 }
 
-QString system_update(const QVector<Entry>& entries, const QVariantMap& active) {
-    const QString chosen = active.value(kUpdate).toString();
+QString system_update(const QVector<Entry>& entries, const QVariantMap& active, const QString& model) {
+    const QString role = model_update(model);
+    const QString chosen = active.value(role).toString();
     QString first;
     for (const auto& e : entries) {
-        if (e.kind != QLatin1String("firmware") || e.role != kUpdate || !e.ready() || !QFileInfo(e.path).isFile()) continue;
+        if (e.kind != QLatin1String("firmware") || e.role != role || !e.ready() || !QFileInfo(e.path).isFile()) continue;
         if (e.id == chosen) return e.path;
         if (first.isEmpty()) first = e.path;
     }
@@ -302,13 +316,19 @@ QString system_update(const QVector<Entry>& entries, const QVariantMap& active) 
 
 QString system_source(const QJsonObject& settings) {
     const QString flash = settings.value(QStringLiteral("xmbFlash")).toString();
-    return flash_available(flash) ? flash : settings.value(QStringLiteral("xmbUpdate")).toString();
+    // A folder of the other package cannot start this model.
+    const bool go = QFileInfo(QDir(flash).filePath(QStringLiteral("vsh/etc/index_05g.dat"))).isFile();
+    const QString model = session_settings(settings).value(QStringLiteral("model")).toString();
+    return flash_available(flash) && go == (model_update(model) == kGoUpdate) ? flash : settings.value(QStringLiteral("xmbUpdate")).toString();
 }
 
 Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonObject& settings,
                 const QString& root, const QString& data) {
     const QString system = system_source(settings);
+    const auto session = session_settings(settings);
     if (xmb) {
+        if (entry && !model_has_drive(session.value(QStringLiteral("model")).toString()))
+            return {{}, QStringLiteral("The PSP Go has no UMD drive. Choose another PSP model to use a disc.")};
         if (system.isEmpty())
             return {{}, QStringLiteral("Add the PSP 6.61 update file (EBOOT.PBP)")};
         // Preparation inspects the actual disc with the current profile. A previous
@@ -321,7 +341,6 @@ Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonOb
     } else if (!entry || entry->isDisc() || entry->kind != QLatin1String("game") || !entry->ready()) {
         return {{}, QStringLiteral("This game cannot be prepared")};
     }
-    const auto session = session_settings(settings);
     if (!model_functional(session.value(QStringLiteral("model")).toString()))
         return {{}, QStringLiteral("The selected PSP model is not implemented yet")};
     QStringList args{QDir(root).filePath(QStringLiteral("scripts/psp.py"))};
@@ -336,12 +355,12 @@ Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonOb
     } else {
         args << mode << entry->path;
     }
+    args << QStringLiteral("--model") << session.value(QStringLiteral("model")).toString();
     args << QStringLiteral("--optimization") << session.value(QStringLiteral("optimization")).toString();
     const QString jobs = session.value(QStringLiteral("jobs")).toString();
     if (jobs != QLatin1String("auto")) args << QStringLiteral("--jobs") << jobs;
     if (mode == QLatin1String("play")) {
-        args << QStringLiteral("--model") << session.value(QStringLiteral("model")).toString()
-             << QStringLiteral("--ge") << session.value(QStringLiteral("ge")).toString()
+        args << QStringLiteral("--ge") << session.value(QStringLiteral("ge")).toString()
              << QStringLiteral("--lanes") << session.value(QStringLiteral("lanes")).toString()
              << QStringLiteral("--raster-memory") << session.value(QStringLiteral("rasterMemory")).toString()
              << QStringLiteral("--scale") << QString::number(session.value(QStringLiteral("scale")).toInt())

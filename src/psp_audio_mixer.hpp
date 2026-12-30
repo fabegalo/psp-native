@@ -89,6 +89,37 @@ struct AudioSrc {
     }
 };
 
+// The recording side of audio.prx (+0x2454 to +0x2D60): the ADC always runs at 44100 Hz into a DMA buffer of 64
+// frames, and each completed one yields 64, 32 or 16 mono samples for the caller. The DMA keeps running for one more
+// buffer after a request ends, so a request that follows in time continues without a gap.
+struct AudioInput {
+    static constexpr unsigned grain=64;
+    bool ready{};
+    unsigned source{},length{},left{},address{},step{1};
+    std::uint64_t origin{},grains{};  // the DMA's start in microseconds and the buffers completed since
+    std::weak_ptr<int> waiter;
+    std::uint64_t due() const {return origin+((grains+1)*grain*1000000+44099)/44100;}
+    // audio+0x2A80's checks before the buffer's own; zero accepts the request.
+    unsigned check(unsigned count,unsigned rate) const {
+        if(!ready)return 0x80000001;
+        if(int(count)<=0||count&63)return 0x80260006;
+        return rate==44100||rate==22050||rate==11025?0:0x8026000a;
+    }
+    unsigned start(std::uint64_t now,unsigned count,unsigned rate,unsigned buffer) {
+        if(!buffer){length=address=0;return 0;}
+        if(left)return 0x80260010;
+        if(!grains||now>=due()){origin=now;grains=0;}
+        step=44100/rate;length=left=count;address=buffer;return count;
+    }
+    template<class Store> void advance(std::uint64_t now,Store&& store) {
+        while(left&&now>=due()){
+            const auto samples=std::min(left,grain/step);
+            if(address){store(address,samples);address+=samples*2;}  // a request without a buffer dropped it
+            left-=samples;++grains;
+        }
+    }
+};
+
 // sceVaudio's playback speed (Media Engine commands 292-294): the pitch stays and the duration changes. 2048 is the
 // recorded speed, and until another one is asked for the samples pass unchanged. The ME's own algorithm is not
 // known; this one overlaps the segments of the input that continue the previous one best.

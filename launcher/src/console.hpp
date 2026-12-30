@@ -24,6 +24,8 @@ QStringList file_filters();    // file dialog filters (English; the UI translate
 // Hardware profiles of docs/architecture.md: [{id, name, ram, media, functional, ...}].
 QVariantList models();
 bool model_functional(const QString& id);
+bool model_has_drive(const QString& id);
+QString model_update(const QString& id);  // the firmware role of the update the model installs
 // Session and preparation settings ("session" object): defaults and accepted values.
 QVariantMap session_settings(const QJsonObject& settings);
 bool session_setting_valid(const QString& key, const QVariant& value);
@@ -40,12 +42,12 @@ struct Command {
 // An XMB request has its own identity, independent of the UMD (which may be absent).
 bool flash_available(const QString& flash);
 // The usable 6.61 update package (the chosen one first), or empty.
-QString system_update(const QVector<Entry>& entries, const QVariantMap& active);
+QString system_update(const QVector<Entry>& entries, const QVariantMap& active, const QString& model);
 // What the CLI boots: the extracted flash0 ("xmbFlash") or the update it installs ("xmbUpdate").
 QString system_source(const QJsonObject& settings);
 bool catalogued_umd(const Entry& entry, const QString& data);
 bool prepared_umd(const Entry& entry, const QString& data, const QString& root, const QString& optimization);
-QString installed_flash(const QString& data, const QVector<Entry>& entries);
+QString installed_flash(const QString& data, const QVector<Entry>& entries, const QString& model);
 Command command(const Entry* entry, const QString& mode, bool xmb, const QJsonObject& settings,
                 const QString& root, const QString& data);
 // Progress label for one line of CLI output, or empty to keep the current one.

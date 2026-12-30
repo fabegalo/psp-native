@@ -1,12 +1,13 @@
 #include "fixture_elf.hpp"
 #include "psp_ge.hpp"
+#include <array>
 #include <bit>
 #include <iostream>
 #include <stdexcept>
 
 void entry(psprecomp::Runtime&,psprecomp::AllegrexContext&){}
 struct Image {std::vector<std::uint8_t> vram;std::uint64_t pixels;};
-Image draw(unsigned kind,bool direct,unsigned lanes,bool through=false,unsigned near_case=0){
+Image draw(unsigned kind,bool direct,unsigned lanes,bool through=false,unsigned near_case=0,unsigned sprite=0){
     psprecomp::Runtime runtime;auto elf=psprecomp::Elf32Image::from_bytes(fixture_elf());elf.load_into(runtime.memory());
     runtime.register_function(0x08804000,&entry,"entry");auto& memory=runtime.memory();memory.enable_data_cache();
     pspnative::Kernel kernel(runtime,elf,0x08804000);kernel.boot(0x08804000,"test");pspnative::GeServices ge(kernel,direct,lanes);
@@ -31,7 +32,15 @@ Image draw(unsigned kind,bool direct,unsigned lanes,bool through=false,unsigned 
             else memory.store8(address,static_cast<std::uint8_t>(static_cast<int>(xyz[axis]*128)));
         }
     }
-    command(4,(4<<16)|(near_case?3:4));command(15,0);command(12,0);
+    if(sprite){
+        // Two opposite corners, in either order, with the state that culls one facing: a sprite has none.
+        const unsigned from=vertices+(sprite==1?0:3*stride),to=vertices+(sprite==1?3*stride:0);
+        std::array<unsigned,8> pair{};
+        for(unsigned at=0;at<stride;at+=4){pair[at/4]=memory.load32(from+at);pair[4+at/4]=memory.load32(to+at);}
+        for(unsigned at=0;at<stride;at+=4){memory.store32(vertices+at,pair[at/4]);memory.store32(vertices+stride+at,pair[4+at/4]);}
+        command(0x1d,1);command(0x9b,sprite&1);
+    }
+    command(4,sprite?(6<<16)|2:(4<<16)|(near_case?3:4));command(15,0);command(12,0);
     memory.dcache_range(list,cursor-list,true,false);memory.dcache_range(vertices,64,true,false);
     auto& cpu=runtime.cpu();cpu.pc=0x08804000;cpu.gpr[31]=0x08804010;cpu.gpr[4]=list;cpu.gpr[5]=0;cpu.gpr[6]=UINT32_MAX;cpu.gpr[7]=0;
     runtime.invoke_import("sceGe_user",0xAB49E76A,cpu);ge.pump();return {memory.vram_bytes(),ge.colored_pixels};
@@ -43,6 +52,11 @@ int main(){try{
         if(result.vram!=reference.vram||result.pixels!=reference.pixels)
             throw std::runtime_error("Signed GE vertex format "+std::to_string(kind)+" changed the image: pixels="+std::to_string(result.pixels));
     }
+    for(bool direct:{false,true})for(unsigned lanes:{1u,4u})for(unsigned sprite:{1u,2u}){
+        const auto result=draw(3,direct,lanes,false,0,sprite);
+        if(result.vram!=reference.vram||result.pixels!=reference.pixels)
+            throw std::runtime_error("A transformed sprite differs from its rectangle: pixels="+std::to_string(result.pixels));
+    }
     const auto through=draw(3,false,1,true);const auto short_through=draw(2,true,4,true);
     if(through.pixels!=26880||through.vram!=short_through.vram)throw std::runtime_error("Through X/Y signedness or unsigned Z changed");
     const unsigned clipped_pixels[]={6912,2304,0};
@@ -52,5 +66,5 @@ int main(){try{
         for(bool direct:{false,true})for(unsigned lanes:{1u,4u})if(draw(3,direct,lanes,false,near_case).vram!=clipped.vram)
             throw std::runtime_error("Near-clipped image differs between raster paths");
     }
-    std::cout<<"Negative 8/16-bit XYZ match float geometry byte-for-byte in serial/parallel; through X/Y remain signed and Z unsigned\n";return 0;
+    std::cout<<"Negative 8/16-bit XYZ match float geometry and transformed sprites byte-for-byte in serial/parallel; through X/Y remain signed and Z unsigned\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

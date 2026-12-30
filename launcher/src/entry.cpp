@@ -121,9 +121,9 @@ Entry entry_from_json(const QJsonObject& o) {
             }
         }
     }
-    // Earlier versions only identified the 6.61 update; reinspect it once now that it installs the system.
+    // Earlier versions only identified the 6.61 updates; reinspect them once now that they install the system.
     if (e.kind == QLatin1String("firmware") && e.headerTitle == QLatin1String("6.61") &&
-        e.reasonCode == QLatin1String("firmware-not-bootable")) e.modified = -1;
+        (e.reasonCode == QLatin1String("firmware-not-bootable") || e.reasonCode == QLatin1String("firmware-other-model"))) e.modified = -1;
     e.playCount = o.value(QStringLiteral("playCount")).toInt();
     e.lastResult = o.value(QStringLiteral("lastResult")).toString();
     if (e.title.isEmpty()) e.title = QFileInfo(e.path).completeBaseName();

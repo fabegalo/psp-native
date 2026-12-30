@@ -122,5 +122,24 @@ int main(){try{
             require(peak>11900&&peak<=12000&&step<1000,"Playback speed joins");  // the tone itself moves by at most 754
         }
     }
-    std::cout<<"Channel DMA, rest lengths, release, contention, SRC buffers and Q15 accumulation passed\n";return 0;
+    {
+        // Recording: whole 64-sample requests at three rates, delivered as the 44100 Hz DMA buffers complete.
+        AudioInput input;std::vector<std::pair<unsigned,unsigned>> stored;
+        const auto advance=[&](std::uint64_t now){input.advance(now,[&](unsigned at,unsigned samples){stored.push_back({at,samples});});};
+        require(input.check(64,44100)==0x80000001,"Recording before its start");
+        input.ready=true;
+        for(const auto count:{0u,63u,UINT32_MAX})require(input.check(count,44100)==0x80260006,"Recording length");
+        require(input.check(64,48000)==0x8026000a&&!input.check(64,44100)&&!input.check(64,22050)&&!input.check(64,11025),"Recording rate");
+        require(input.start(1000,128,44100,0x1000)==128&&input.start(1000,128,44100,0x1000)==0x80260010,"One recording at a time");
+        advance(2451);require(stored.empty()&&input.left==128,"The first recorded samples came early");
+        advance(2452);require(stored.size()==1&&input.left==64,"The first recorded samples");
+        advance(3903);require(stored.size()==2&&stored[1]==std::pair{0x1080u,64u}&&!input.left&&input.length==128,"The end of a recording");
+        require(input.start(5000,64,11025,0x2000)==64,"A second recording");  // in time: the DMA did not stop
+        advance(5354);require(stored.size()==3&&stored[2]==std::pair{0x2000u,16u},"A recording that follows another");
+        advance(9707);require(input.left==16,"A quarter-rate recording early");advance(9708);require(stored.size()==6&&!input.left,"A quarter-rate recording");
+        require(input.start(20000,64,44100,0x3000)==64,"A later recording");
+        advance(21451);require(input.left==64,"A stopped DMA starts again");advance(21452);require(!input.left,"A later recording's end");
+        require(input.start(21460,64,44100,0)==0&&!input.length,"A recording without a buffer");
+    }
+    std::cout<<"Channel DMA, recording, rest lengths, release, contention, SRC buffers and Q15 accumulation passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

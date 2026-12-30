@@ -17,9 +17,25 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
     kernel.bind("sceDisplay_driver",0x3E17FE8D,"sceDisplaySetFrameBufferInternal",[this]{
         kernel_.result(set_level(kernel_.arg(0),kernel_.arg(1),kernel_.arg(2),kernel_.arg(3),kernel_.arg(4)));
     });
-    // display_01g+0x1D34/+0x1D4C/+0x1D64/+0x1D70 (TV-out controls of later models) return 0x80000004 on the PSP-1000.
+    // display_01g+0x1D34/+0x1D4C/+0x1D64/+0x1D70 (TV-out controls of later models) return 0x80000004 on the PSP-1000 and the PSP Street.
+    // display_02g does so for the first two, for 7DF044BA while the LCD is the output, and passes D94EB277 to its encoder.
     for(const auto nid:{0x9B18DDDDu,0xF455917Fu,0xD94EB277u,0x7DF044BAu})
-        kernel.bind("sceDisplay_driver",nid,"sceDisplay_driver_unsupported",[this]{kernel_.result(0x80000004);});
+        if(nid==0x7DF044BAu||(nid==0xD94EB277u?!kernel.profile.video_out:!kernel.profile.panel_modes))
+            kernel.bind("sceDisplay_driver",nid,"sceDisplay_driver_unsupported",[this]{kernel_.result(0x80000004);});
+    if(kernel.profile.video_out)bind_video_encoder();
+    // display_03g+0x1A40 and +0x2894 keep the LCD's colour space (0 normal, 1 wide; 2, which a game cannot choose,
+    // becomes 0 there) and its adaptive backlight, return the previous one and let the vblank handler program the
+    // panel. Both change how the panel shows the image, not the image, so the host only keeps them.
+    if(kernel.profile.panel_modes){
+        kernel.bind("sceDisplay_driver",0x9B18DDDD,"sceDisplay_driver_9B18DDDD",[this]{
+            const bool game=kernel_.application_type==0x200||kernel_.application_type==0x300;
+            const auto old=color_space_;color_space_=std::int8_t(game&&kernel_.arg(0)==2?0:kernel_.arg(0));
+            kernel_.result(unsigned(int(old)));
+        });
+        kernel.bind("sceDisplay_driver",0xF455917F,"sceDisplay_driver_F455917F",[this]{
+            const auto old=adaptive_backlight_;adaptive_backlight_=std::int8_t(kernel_.arg(0));kernel_.result(unsigned(int(old)));
+        });
+    }
     auto wait=[this](bool callbacks){++vblank_waits;const auto next=vblank_index(kernel_.now())+1;kernel_.wait_device([this,next]()->std::optional<unsigned>{return vcount_>=next?std::optional<unsigned>{0}:std::optional<unsigned>{};},callbacks);};
     bind(0x984C27E7,"sceDisplayWaitVblankStart",[wait]{wait(false);});bind(0x46F186C3,"sceDisplayWaitVblankStartCB",[wait]{wait(true);});
     // display_01g+0x2554: the line of the 286-line frame counted from vblank start; +0x2798 reports vblank for
@@ -91,6 +107,27 @@ DisplayServices::DisplayServices(Kernel& kernel,HostWindow& window):kernel_(kern
     intr(0xD61E6961,"sceKernelReleaseSubIntrHandler",[this]{if(kernel_.arg(0)!=30||!handlers_.erase(kernel_.arg(1))){kernel_.result(0x80020068);return;}kernel_.result(0);});
     intr(0xFB8E22EC,"sceKernelEnableSubIntr",[this]{auto it=handlers_.find(kernel_.arg(1));if(kernel_.arg(0)!=30||it==handlers_.end()){kernel_.result(0x80020068);return;}it->second.enabled=true;kernel_.result(0);});
     intr(0x8A389411,"sceKernelDisableSubIntr",[this]{auto it=handlers_.find(kernel_.arg(1));if(kernel_.arg(0)!=30||it==handlers_.end()){kernel_.result(0x80020068);return;}it->second.enabled=false;kernel_.result(0);});
+}
+void DisplayServices::bind_video_encoder(){
+    // Without a cable (state+12 is -1) each setter keeps its value and returns the previous one.
+    auto swap=[this](unsigned& value){const auto old=value;value=kernel_.arg(0);kernel_.result(old);};
+    auto bind=[&](const char* library,unsigned nid,const char* name,std::function<void()> f){kernel_.bind(library,nid,name,std::move(f));};
+    for(const auto [library,nid]:{std::pair{"sceDve_driver",0x48005974u},{"sceDisplay_driver",0xD94EB277u}})
+        bind(library,nid,"sceDve_driver_48005974",[this,swap]{
+            if(kernel_.arg(0)>=3||kernel_.arg(0)==1)kernel_.result(0x80000107);else swap(encoder_.output);
+        });
+    bind("sceDve_driver",0x5BD3C1A1,"sceDve_driver_5BD3C1A1",[this,swap]{if(kernel_.arg(0)>=2)kernel_.result(0x80000107);else swap(encoder_.interlace);});
+    bind("sceDve_driver",0xED631526,"sceDve_driver_ED631526",[this,swap]{if(kernel_.arg(0)>=2)kernel_.result(0x80000107);else swap(encoder_.hold);});
+    // Any value but 0 needs a component cable.
+    bind("sceDve_driver",0x77832653,"sceDve_driver_77832653",[this,swap]{if(kernel_.arg(0))kernel_.result(0x80000107);else swap(encoder_.position);});
+    // Three picture settings, below 4, 16 and 256; a negative first one, or both others, keeps the old value.
+    bind("sceDve_driver",0x253B69B6,"sceDve_driver_253B69B6",[this]{
+        const int first=int(kernel_.arg(0)),second=int(kernel_.arg(1)),third=int(kernel_.arg(2));
+        if(first>=4||second>=16||third>=256||(second<0)!=(third<0)){kernel_.result(0x800001fe);return;}
+        if(first>=0)encoder_.picture[0]=unsigned(first);
+        if(second>=0){encoder_.picture[1]=unsigned(second);encoder_.picture[2]=unsigned(third);}
+        kernel_.result(0);
+    });
 }
 unsigned DisplayServices::set_level(unsigned level,unsigned address,unsigned stride,unsigned format,unsigned sync) {
     if(level>=levels_.size())return 0x80000102;

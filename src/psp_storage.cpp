@@ -27,6 +27,8 @@ namespace {
 constexpr std::int64_t not_found=std::int32_t(0x80010002),bad_fd=std::int32_t(0x80020323);
 constexpr std::int64_t async_busy=std::int32_t(0x80020329),no_async=std::int32_t(0x8002032a);
 constexpr std::int64_t invalid=std::int32_t(0x80010016),read_only=std::int32_t(0x8001001e);
+// A console without internal storage has no such device; the others that take no writes are read-only volumes.
+std::int32_t unwritable(const std::string& device){return std::int32_t(device=="EF0"||device=="FATEF0"?0x80020321:0x8001001e);}
 std::string fold(std::string value) {for(auto& c:value)if(c>='a'&&c<='z')c-=32;return value;}
 bool sync_writer(std::FILE* stream){
     if(std::fflush(stream))return false;
@@ -101,11 +103,35 @@ std::int64_t StorageServices::flash1_size(File& file){
     if(size<0)throw psprecomp::Error("Cannot size flash1 file");
     return size;
 }
+// lfatfs+0x3648: booting into the XMB, a console after the PSP-1000 mounts a read-only flash3. The updater puts
+// nothing there; the XMB looks in it for the theme of a special edition, which this console is not.
+std::int64_t StorageServices::flash3_file(const std::string& absolute) const {
+    if(!kernel_.profile.model||kernel_.application_type!=0x100)return std::int32_t(0x80020321);
+    if(absolute.find_first_not_of('/',absolute.find(':')+1)==absolute.npos)throw psprecomp::Error("The root of flash3 is not implemented");
+    return not_found;
+}
 std::int64_t StorageServices::open(const std::string& original,unsigned flags,unsigned reserved) {
     const auto absolute=absolute_path(original);const auto device=fold(absolute.substr(0,absolute.find(':')));
-    if(device=="FLASH1"){
+    if((device=="EF0"||device=="FATEF0")&&!fat_volume(device))return unwritable(device);
+    // lflash_fatfmt+0x7DC opens a raw partition to format it.
+    if(device=="LFLASH0"){
         last_open=absolute;
-        if(flash1_root_.empty())return std::int32_t(0x80020321);
+        if(original.size()!=11||original.substr(7,3)!=":0,"||original[10]<'1'||original[10]>'3'||flash1_root_.empty())return std::int32_t(0x80020321);
+        if(flags!=0x803)throw psprecomp::Error("Unsupported flash partition open flags "+psprecomp::hex32(flags));
+        if(!reserved&&files_.size()+directories_.size()>=1024)return std::int32_t(0x80010018);
+        const auto fd=reserved?reserved:next_fd_++;
+        auto& file=files_[fd];
+        file.flash_partition=unsigned(original[10]-'0');
+        if(!reserved)file.priority=default_async_priority_;
+        return fd;
+    }
+    // The PSP Go's raw partition for a paused game. Only its header is kept: nothing reads on without a paused game,
+    // whose header starts with 1600.
+    const bool hibernation=device=="EFLASH0A"&&!internal_storage_.empty();
+    if(hibernation&&original!="eflash0a:__hibernation")return not_found;
+    if(device=="FLASH1"||hibernation){
+        last_open=absolute;
+        if(!hibernation&&flash1_root_.empty())return std::int32_t(0x80020321);
         // 0x04000000 is set by the original registry on its system files; it
         // does not change FAT semantics. 0x02000000 only holds off suspend while the call
         // runs (iofilemgr+0x1208), which this runtime never does in the middle of one.
@@ -113,8 +139,12 @@ std::int64_t StorageServices::open(const std::string& original,unsigned flags,un
         const unsigned access=flags&3;
         if(!access)return invalid;
         if(!reserved&&files_.size()+directories_.size()>=1024)return std::int32_t(0x80010018);
-        const auto resolved=mounted_path(absolute);
+        const auto resolved=hibernation?internal_storage_.parent_path()/"hibernation.bin":mounted_path(absolute);
         std::error_code ec;
+        if(hibernation&&!std::filesystem::exists(resolved,ec)){
+            const std::vector<char> header(16384);
+            if(!std::ofstream(resolved,std::ios::binary).write(header.data(),std::streamsize(header.size())))return std::int32_t(0x80010005);
+        }
         if(std::filesystem::is_directory(resolved,ec))return std::int32_t(0x80010015);
         const bool exists=std::filesystem::is_regular_file(resolved,ec);
         if(!exists&&!(flags&0x200))return not_found;
@@ -130,10 +160,11 @@ std::int64_t StorageServices::open(const std::string& original,unsigned flags,un
         if(!stream)return std::int32_t(errno==ENOSPC?0x8001001c:0x8001000d);
         const auto fd=reserved?reserved:next_fd_++;
         auto& file=files_[fd];
-        file.host_write.reset(stream);file.flash1_access=access;file.append=flags&0x100;
+        file.host_write.reset(stream);file.flash1_access=access;file.hibernation=hibernation;file.append=flags&0x100;
         if(!reserved)file.priority=default_async_priority_;
         return fd;
     }
+    if(device=="FLASH3"){last_open=absolute;return flash3_file(absolute);}
     // The whole card (msstor0:) or its first partition.
     if(device=="MSSTOR0P1"||device=="MSSTOR0"){
         last_open=absolute;
@@ -146,7 +177,7 @@ std::int64_t StorageServices::open(const std::string& original,unsigned flags,un
         if(!reserved)file.priority=default_async_priority_;
         return fd;
     }
-    if(device=="FLASH0"||device=="MS0"||device=="FATMS0"){
+    if(const auto* volume=fat_volume(device);volume||device=="FLASH0"){
         last_open=absolute;
         const bool flash=device=="FLASH0";
         if(flash&&(flash_root_.empty()||absolute.size()<9||absolute[7]!='/'))return not_found;
@@ -166,7 +197,7 @@ std::int64_t StorageServices::open(const std::string& original,unsigned flags,un
             }
             const auto fd=reserved?reserved:next_fd_++;
             auto& file=files_[fd];
-            file.host_write.reset(stream);file.memory_stick=true;
+            file.host_write.reset(stream);file.volume=volume;
             if(!reserved)file.priority=default_async_priority_;
             return fd;
         }
@@ -179,7 +210,7 @@ std::int64_t StorageServices::open(const std::string& original,unsigned flags,un
         const auto fd=reserved?reserved:next_fd_++;
         auto& file=files_[fd];
         file.source=Entry{absolute,0,static_cast<std::uint64_t>(length)};
-        file.host_read.emplace(std::move(stream));file.memory_stick=!flash;
+        file.host_read.emplace(std::move(stream));file.volume=volume;
         if(!reserved)file.priority=default_async_priority_;
         return fd;
     }
@@ -261,7 +292,8 @@ std::int64_t StorageServices::read(unsigned fd,unsigned destination,unsigned siz
 std::int64_t StorageServices::seek(unsigned fd,std::int64_t offset,unsigned whence) {
     auto it=files_.find(fd);if(it==files_.end())return bad_fd;
     if(whence>2)return invalid;
-    auto& file=it->second;if(file.busy())return async_busy;if(!file.source&&!file.flash1_access)return bad_fd;
+    auto& file=it->second;if(file.busy())return async_busy;if(!file.source&&!file.flash1_access&&!file.flash_partition)return bad_fd;
+    if(file.flash_partition&&whence==2)throw psprecomp::Error("Seeking from the end of a flash partition is not implemented");
     const auto base=static_cast<std::int64_t>(whence==0?0:whence==1?file.position:file.flash1_access?flash1_size(file):file.length());
     if((offset>0&&base>INT64_MAX-offset)||(offset<0&&offset < -base))return invalid;
     file.position=static_cast<std::uint64_t>(base+offset);return base+offset;
@@ -271,7 +303,20 @@ std::int64_t StorageServices::ioctl(unsigned fd,unsigned command,unsigned input,
     if(it==files_.end())return bad_fd;
     auto& file=it->second;
     if(file.busy())return async_busy;
+    if(file.flash_partition){
+        // lflash_fatfmt+0x8F0 reads the geometry (sectors, bytes in a sector and their log2) and +0xD34 the hidden
+        // sectors, which it takes as zero from a device that does not know the request.
+        if(command==0x554D5302)return invalid;
+        const auto output=kernel_.arg(4);
+        if(command!=0x0003D001||kernel_.arg(5)!=68||!kernel_.memory.contains(output,68))
+            throw psprecomp::Error("Unsupported flash partition ioctl "+psprecomp::hex32(command));
+        kernel_.memory.zero(output,68);
+        kernel_.memory.store32(output+20,8192);kernel_.memory.store32(output+24,512);kernel_.memory.store32(output+28,9);
+        return 0;
+    }
     if(file.stick_partition){
+        // msstor+0x19A8: cuts an idle card's power, as the driver's own timer does; the next access restores it.
+        if(command==0x0210D024)return 0;
         // msstor+0x1C4C: the card's 96-byte ID register. A folder has no physical card and so no ID or
         // MagicGate type; the zeros make the settings skip the MagicGate preparation of a formatted card.
         if(command==0x02125803){
@@ -395,6 +440,15 @@ static unsigned move_new(const std::filesystem::path& from,const std::filesystem
 }
 StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem::path memory_stick):kernel_(kernel),content_(content),memory_stick_(std::move(memory_stick)) {
     std::filesystem::create_directories(memory_stick_);
+    if(kernel.profile.internal_storage){
+        internal_storage_=(memory_stick_.has_filename()?memory_stick_:memory_stick_.parent_path()).parent_path()/"ef0";
+        std::filesystem::create_directories(internal_storage_);
+        // sysconf formats the PSP Go's storage with its file system stopped: eflash+0x8748 erases the chip, creates its
+        // partitions and formats them. The folder has no chip, partitions or file-system threads of its own.
+        for(const auto nid:{0x3991C1A9u,0x5DEB8124u,0xC8537E11u})kernel.bind("sceFatfs_driver",nid,"sceFatfs_driver",[this]{kernel_.result(0);});
+        for(const auto nid:{0x8411F4EDu,0x9065E889u,0x8FB8591Du})kernel.bind("sceEFlash_driver",nid,"sceEFlash_driver",[this]{kernel_.result(0);});
+        kernel.bind("sceEFlash_driver",0x966AB475,"sceEFlash_driver_966AB475",[this]{kernel_.result(format_volume(internal_storage_));});
+    }
     kernel.device_permission=[this](const std::string& device,unsigned command){return boot_permission(device,command);};
     kernel.bind("sceUtility",0x8874DBE0,"sceUtilitySavedataGetStatus",[this]{
         if(forward(&SavedataFirmware::status))return;
@@ -438,6 +492,14 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
     kernel.bind("StdioForUser",0xA6BAB2E9,"sceKernelStdout",[this]{kernel_.result(1);});
     kernel.bind("StdioForUser",0xF78BA90A,"sceKernelStderr",[this]{kernel_.result(2);});
     bind(0x109F50BC,"sceIoOpen",[this]{kernel_.result(open(kernel_.memory.read_c_string(kernel_.arg(0),1024),kernel_.arg(1)));});
+    // vshmain+0x1053C repairs corrupted settings: it detaches the flash volumes, formats flash1 and flash2 and attaches
+    // them again. The runtime serves each volume from its folder in between.
+    for(const auto [nid,name]:{std::pair{0x6D08A871u,"sceIoUnassign"},std::pair{0xB2A628C1u,"sceIoAssign"}})bind(nid,name,[this]{
+        const auto device=fold(kernel_.memory.read_c_string(kernel_.arg(0),128));
+        if(device!="FLASH0:"&&device!="FLASH1:"&&device!="FLASH2:"&&device!="FLASH3:")throw psprecomp::Error("Unsupported volume assignment "+device);
+        kernel_.result(0);
+    });
+    kernel.bind("sceLFatFs_driver",0xF1FBA85F,"sceLFatFs_driver_F1FBA85F",[this]{kernel_.result(0);});  // the formatter's version
     bind(0x55F4717D,"sceIoChdir",[this]{kernel_.result(change_directory(kernel_.memory.read_c_string(kernel_.arg(0),1024)));});
     bind(0xACE946E8,"sceIoGetstat",[this]{
         if(!kernel_.memory.contains(kernel_.arg(0),1)){kernel_.result(0x8001000e);return;}
@@ -489,7 +551,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         if(!mem.contains(s,64)||!mem.contains(kernel_.arg(0),1)){kernel_.result(0x8001000e);return;}
         const auto name=absolute_path(mem.read_c_string(kernel_.arg(0),1024));
         const auto device=fold(name.substr(0,name.find(':')));
-        if(device!="MS0"&&device!="FATMS0"){kernel_.result(read_only);return;}
+        if(!fat_volume(device)){kernel_.result(unwritable(device));return;}
         // SCE_CST_MODE (1): FAT keeps only a read-only attribute, so a mode of the entry's own type that
         // keeps the owner write bit leaves it writable, as host_stat reports it; making it read-only is
         // not supported. SCE_CST_MT (0x20) sets the modification time. Host permissions never change.
@@ -528,8 +590,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         const auto device=fold(kernel_.memory.read_c_string(kernel_.arg(0),1024));
         const auto flags=kernel_.arg(1);
         // savedata_utility requests a synchronous barrier with ("ms0", 0x10).
-        if((device!="MS0"&&device!="MS0:"&&device!="FATMS0"&&device!="FATMS0:")||
-           (flags!=0&&flags!=0x10))
+        if(!fat_volume(device)||(flags!=0&&flags!=0x10))
             throw psprecomp::Error("Unsupported sceIoSync "+device+" flags="+std::to_string(kernel_.arg(1)));
         for(auto& [id,file]:files_)if(file.host_write&&!sync_writer(file.host_write.get())){
             kernel_.result(0x80010005);return;
@@ -558,7 +619,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         const auto device=fold(name.substr(0,name.find(':')));
         // flash1 is a writable FAT partition (its console-local overlay); flash0 is mounted read-only.
         const bool flash1=device=="FLASH1"&&!flash1_root_.empty();
-        if(device!="MS0"&&device!="FATMS0"&&!flash1){kernel_.result(read_only);return;}
+        if(!fat_volume(device)&&!flash1){kernel_.result(unwritable(device));return;}
         const auto path=flash1?mounted_path(name):memory_stick_path(name);
         std::error_code ec;
         if(std::filesystem::create_directory(path,ec)){kernel_.result(0);return;}
@@ -571,7 +632,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         auto target=kernel_.memory.read_c_string(kernel_.arg(1),1024);
         std::replace(target.begin(),target.end(),'\\','/');
         const auto device=fold(source.substr(0,source.find(':')));
-        if(device!="MS0"&&device!="FATMS0"){kernel_.result(read_only);return;}
+        if(!fat_volume(device)){kernel_.result(unwritable(device));return;}
         if(target.find(':')!=target.npos&&fold(target.substr(0,target.find(':')))!=device){
             kernel_.result(0x80020322);return;
         }
@@ -579,7 +640,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         if(leaf.empty()||leaf=="."||leaf==".."||source.find_first_of("*?")!=source.npos||
            target.find_first_of("*?")!=target.npos){kernel_.result(invalid);return;}
         const auto from=memory_stick_path(source);
-        if(from==memory_stick_){kernel_.result(invalid);return;}
+        if(from==*fat_volume(device)){kernel_.result(invalid);return;}
         // PSP FAT renames within the source directory, even with an absolute destination.
         const auto to=memory_stick_path(source.substr(0,source.find_last_of("/:")+1)+leaf);
         if(to.parent_path()!=from.parent_path()){kernel_.result(invalid);return;}
@@ -588,12 +649,12 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
     // The writable volumes: the Memory Stick and flash1 (its console-local overlay). flash0 is mounted read-only.
     const auto writable=[this](const std::string& name)->std::optional<std::filesystem::path>{
         const auto device=fold(name.substr(0,name.find(':')));
-        if(device=="MS0"||device=="FATMS0")return memory_stick_path(name);
+        if(fat_volume(device))return memory_stick_path(name);
         if(device=="FLASH1"){
             if(flash1_root_.empty()){kernel_.result(0x80020321);return {};}
             return mounted_path(name);
         }
-        kernel_.result(read_only);return {};
+        kernel_.result(unwritable(device));return {};
     };
     bind(0xF27A9C51,"sceIoRemove",[this,writable]{
         const auto path=writable(absolute_path(kernel_.memory.read_c_string(kernel_.arg(0),1024)));
@@ -607,7 +668,7 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         const auto path=writable(absolute_path(kernel_.memory.read_c_string(kernel_.arg(0),1024)));
         if(!path)return;
         std::error_code ec;
-        if(*path==memory_stick_||*path==flash1_root_){kernel_.result(invalid);return;}
+        if(*path==memory_stick_||*path==internal_storage_||*path==flash1_root_){kernel_.result(invalid);return;}
         if(!std::filesystem::exists(*path,ec)){kernel_.result(not_found);return;}
         if(!std::filesystem::is_directory(*path,ec)){kernel_.result(0x80010014);return;}
         // Only an empty directory goes; its entries are never removed with it.
@@ -636,15 +697,20 @@ StorageServices::StorageServices(Kernel& kernel,Content* content,std::filesystem
         (fd==1?std::cout:std::cerr).write(reinterpret_cast<const char*>(bytes.data()),size);kernel_.result(size);
     });
 }
+const std::filesystem::path* StorageServices::fat_volume(std::string device) const {
+    if(device.ends_with(':'))device.pop_back();
+    return device=="MS0"||device=="FATMS0"?&memory_stick_:!internal_storage_.empty()&&(device=="EF0"||device=="FATEF0")?&internal_storage_:nullptr;
+}
 std::filesystem::path StorageServices::memory_stick_path(std::string name) const {
     name=absolute_path(std::move(name));
     const auto device=fold(name.substr(0,name.find(':')));
-    if(device!="MS0"&&device!="FATMS0")throw psprecomp::Error("Expected Memory Stick path");
+    if(!fat_volume(device))throw psprecomp::Error("Expected Memory Stick path");
     return mounted_path(name);
 }
 std::filesystem::path StorageServices::mounted_path(const std::string& name) const {
     const auto colon=name.find(':');const auto device=fold(name.substr(0,colon));
-    if(device!="MS0"&&device!="FATMS0"&&(device!="FLASH0"||flash_root_.empty())&&(device!="FLASH1"||flash1_root_.empty()))
+    const auto* volume=fat_volume(device);
+    if(!volume&&(device!="FLASH0"||flash_root_.empty())&&(device!="FLASH1"||flash1_root_.empty()))
         throw psprecomp::Error("Unimplemented filesystem device in directory request");
     std::vector<std::string> parts;
     for(std::size_t at=colon+1;at<name.size();) {
@@ -658,7 +724,7 @@ std::filesystem::path StorageServices::mounted_path(const std::string& name) con
         }
         if(next==name.npos)break;at=next+1;
     }
-    auto result=device=="FLASH0"?flash_root_:device=="FLASH1"?flash1_root_:memory_stick_;
+    auto result=device=="FLASH0"?flash_root_:device=="FLASH1"?flash1_root_:*volume;
     auto check=[](const std::filesystem::path& p){
 #ifdef _WIN32
         const auto attr=GetFileAttributesW(p.c_str());if(attr!=INVALID_FILE_ATTRIBUTES&&(attr&FILE_ATTRIBUTE_REPARSE_POINT))throw psprecomp::Error("Memory Stick reparse points are not allowed");
@@ -684,12 +750,12 @@ std::int64_t StorageServices::change_directory(std::string value) {
         if(!content_->has_directory(normalized))return paths_.contains(normalized)?std::int32_t(0x80010014):not_found;
         kernel_.working_directory()="disc0:/"+normalized+(normalized.empty()?"":"/");return 0;
     }
-    if(device=="MS0"||device=="FATMS0") {
+    if(const auto* volume=fat_volume(device)) {
         const auto directory=memory_stick_path(value);
         if(!std::filesystem::exists(directory))return not_found;
         if(!std::filesystem::is_directory(directory))return std::int32_t(0x80010014);
-        auto relative=directory.lexically_relative(memory_stick_).generic_string();if(relative==".")relative.clear();
-        kernel_.working_directory()="ms0:/"+relative+(relative.empty()?"":"/");return 0;
+        auto relative=directory.lexically_relative(*volume).generic_string();if(relative==".")relative.clear();
+        kernel_.working_directory()=(volume==&memory_stick_?"ms0:/":"ef0:/")+relative+(relative.empty()?"":"/");return 0;
     }
     return std::int32_t(0x80010013);
 }
@@ -787,6 +853,8 @@ std::int64_t StorageServices::stat(const std::string& name,unsigned output) {
         const auto* entry=content_->find_entry(path(absolute));if(!entry)return not_found;
         disc_stat(*entry,output);return 0;
     }
+    if(device=="FLASH3")return flash3_file(absolute);
+    if((device=="EF0"||device=="FATEF0")&&!fat_volume(device))return unwritable(device);
     if((device=="FLASH0"&&flash_root_.empty())||(device=="FLASH1"&&flash1_root_.empty()))return not_found;
     return host_stat(mounted_path(absolute),output);
 }
@@ -836,6 +904,13 @@ std::int64_t StorageServices::host_stat(const std::filesystem::path& p,unsigned 
 std::int64_t StorageServices::write(unsigned fd,unsigned address,unsigned size) {
     const auto it=files_.find(fd);if(it==files_.end())return bad_fd;
     auto& file=it->second;
+    // A new file system: the folder behind flash1: starts empty, and the sectors themselves are not kept. Nothing
+    // is ever stored on the other partitions.
+    if(file.flash_partition){
+        if(size&&!kernel_.memory.contains(address,size))return 0x8001000e;
+        if(!file.position&&size&&*file.flash_partition==1)if(const auto error=format_volume(flash1_root_))return error;
+        file.position+=size;return size;
+    }
     if(!file.host_write||file.flash1_access==1)return file.flash1_access?bad_fd:read_only;
     if(file.flash1_access){
         if(file.append)file.position=static_cast<std::uint64_t>(flash1_size(file));
@@ -898,18 +973,19 @@ std::int64_t StorageServices::boot_permission(const std::string& device,unsigned
     }
     throw psprecomp::Error("Boot permission devctl "+psprecomp::hex32(command)+" on "+device+" is not modelled");
 }
-std::int32_t StorageServices::format_memory_stick() {
-    for(const auto& [fd,file]:files_)if(file.memory_stick&&file.busy())return std::int32_t(0x80010010);
-    std::erase_if(files_,[](const auto& entry){return entry.second.memory_stick;});
-    std::erase_if(directories_,[this](const auto& entry){
+std::int32_t StorageServices::format_volume(const std::filesystem::path& root) {
+    const auto on_volume=[&](const File& file){return &root==&flash1_root_?file.flash1_access&&!file.hibernation:file.volume==&root;};
+    for(const auto& [fd,file]:files_)if(on_volume(file)&&file.busy())return std::int32_t(0x80010010);
+    std::erase_if(files_,[&](const auto& entry){return on_volume(entry.second);});
+    std::erase_if(directories_,[&](const auto& entry){
         if(entry.second.files.empty())return false;
-        const auto relative=entry.second.files.front().lexically_relative(memory_stick_);
+        const auto relative=entry.second.files.front().lexically_relative(root);
         return !relative.empty()&&*relative.begin()!="..";
     });
-    // The card is a host folder with the player's files: the format empties it for the console and keeps
+    // The volume is a host folder with the player's files: the format empties it for the console and keeps
     // the previous contents beside it instead of deleting them.
     std::error_code ec;
-    const auto folder=memory_stick_.has_filename()?memory_stick_:memory_stick_.parent_path();
+    const auto folder=root.has_filename()?root:root.parent_path();
     if(!std::filesystem::is_empty(folder,ec)&&!ec){
         std::filesystem::path kept;
         for(unsigned i=1;kept.empty()||std::filesystem::exists(kept,ec);++i){kept=folder;kept+=".before-format-"+std::to_string(i);}
@@ -917,10 +993,10 @@ std::int32_t StorageServices::format_memory_stick() {
         if(!ec){
             std::filesystem::create_directory(folder,ec);
             if(ec){std::error_code undo;std::filesystem::rename(kept,folder,undo);}
-            else std::cout<<"Memory Stick formatted; its previous contents are in "<<kept.filename().string()<<std::endl;
+            else std::cout<<(&root==&memory_stick_?"Memory Stick":&root==&flash1_root_?"flash1":"Internal storage")<<" formatted; its previous contents are in "<<kept.filename().string()<<std::endl;
         }
     }
-    for(const unsigned state:{2u,1u})for(const auto callback:memory_stick_callbacks_)kernel_.notify(callback,state);
+    if(&root!=&flash1_root_)for(const unsigned state:{2u,1u})for(const auto callback:&root==&memory_stick_?memory_stick_callbacks_:internal_storage_callbacks_)kernel_.notify(callback,state);
     return ec?std::int32_t(0x80010005):0;
 }
 void StorageServices::control() {
@@ -928,7 +1004,7 @@ void StorageServices::control() {
     const auto command=kernel_.arg(1),input=kernel_.arg(2),size=kernel_.arg(3);
     if(command==0x208810||command==0x208811){kernel_.result(boot_permission(device,command));return;}
     // iofilemgr: no driver has this name. Only the PSP Go (05g) registers its internal storage.
-    if(device=="EF0:"||device=="FATEF0:"){kernel_.result(0x80020321);return;}
+    if((device=="EF0:"||device=="FATEF0:")&&!fat_volume(device)){kernel_.result(0x80020321);return;}
     // lfatfs+0x3178 (flash1: aliases flashfat1:): 0x100 and 0x5802 write every dirty
     // FAT buffer back to flash.
     if((device=="FLASH1:"||device=="FLASH1:/"||device=="FLASHFAT1:"||device=="FLASHFAT1:/")&&(command==0x100||command==0x5802)){
@@ -1025,7 +1101,9 @@ void StorageServices::control() {
             controller_counters_[i]=kernel_.memory.load32(input+4*i);
         kernel_.result(0);return;
     }
-    if(device=="MS0:"||device=="FATMS0:") {
+    // fatmsef takes the same commands for the PSP Go's internal storage.
+    if(const auto* volume=fat_volume(device)) {
+        auto& callbacks=volume==&memory_stick_?memory_stick_callbacks_:internal_storage_callbacks_;
         // fatms+0xBEDC: the volume writes back and rereads its cached state, as after USB mode. The folder has no
         // cache of its own beyond open host files.
         if(command==0x0240d81e) {
@@ -1038,7 +1116,7 @@ void StorageServices::control() {
         if(command==0x0241d813) {
             if(!input||!kernel_.memory.contains(input,4)||!kernel_.memory.contains(kernel_.memory.load32(input),1)){
                 kernel_.result(0x80010016);return;}
-            kernel_.result(format_memory_stick());return;
+            kernel_.result(format_volume(*volume));return;
         }
         // fatms+0x71F8: the long-name code page (impose selects it from the
         // system language); host names stay UTF-8 and FAT aliases ASCII-only.
@@ -1053,7 +1131,16 @@ void StorageServices::control() {
             if(!out){kernel_.result(std::int32_t(0x80010016));return;}
             if(!kernel_.memory.contains(out,4)){kernel_.result(invalid);return;}
             std::error_code ec;
-            kernel_.memory.store32(out,std::filesystem::is_directory(memory_stick_,ec)?1:0);kernel_.result(0);return;
+            kernel_.memory.store32(out,std::filesystem::is_directory(*volume,ec)?1:0);kernel_.result(0);return;
+        }
+        // fatms+0xC640: 1 while the write-protect switch of the inserted card is set; a folder has none.
+        if(command==0x02425824) {
+            const auto out=kernel_.arg(4);
+            if(!out){kernel_.result(std::int32_t(0x80010016));return;}
+            std::error_code ec;
+            if(!std::filesystem::is_directory(*volume,ec)){kernel_.result(std::int32_t(0x80010013));return;}
+            if(!kernel_.memory.contains(out,4)){kernel_.result(invalid);return;}
+            kernel_.memory.store32(out,0);kernel_.result(0);return;
         }
         // fatms+0x7108/+0x6978: moves the file named by the first volume path to the second one, also across
         // directories (the browser publishes its downloaded files this way). An existing target stays.
@@ -1063,15 +1150,15 @@ void StorageServices::control() {
             if(!source||!target){kernel_.result(0x80010016);return;}
             const auto from_name=kernel_.memory.read_c_string(source,1024),to_name=kernel_.memory.read_c_string(target,1024);
             if((from_name+to_name).find_first_of(":*?")!=std::string::npos){kernel_.result(0x80010016);return;}
-            const auto from=memory_stick_path("ms0:/"+from_name),to=memory_stick_path("ms0:/"+to_name);
-            if(from==memory_stick_||to==memory_stick_){kernel_.result(0x80010016);return;}
+            const auto from=memory_stick_path(device+"/"+from_name),to=memory_stick_path(device+"/"+to_name);
+            if(from==*volume||to==*volume){kernel_.result(0x80010016);return;}
             kernel_.result(move_new(from,to));return;
         }
         if(command==0x02425818) {
             if(size<4||!kernel_.memory.contains(input,4)){kernel_.result(invalid);return;}
             const auto output=kernel_.memory.load32(input);
             if(!kernel_.memory.contains(output,20)){kernel_.result(invalid);return;}
-            const auto space=std::filesystem::space(memory_stick_);
+            const auto space=std::filesystem::space(*volume);
             // The folder-backed volume reports actual host capacity/availability, not fabricated free bytes.
             constexpr unsigned sector=512,sectors_per_cluster=64,cluster=sector*sectors_per_cluster;
             const auto total=static_cast<unsigned>(std::min<std::uintmax_t>(space.capacity/cluster,UINT32_MAX));
@@ -1083,11 +1170,11 @@ void StorageServices::control() {
             if(size<4||!kernel_.memory.contains(input,4)){kernel_.result(invalid);return;}
             const auto callback=kernel_.memory.load32(input);
             if(command==0x02415821) {
-                if(!kernel_.has_callback(callback)||memory_stick_callbacks_.size()>=32){kernel_.result(invalid);return;}
-                memory_stick_callbacks_.push_back(callback);kernel_.notify(callback,1);kernel_.result(0);return;
+                if(!kernel_.has_callback(callback)||callbacks.size()>=32){kernel_.result(invalid);return;}
+                callbacks.push_back(callback);kernel_.notify(callback,1);kernel_.result(0);return;
             }
-            const auto it=std::find(memory_stick_callbacks_.begin(),memory_stick_callbacks_.end(),callback);
-            if(it==memory_stick_callbacks_.end()){kernel_.result(invalid);return;}memory_stick_callbacks_.erase(it);kernel_.result(0);return;
+            const auto it=std::find(callbacks.begin(),callbacks.end(),callback);
+            if(it==callbacks.end()){kernel_.result(invalid);return;}callbacks.erase(it);kernel_.result(0);return;
         }
     }
     kernel_.machine.stop("Unimplemented device control "+device+" "+psprecomp::hex32(command)+" input="+std::to_string(size)+" output="+std::to_string(kernel_.arg(5)));

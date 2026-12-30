@@ -48,9 +48,10 @@ def probe(name):
         details = []
         if info['kind'] == 'firmware':
             version = str(sfo.get('UPDATER_VER', ''))
-            record.update(kind='firmware', role='system-update', system='psp', title=clean(sfo.get('TITLE', display_title(path))),
+            go = str(sfo.get('BOOTABLE')) == '2'  # the package's own model group; 1 is every console with a drive
+            record.update(kind='firmware', role='system-update-go' if go else 'system-update', system='psp', title=clean(sfo.get('TITLE', display_title(path))),
                           headerTitle=version, status=info['status'], reason=dict(code=info['reason'], arg=version),
-                          badges=['System update'] + ([version] if version else []))
+                          badges=['System update'] + ([version] if version else []) + (['PSP Go'] if go else []))
             details = [dict(label='Update version', value=version or '—'), dict(label='Package', value='PBP with DATA.PSAR')]
         else:
             umd = info['container'] == 'iso9660'

@@ -116,9 +116,12 @@ void GeServices::read_command_block(unsigned address,unsigned stall) {
     hazard(address,size);kernel_.memory.device_copy_out(address,std::span(command_block_).first(size));
     command_block_first_=address;command_block_size_=size;command_block_host_=reinterpret_cast<std::uintptr_t>(host);
 }
-unsigned GeServices::framebuffer(unsigned pointer,unsigned width) const {const auto address=(pointer&0x00fffff0)|((width&0x00ff0000)<<8);return address<0x00200000?address|0x04000000:address;}
+unsigned GeServices::framebuffer(unsigned pointer,unsigned width) const {const auto address=(pointer&0x00fffff0)|((width&0x00ff0000)<<8);return address<kernel_.memory.vram_size()?address|0x04000000:address;}
 unsigned GeServices::depthbuffer(unsigned pointer,unsigned width,unsigned format) const {
     const auto address=framebuffer(pointer,width);
+    // With 4 MiB mapped the window has no mirrors to reach the depth buffer through, and how the GE arranges its
+    // bytes is not established: they stay in address order, which only code that reads the buffer back could tell.
+    if(kernel_.memory.vram_size()!=psprecomp::GuestMemory::kVramSize)return address;
     if(address>=0x04000000&&address<0x04800000)return (address&0x001fffff)|(format==3?0x04600000:0x04200000);
     return address;
 }
@@ -190,9 +193,15 @@ GeServices::GeServices(Kernel& kernel,bool direct_memory,unsigned raster_threads
     };
     bind(0x438A385A,"sceGeSaveContext",[context]{context(true);});
     bind(0x0BF608FB,"sceGeRestoreContext",[context]{context(false);});
-    bind(0x1F6752AD,"sceGeEdramGetSize",[this]{kernel_.result(0x00200000);});
-    // ge+0x2AE0: the probed eDRAM size; the PSP-1000 has 2 MiB.
-    kernel.bind("sceGe_driver",0x547EC5F0,"sceGeEdramGetHwSize",[this]{kernel_.result(0x00200000);});
+    bind(0x1F6752AD,"sceGeEdramGetSize",[this]{kernel_.result(kernel_.memory.vram_size());});
+    // ge+0x2AE0: the probed eDRAM size. A console starts with 2 MiB of it mapped; the browser maps all of it.
+    kernel.bind("sceGe_driver",0x547EC5F0,"sceGeEdramGetHwSize",[this]{kernel_.result(kernel_.profile.edram_size);});
+    kernel.bind("sceGe_driver",0xD8633888,"sceGeEdramSetSize",[this]{
+        const auto size=kernel_.arg(0);
+        if((size!=0x00200000&&size!=0x00400000)||size>kernel_.profile.edram_size){kernel_.result(0x80000104);return;}
+        std::lock_guard lock(translation_mutex_);
+        kernel_.memory.set_vram_size(size);kernel_.memory.memory_barrier();kernel_.result(0);
+    });
     bind(0xB77905EA,"sceGeEdramSetAddrTranslation",[this]{
         const auto width=kernel_.arg(0);
         if(width&&width!=0x200&&width!=0x400&&width!=0x800&&width!=0x1000){kernel_.result(0x800001fe);return;}
@@ -547,7 +556,7 @@ void GeServices::primitive(unsigned value) {
     ++draws;const auto count=value&0xffff,type=(value>>16)&7;
     if(!(registers_[0xd3]&1)) {
         if(type==6&&!(count&1)&&(registers_[0x12]&(1u<<23))&&!((registers_[0x12]>>11)&3)){rectangles(count);return;}
-        if(type>=1&&type<=5){geometry(type,count);return;}
+        if((type>=1&&type<=5)||(type==6&&!(registers_[0x12]&(1u<<23)))){geometry(type,count);return;}
         unsupported("GE shaded primitive requires implementation: prim="+psprecomp::hex32(value));
     }
     if(registers_[0xe8]||registers_[0xe9])throw psprecomp::Error("GE masked-clear contract requires implementation");

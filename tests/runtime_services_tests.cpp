@@ -4,6 +4,8 @@
 #include "psp_mpeg.hpp"
 #include "psp_sas.hpp"
 #include "psp_devices.hpp"
+#include "psp_audio.hpp"
+#include "psp_ge.hpp"
 #include <initializer_list>
 #include <vector>
 #include <iostream>
@@ -271,7 +273,113 @@ int main(int argc,char** argv) {
             const auto bus=call("scePower",0x478FE6F5);require(bus!=0xdeadbeef);
             for(int i=0;i<3;++i)require(call("scePower",0xDB62C9CF)==0&&call("scePower",0x7FA406DD)==0);
             require(call("scePower_driver",0xBA566CD0,0x1234)==0);
+            // A pause request is only answered here; the drivers hear of it later and the session goes on.
+            require(call("scePower_driver",0xD79B0122,1)==0&&!owner.exited&&!owner.load_exec);
             require(call("scePower",0xDB62C9CF)==0&&call("scePower",0xDB62C9CF)==0&&call("scePower",0x7FA406DD)==0&&call("scePower",0x478FE6F5)==bus);
+        }
+        for(const auto* profile:{&pspnative::psp_1000,&pspnative::psp_2000,&pspnative::psp_3000,&pspnative::psp_go,&pspnative::psp_street}){
+            // What the firmware sees of each model: its number, its partitions, its eDRAM and its driver variants.
+            const bool second=profile->model!=0,go=profile->model==4,street=profile->model==10,third=profile->model>=2&&!street;
+            {   // The XMB of a model with 64 MiB has its own partitions: 48 MiB for the user, volatile memory at the end.
+                psprecomp::Runtime machine(profile->ram_size,profile->edram_size);
+                auto fixture=psprecomp::Elf32Image::from_bytes(fixture_elf());fixture.load_into(machine.memory());
+                machine.register_function(0x08804000,&entry,"entry");
+                pspnative::Kernel xmb(machine,fixture,0x08804000,*profile,true);xmb.boot(0x08804000,"vsh");
+                pspnative::DeviceServices services(xmb,true);
+                auto ask=[&](const char* library,unsigned nid,std::initializer_list<unsigned> arguments={}){
+                    auto& cpu=machine.cpu();unsigned at=4;for(const auto value:arguments)cpu.gpr[at++]=value;
+                    machine.invoke_import(library,nid,cpu);require(!machine.stopped());return cpu.gpr[2];
+                };
+                const bool large=profile->ram_size>0x02000000;
+                require(ask("SysMemUserForUser",0xACBD88CA)==(large?0x03000000u:0x01800000u));
+                require(ask("SysMemForKernel",0x53D50AC2,{8})==0x800200d6&&ask("SysMemForKernel",0x53D50AC2,{9})==0x800200d6);
+                require(xmb.partition_at(0x0BFFFF00)==(large?5u:0u)&&xmb.partition_at(0x08400000)==(large?1u:5u));
+                require(ask("sceSuspendForUser",0xA14F40B2,{0,0x08900000,0x08900004})==0);
+                require(machine.memory().load32(0x08900000)==(large?0x0B800000u:0x08400000u)&&
+                        machine.memory().load32(0x08900004)==(large?0x00800000u:0x00400000u));
+                require(ask("sceSuspendForUser",0xA569E425,{0})==0);
+            }
+            psprecomp::Runtime machine(profile->ram_size,profile->edram_size);
+            auto fixture=psprecomp::Elf32Image::from_bytes(fixture_elf());fixture.load_into(machine.memory());
+            machine.register_function(0x08804000,&entry,"entry");
+            bool rejected=false;
+            try{pspnative::Kernel other(machine,fixture,0x08804000,second?pspnative::psp_1000:pspnative::psp_2000);}
+            catch(const psprecomp::Error&){rejected=true;}
+            require(rejected);
+            pspnative::Kernel owner(machine,fixture,0x08804000,*profile);owner.boot(0x08804000,"test");
+            pspnative::DeviceServices devices(owner,false);pspnative::DriverServices drivers(owner);
+            pspnative::GeServices ge(owner,false,1,false);
+            auto call=[&](const char* library,unsigned nid,std::initializer_list<unsigned> arguments={}){
+                auto& cpu=machine.cpu();unsigned at=4;for(const auto value:arguments)cpu.gpr[at++]=value;
+                cpu.gpr[2]=0xdeadbeef;machine.invoke_import(library,nid,cpu);require(!machine.stopped());return cpu.gpr[2];
+            };
+            require(call("SysMemForKernel",0x07C586A1)==profile->model);
+            require(call("SysMemUserForUser",0xACBD88CA)==0x01800000);
+            require(call("SysMemForKernel",0x53D50AC2,{2})==0x01800000&&call("SysMemForKernel",0x53D50AC2,{7})==0x800200d6);
+            require(call("SysMemForKernel",0x53D50AC2,{8})==(profile->model?0x00400000u:0x800200d6u));
+            require(call("SysMemUserForUser",0x2A3E5280,{0x08800000,0,0})==0);
+            require(call("SysMemUserForUser",0x2A3E5280,{0x0A000000,0,0})==0x800200d3);
+            {const auto info=call("SysMemForKernel",0xEF29061C);
+                require(call("SysMemForKernel",0x1404C1AA,{1})==0&&machine.memory().load32(info+0x60)==1&&(machine.memory().load32(info+4)&0x200));}
+            // No accessory: what the firmware sends one is only remembered, and it has no key, event or cable.
+            require(call("sceHprm_driver",0x301063CC,{2,1})==0);
+            require(call("sceHprm_driver",0x301063CC,{UINT32_MAX,0})==(second&&!street?6u:0u));
+            require(call("sceHprm_driver",0x301063CC,{1,UINT32_MAX})==(second&&!street?2u:0u));
+            const auto pending=owner.allocate(8);
+            machine.memory().store32(pending,7);machine.memory().store32(pending+4,7);
+            require(call("sceHprm_driver",0x8C728BB4,{pending,0})==0&&machine.memory().load32(pending)==0&&machine.memory().load32(pending+4)==7);
+            require(call("sceHprm_driver",0x1910B327,{pending+4})==0&&machine.memory().load32(pending+4)==0);
+            if(second)require(call("sceHprm_driver",0xB2BEADB8)==0);
+            const auto name=owner.allocate(256);machine.memory().store32(name,0x006c7076);
+            unsigned caller=0x08804000;  // an import returns to its caller, so each call starts from there again
+            auto pool=[&](unsigned part){machine.cpu().pc=caller;return call("ThreadManForUser",0x56C039B5,{name,part,0,0x1000,0});};
+            for(const auto part:{1u,3u,4u})require(pool(part)==0x800200d1);
+            for(const auto part:{8u,9u,12u})require(pool(part)==(second?0x800200d1u:0x800200d2u));
+            require(pool(7)==0x800200d2&&pool(5)==0x800200d2&&!(pool(2)&0x80000000));
+            caller=0x08000100;
+            for(const auto part:{8u,9u,12u})require(bool(pool(part)&0x80000000)==!second);
+            if(second){
+                caller=0x0A000100;require(!(pool(1)&0x80000000));  // code in those partitions is the kernel's
+                require(owner.partition_at(0x0B800000)==8&&owner.partition_at(0x0A000000)==9&&!owner.partition_at(0x0BC00000));
+            }
+            require(call("sceGe_driver",0x547EC5F0)==profile->edram_size&&call("sceGe_user",0x1F6752AD)==0x00200000);
+            require(call("sceGe_driver",0xD8633888,{0x00300000})==0x80000104);
+            require(call("sceGe_driver",0xD8633888,{0x00400000})==(second?0:0x80000104u));
+            require(call("sceGe_user",0x1F6752AD)==profile->edram_size);
+            require(call("sceGe_driver",0xD8633888,{0x00200000})==0&&call("sceGe_user",0x1F6752AD)==0x00200000);
+            require(call("sceHprm_driver",0x9BDE174B)==(go?0x31033:street?0x20033:third?0x11131:second?0x1131:0x31));
+            require(call("sceHprm",0x219C58F1)==(third?1:0)&&call("sceHprm",0x7E69EDA4)==0);
+            if(go){
+                // Bluetooth with its radio off, then on with no device around: a search runs its time and finds none.
+                constexpr const char *radio="sceBSMan_driver",*menu="sceBSMan";
+                const auto buffer=owner.allocate(8*84),event=owner.create_event("bluetooth",0,0);
+                require(call(menu,0x93274AD7)==0&&call(menu,0x0D22C74D)==0x802f0203&&call(menu,0xB26CE1A5,{buffer,8})==0x802f0203);
+                require(call("sceUsbHost_driver",0x433B2626)==0&&call("sceUsbHost_driver",0x433B2626)==0x80300001&&call(radio,0xE7E88A6D)==0);
+                require(call(menu,0x93274AD7)==1&&call(menu,0xED295515)==1&&call(menu,0x0D22C74D)==0);
+                require(call(menu,0xC87D668C,{2,event})==0&&call(menu,0xC87D668C,{2,event})==0x802f0104&&call(menu,0xC87D668C,{0,event})==0x802f0101);
+                require(call(menu,0xA1668C86,{2,buffer})==0x802f0101&&call(menu,0xA1668C86,{2,event})==0);
+                require(call(menu,0xB49DE610,{buffer,8,0})==0x802f0183&&call(menu,0xB26CE1A5,{buffer,9})==0x802f0101);
+                require(call(menu,0xB26CE1A5,{buffer,8})==0&&call(menu,0xB26CE1A5,{buffer,8})==0x802f0182);
+                require(call(menu,0x399B322D)==0&&call(menu,0xB49DE610,{buffer,8,0})==0x802f0183);
+                machine.memory().store32(buffer,80);machine.memory().store32(buffer+4,0x55555555);
+                require(call(menu,0xCBD232D1,{8,buffer})==0&&machine.memory().load32(buffer)==80&&machine.memory().load32(buffer+4)==0);
+                for(const auto nid:{0x1722CC21u,0xCBD232D1u,0x1238F36Eu,0xCCED8471u})require(call(menu,nid,{9,buffer,buffer})==0x802f0101);
+                require(call(menu,0x340EA58E,{3,2})==0&&call(menu,0x249C7FCB,{3})==2&&call(menu,0x340EA58E,{3,4})==0x802f0101);
+                require(call(radio,0xD2BB25DC)==0&&call("sceUsbHost_driver",0xF29704D3)==0);
+            }
+            {   // Recording works on every model: the input is silent, and takes the time the converter would.
+                pspnative::AudioServices audio(owner);
+                const auto pcm=owner.allocate(256);machine.memory().store32(pcm,0x55555555);
+                require(call("sceAudio",0xA633048E)==0x80000001&&call("sceAudio",0x6D4BEC68,{64,44100,pcm})==0x80000001);
+                require(call("sceAudio_driver",0x5182B550,{2})==0&&call("sceAudio",0x7DE61688,{0,0,0})==0x80000102);
+                require(call("sceAudio_driver",0x5182B550,{1})==0&&call("sceAudio",0xE926D3FB,{0x88900000})==0x80260004);
+                require(call("sceAudio",0xE926D3FB,{pcm+64})==0&&call("sceAudio",0xA633048E)==0);
+                require(call("sceAudio",0xA708C6A6)==0x80260001&&call("sceAudio",0x87B2E651)==0x80260001);
+                require(call("sceAudio",0x6D4BEC68,{64,44100,0x88900000})==0x80260004);
+                require(call("sceAudio",0x086E5895,{64,11025,pcm})==64&&call("sceAudio",0xA633048E)==1);
+                require(call("sceAudio",0x6D4BEC68,{64,11025,pcm})==0x80260010);
+            }
+            require(call("sceCodec_driver",0xE4456BC3,{1})==(second?0:0x80000102u)&&call("sceCodec_driver",0xE4456BC3,{2})==0x80000102);
         }
         kirk_request(14,20,0,0);
         kirk_request(14,19,0,0);
@@ -760,6 +868,9 @@ int main(int argc,char** argv) {
                     }
                 }
                 require(same&&peak>50&&peak<32767);
+                // The mode the players ask of a later model leaves room for twice the output; this stream needs half.
+                memory.store8(ac+0x2d,1);require(call(audio,0x5B37EB1D,{ac,0x1003})==0&&call(audio,0x59176A0F,{ac,0x1003,nodes})==0&&memory.load32(nodes)==0x2000);
+                for(unsigned frame=0;frame<3;++frame)require(call(audio,0x70A703F8,{ac,0x1003})==0&&memory.load32(ac+0x24)==(frame<2?0u:0x1000u));
                 for(unsigned i=0;i<0x600;++i)memory.store8(frames+i,0x55);  // a coupling element, outside AAC-LC
                 memory.dcache_range(frames,0x600,true,false);
                 require(call(audio,0x70A703F8,{ac,0x1003})==0x807f00fd&&memory.load32(ac+0x24)==0&&call(audio,0x29681260,{ac})==0);

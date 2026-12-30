@@ -39,8 +39,9 @@ private:
         int priority{-1};std::optional<unsigned> inherited_priority;unsigned request_priority{};
         std::function<std::int64_t()> operation;
         std::optional<std::int64_t> result;
-        bool retire{},stick_partition{},append{};
-        bool memory_stick{};  // an open ms0: file, which a format closes
+        bool retire{},stick_partition{},append{},hibernation{};
+        const std::filesystem::path* volume{};  // the FAT volume of an open ms0: or ef0: file, which a format closes
+        std::optional<unsigned> flash_partition;  // lflash0:0,N, the raw partition behind flashN:
         unsigned flash1_access{};  // PSP_O_RDONLY/WRONLY/RDWR of a flash1 handle; its stream lives in host_write
         bool busy() const {return bool(operation)||result.has_value();}
     };
@@ -55,9 +56,11 @@ private:
     Content* content_;
     std::optional<RegionPairs> disc_regions_;
     std::filesystem::path memory_stick_;
+    std::filesystem::path internal_storage_;  // ef0:, beside the Memory Stick folder; empty on models without it
+    const std::filesystem::path* fat_volume(std::string device) const;  // the root of ms0:, ef0: or their FAT aliases
     std::filesystem::path flash_root_,flash1_root_;
     std::int64_t flash1_size(File& file);
-    std::vector<unsigned> memory_stick_callbacks_;
+    std::vector<unsigned> memory_stick_callbacks_,internal_storage_callbacks_;
     unsigned controller_counters_[4]{};
     unsigned controller_events_[32]{};  // event flags told of an inserted (1) or removed (2) card
     unsigned fat_codepage_{};
@@ -73,6 +76,7 @@ private:
     std::map<std::string,std::size_t> paths_;
     std::string absolute_path(std::string value) const;
     std::filesystem::path mounted_path(const std::string& name) const;
+    std::int64_t flash3_file(const std::string& absolute) const;
     std::int64_t change_directory(std::string value);
     std::string path(std::string value) const;
     std::int64_t open(const std::string& name,unsigned flags,unsigned reserved=0);
@@ -81,10 +85,10 @@ private:
     std::int64_t seek(unsigned fd,std::int64_t offset,unsigned whence);
     std::int64_t ioctl(unsigned fd,unsigned command,unsigned input,unsigned length);
     void control();
-    std::int32_t format_memory_stick();
+    std::int32_t format_volume(const std::filesystem::path& root);
     std::int64_t start_async(unsigned fd,std::function<std::int64_t()> operation,bool retire=false);
     void wait_async(unsigned fd,unsigned output,bool poll,bool callbacks);
-    std::filesystem::path memory_stick_path(std::string name) const;
+    std::filesystem::path memory_stick_path(std::string name) const;  // any FAT volume's path
     std::int64_t directory_open(const std::string& name);
     std::int64_t directory_read(unsigned fd,unsigned output);
     std::int64_t stat(const std::string& name,unsigned output);

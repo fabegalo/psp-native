@@ -18,8 +18,9 @@ public:
     struct Press {std::chrono::steady_clock::time_point sampled,read;};
     std::vector<Press> presses;
 private:
-    // ctrl+0x1E70 reads one of two sample buffers by the caller's k1: kernel callers (+0x11C) see the
-    // buttons before the intercept mask, user callers (+0x144) the masked ones. impose masks the
+    // ctrl+0x1E70 reads one of two sample buffers by the caller's k1: kernel callers (+0x144) see the
+    // buttons before the intercept mask, user callers (+0x11C) the masked ones. vshbridge shifts k1 before
+    // its call, so the XMB reads the kernel's. impose masks the
     // buttons from the application while its own screens read them.
     struct Sample {unsigned timestamp{};ControllerState state;unsigned raw{};};
     Kernel& kernel_;
@@ -36,6 +37,8 @@ private:
     // 0x3FFFF for application types 0x100, 0x110 and 0x300, else 0x3F3F9; forced starts empty.
     std::optional<unsigned> pass_;
     unsigned forced_{};
+    static constexpr unsigned slider_open=0x20000000;
+    bool slider_{true},slide_pressed_{};
     unsigned& pass();
     unsigned intercept(unsigned mask) {return !(pass()&mask)?1:(forced_&mask)?2:0;}
     // ctrl.prx special-button callbacks: on each sample, slots whose mask meets a

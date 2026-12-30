@@ -499,7 +499,7 @@ void Launcher::setXmbFlash(const QUrl& folder) {
 
 void Launcher::refresh_disc_routes() {
     const auto entries = model_.entries();
-    if (!settings_.contains(QStringLiteral("xmbFlash"))) detected_flash_ = console::installed_flash(cli_data_, entries);
+    if (!settings_.contains(QStringLiteral("xmbFlash"))) detected_flash_ = console::installed_flash(cli_data_, entries, model());
     const QString data = xmb_data();
     for (Entry entry : entries) {
         const bool via = entry.isDisc() && console::prepared_umd(entry, data, root_,
@@ -520,7 +520,7 @@ QJsonObject Launcher::xmb_settings() const {
     if (!options.contains(QStringLiteral("xmbFlash"))) options.insert(QStringLiteral("xmbFlash"), detected_flash_);
     // Without an extracted flash0 the CLI installs the user's update package before preparing or starting.
     options.insert(QStringLiteral("xmbUpdate"), console::system_update(
-        model_.entries(), settings_.value(QStringLiteral("activeFirmware")).toObject().toVariantMap()));
+        model_.entries(), settings_.value(QStringLiteral("activeFirmware")).toObject().toVariantMap(), model()));
     if (automated_ && !console::session_settings(options).value(QStringLiteral("xmbSeconds")).toInt()) {
         auto session = options.value(QStringLiteral("session")).toObject();
         session.insert(QStringLiteral("xmbSeconds"), 20);
@@ -546,7 +546,12 @@ QString Launcher::xmb_data() const {
     return cli_data_;
 }
 
+QString Launcher::model() const {
+    return console::session_settings(settings_).value(QStringLiteral("model")).toString();
+}
+
 QString Launcher::insertedDisc() const {
+    if (!console::model_has_drive(model())) return {};
     const auto drive = settings_.value(QStringLiteral("drive")).toObject();
     const Entry* disc = model_.find(drive.value(QStringLiteral("id")).toString());
     return disc && disc->isDisc() && disc->viaXmb && disc->sha256 == drive.value(QStringLiteral("sha256")).toString()
@@ -1115,7 +1120,7 @@ bool Launcher::setSessionSetting(const QString& key, const QVariant& value) {
     auto session = settings_.value(QStringLiteral("session")).toObject();
     session.insert(key, QJsonValue::fromVariant(value));
     settings_.insert(QStringLiteral("session"), session);
-    if (key == QLatin1String("optimization")) refresh_disc_routes();
+    if (key == QLatin1String("optimization") || key == QLatin1String("model")) refresh_disc_routes();
     save_settings();
     emit settingsChanged();
     changed();

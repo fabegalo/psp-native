@@ -57,6 +57,80 @@ int main() {
         require(pspnative::letterbox(960,544).left==0&&pspnative::letterbox(960,544).right==960);
         std::filesystem::create_directory(root);_putenv_s("PSP_NATIVE_INPUT_FILE",file.string().c_str());
         {
+            // A PSP-3000's LCD has two settings that the driver keeps, returning the previous one.
+            psprecomp::Runtime runtime(pspnative::psp_3000.ram_size,pspnative::psp_3000.edram_size);
+            auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
+            runtime.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel kernel(runtime,image,0x08804000,pspnative::psp_3000);kernel.boot(0x08804000,"display");
+            pspnative::HostWindow window(pspnative::psp_3000.title);pspnative::DisplayServices display(kernel,window);
+            auto call=[&](unsigned nid,unsigned value){
+                auto& cpu=runtime.cpu();cpu.gpr[4]=value;
+                runtime.invoke_import("sceDisplay_driver",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];
+            };
+            kernel.application_type=0x100;
+            require(call(0x9B18DDDD,2)==0&&call(0x9B18DDDD,1)==2&&call(0xF455917F,1)==0&&call(0xF455917F,0)==1);
+            kernel.application_type=0x200;  // a game cannot leave the colour space to the panel
+            require(call(0x9B18DDDD,2)==1&&call(0x9B18DDDD,0)==0&&call(0x7DF044BA,0)==0x80000004&&call(0xD94EB277,2)==0);
+        }
+        {
+            // The PSP Go's screen slides over its buttons: a kernel caller reads the switch, a game does not, and the
+            // host's key moves it once per press.
+            std::filesystem::create_directory(root);_putenv_s("PSP_NATIVE_INPUT_FILE",file.string().c_str());
+            const auto& go=pspnative::psp_go;psprecomp::Runtime runtime(go.ram_size,go.edram_size);
+            auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
+            runtime.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel kernel(runtime,image,0x08804000,go);kernel.boot(0x08804000,"slide");
+            pspnative::HostWindow window(go.title);pspnative::ControllerServices controls(kernel,window);
+            const auto output=kernel.allocate(64);
+            auto buttons=[&](const char* library,unsigned nid){auto& cpu=runtime.cpu();cpu.gpr[4]=output;cpu.gpr[5]=1;
+                runtime.invoke_import(library,nid,cpu);require(!runtime.stopped()&&cpu.gpr[2]==1);return runtime.memory().load32(output+4);};
+            unsigned sequence=0;
+            auto press=[&](unsigned value){
+                {std::ofstream stream(file);stream<<++sequence<<' '<<value<<" 128 128 1000\n";require(bool(stream));}
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));window.pump();controls.pump();
+            };
+            constexpr unsigned open=0x20000000;
+            for(const auto [value,state]:{std::pair{8u,open},{open,0u},{open|8u,0u},{8u,0u},{open,open}}){
+                press(value);const auto kernel_view=buttons("sceCtrl_driver",0xBE30CED0);
+                require((kernel_view&open)==state&&(kernel_view&8)==(value&8));
+                press(value);require((buttons("sceCtrl",0x1F803938)&~8u)==0);
+            }
+            std::filesystem::remove(file);
+        }
+        {
+            // A PSP-2000's display driver has a video encoder: without a cable it keeps what the firmware sets.
+            psprecomp::Runtime runtime(pspnative::psp_2000.ram_size,pspnative::psp_2000.edram_size);
+            auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
+            runtime.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel kernel(runtime,image,0x08804000,pspnative::psp_2000);kernel.boot(0x08804000,"display");
+            pspnative::HostWindow window(pspnative::psp_2000.title);pspnative::DisplayServices display(kernel,window);
+            auto call=[&](const char* library,unsigned nid,unsigned a=0,unsigned b=0,unsigned c=0){
+                auto& cpu=runtime.cpu();cpu.gpr[4]=a;cpu.gpr[5]=b;cpu.gpr[6]=c;
+                runtime.invoke_import(library,nid,cpu);require(!runtime.stopped());return cpu.gpr[2];
+            };
+            for(const auto nid:{0x9B18DDDDu,0xF455917Fu,0x7DF044BAu})require(call("sceDisplay_driver",nid)==0x80000004);
+            require(call("sceDisplay_driver",0xD94EB277,1)==0x80000107&&call("sceDisplay_driver",0xD94EB277,2)==0);
+            require(call("sceDve_driver",0x48005974,0)==2&&call("sceDve_driver",0x48005974,3)==0x80000107);
+            require(call("sceDve_driver",0xED631526,1)==0&&call("sceDve_driver",0xED631526,2)==0x80000107&&call("sceDve_driver",0xED631526,0)==1);
+            require(call("sceDve_driver",0x77832653,0)==15&&call("sceDve_driver",0x77832653,0)==0&&call("sceDve_driver",0x77832653,1)==0x80000107);
+            constexpr unsigned keep=UINT32_MAX;
+            require(call("sceDve_driver",0x253B69B6,3,15,255)==0&&call("sceDve_driver",0x253B69B6,keep,keep,keep)==0);
+            for(const auto& bad:{std::array{4u,0u,0u},{0u,16u,0u},{0u,0u,256u},{0u,keep,0u},{0u,0u,keep}})
+                require(call("sceDve_driver",0x253B69B6,bad[0],bad[1],bad[2])==0x800001fe);
+        }
+        {
+            // A PSP Street's display driver has no encoder and no panel settings: it refuses all four controls.
+            psprecomp::Runtime runtime(pspnative::psp_street.ram_size,pspnative::psp_street.edram_size);
+            auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
+            runtime.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel kernel(runtime,image,0x08804000,pspnative::psp_street);kernel.boot(0x08804000,"display");
+            pspnative::HostWindow window(pspnative::psp_street.title);pspnative::DisplayServices display(kernel,window);
+            for(const auto nid:{0x9B18DDDDu,0xF455917Fu,0x7DF044BAu,0xD94EB277u}){
+                runtime.cpu().gpr[4]=2;runtime.invoke_import("sceDisplay_driver",nid,runtime.cpu());
+                require(!runtime.stopped()&&runtime.cpu().gpr[2]==0x80000004);
+            }
+        }
+        {
             psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
             runtime.register_function(0x08804000,&entry,"entry");pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"controls");
             pspnative::HostWindow window;pspnative::ControllerServices controls(kernel,window);pspnative::DeviceServices devices(kernel,false);

@@ -183,6 +183,7 @@ int main(int argc,char** argv){
         // Session supervisor state that survives LoadExec reboots: the host window, the UMD in the drive,
         // the console state on disk and the offline-prepared modules. Every boot gets a fresh Runtime
         // (RAM), Kernel and device services, as the original reboot reloads the kernel and clears memory.
+        const auto& profile=selected_profile();
         std::optional<HostWindow> host_window;
         std::optional<Content> drive;
         const auto disc_path=vsh?host::env_path("PSP_NATIVE_VSH_UMD"):std::filesystem::path{};
@@ -232,10 +233,10 @@ int main(int argc,char** argv){
             require(drive->read_entry(*entry,0,original)==original.size(),"Short LoadExec module read");
             require(module_digest(original)==fields[5],"The disc module differs from the prepared game");
             std::vector<std::uint8_t>().swap(original);
-            psprecomp::Runtime runtime;
+            psprecomp::Runtime runtime(profile.ram_size,profile.edram_size);
             const auto image=psprecomp::Elf32Image::from_file(artifact.image);
             runtime.memory().enable_data_cache();
-            Kernel kernel(runtime,image,artifact.base);
+            Kernel kernel(runtime,image,artifact.base,profile);
             kernel.game_info_seed=request.game_info;
             const auto flash=std::filesystem::canonical(initial_artifacts[std::stoul(std::filesystem::path(argv[2]).string())-1].image).parent_path().parent_path().parent_path();
             const auto state=std::filesystem::path(argv[3]);
@@ -285,7 +286,7 @@ int main(int argc,char** argv){
             const auto main=modules.load(artifact,true);
             // Game-mode pspbtcnf entries (mode bit 0x2) with original code here: the registry and the impose
             // driver, which owns the HOME screen (flash0:/kd/resource/impose.rsc). They start before the game.
-            const auto bound=bind_firmware_aliases(kernel,flash,"_01g");
+            const auto bound=bind_firmware_aliases(kernel,flash,"_"+std::string(profile.generation));
             // A12/A16: with a registered savedata reference the game's savedata requests run the original utility
             // (game-mode pspbtcnf loads it before impose), which loads chnnlsv, PAF and the dialog itself; the
             // game's other sceUtility imports stay on HLE. Without it the HLE refuses the firmware dialogs explicitly.
@@ -294,9 +295,9 @@ int main(int argc,char** argv){
 #else
             const bool savedata_firmware=false;  // the reference exchange (verified_exchange.hpp) is a Windows adapter
 #endif
-            std::vector<const char*> game_mode{"registry.prx"};
+            std::vector<std::string> game_mode{"registry.prx"};
             if(savedata_firmware)game_mode.push_back("utility.prx");
-            game_mode.push_back("impose_01g.prx");
+            game_mode.push_back("impose_"+std::string(profile.generation)+".prx");
             if(savedata_firmware){
                 modules.main_hle_libraries.insert("sceUtility");
                 // utility+0x5D74..+0x644C: the system parameters come from the registry the user edits in the XMB.
@@ -327,7 +328,7 @@ int main(int argc,char** argv){
                 modules.bind_firmware(services,devices,std::move(files),disc_digest,std::move(exchange));
             }
             std::vector<unsigned> firmware;
-            for(const auto* name:game_mode){
+            for(const auto& name:game_mode){
                 const auto found=std::find_if(initial_artifacts.begin(),initial_artifacts.end(),[&](const AotArtifact& a){return a.image.filename()==name;});
                 require(found!=initial_artifacts.end(),"Game-mode firmware module missing from the prepared set");
                 firmware.push_back(modules.load(*found));
@@ -450,7 +451,7 @@ int main(int argc,char** argv){
         };
         auto vsh_generation=[&]()->int{
         auto artifacts=initial_artifacts;
-        psprecomp::Runtime runtime;
+        psprecomp::Runtime runtime(profile.ram_size,profile.edram_size);
         auto game=guest.empty()?psprecomp::Elf32Image::from_bytes(fixture_elf()):psprecomp::Elf32Image::from_file(guest);
         if(guest.empty())game.load_into(runtime.memory());
         else{
@@ -459,7 +460,7 @@ int main(int argc,char** argv){
             std::cout<<"Guest ELF mapped without executing game code\n";
         }
         runtime.memory().enable_data_cache();
-        Kernel kernel(runtime,game,base);
+        Kernel kernel(runtime,game,base,profile,vsh);
         kernel.game_info_seed=std::exchange(carried_game_info,{});
         std::optional<Content>& disc=drive;
         // scripts/psp.py --umd: an original game disc in the drive at power on, read in place.
@@ -512,13 +513,17 @@ int main(int argc,char** argv){
                 flash_files.emplace("flash0:/"+path.generic_string(),a);
             }
             const auto state=std::filesystem::path(argv[3]);
-            // Empty disposable storage, or a console state from an earlier boot (its flash1, ms0 and the
+            // Empty disposable storage, or a console state from an earlier boot (its flash1, ms0, ef0 and the
             // IdStorage the user imported for this console).
             require(std::filesystem::is_directory(state),"Expected console storage");
-            for(const auto& entry:std::filesystem::directory_iterator(state))
-                require(entry.is_directory()&&(entry.path().filename()=="flash1"||entry.path().filename()=="ms0"||
-                        entry.path().filename()=="idstorage")||entry.is_regular_file()&&entry.path().filename()=="console.json",
-                        "Unexpected console state entry");
+            for(const auto& entry:std::filesystem::directory_iterator(state)){
+                // A formatted volume's previous contents stay beside it under a name of their own.
+                auto name=entry.path().filename().string();
+                if(const auto kept=name.find(".before-format-");kept!=name.npos&&entry.is_directory())name.resize(kept);
+                const bool internal=kernel.profile.internal_storage;
+                require(entry.is_directory()?name=="flash1"||name=="ms0"||name=="idstorage"||(internal&&name=="ef0"):
+                        entry.is_regular_file()&&(name=="console.json"||(internal&&name=="hibernation.bin")),"Unexpected console state entry");
+            }
             std::filesystem::create_directory(state/"flash1");
             storage.emplace(kernel,disc?&*disc:nullptr,state/"ms0");
             storage->mount_flash(flash);
@@ -555,7 +560,7 @@ int main(int argc,char** argv){
             services.boot_resident(0x300);services.boot_resident(0x302);
         }
         AudioServices audio(kernel);
-        if(!host_window)host_window.emplace();
+        if(!host_window)host_window.emplace(profile.title);
         HostWindow& window=*host_window;
         ControllerServices controller(kernel,window);
         DisplayServices display(kernel,window);
@@ -598,7 +603,7 @@ int main(int argc,char** argv){
             runtime.invoke_import("SysMemUserForUser",0x2A3E5280,cpu);
             return cpu.gpr[2];
         };
-        const bool user_visible=pc>=0x08400000;
+        const bool user_visible=!kernel.kernel_address(pc);
         require(query()==(user_visible?0:0x800200d3u),"Incorrect PRX memory visibility");
         const auto block=user_visible?runtime.memory().load32(output):0;
         reject([&]{modules.load(artifacts.front());});
@@ -609,7 +614,7 @@ int main(int argc,char** argv){
         runtime.memory().store32(pc,0);
         std::function<void()> reference;
         if(vsh){
-            const auto bound=bind_firmware_aliases(kernel,flash,"_01g");
+            const auto bound=bind_firmware_aliases(kernel,flash,"_"+std::string(profile.generation));
             std::cout<<"Firmware driver aliases="<<bound.aliases<<" constant exports="<<bound.constants<<std::endl;
             modules.bind_firmware(services,devices,flash_files);
             artifacts.resize(boot_count);
@@ -676,10 +681,10 @@ int main(int argc,char** argv){
             require(runtime.function_count()==before,"Plugin left dispatch entries");
         }
         const auto missing=modules.unresolved();
-        std::map<std::string,unsigned> counts;
-        for(const auto& [lib,nid]:missing)++counts[lib];
+        std::map<std::string,std::string> names;
+        for(const auto& [lib,nid]:missing)names[lib]+=' '+psprecomp::hex32(nid).substr(2);
         std::cout<<"Resident PRXs="<<ids.size()<<" linked stubs="<<links<<" unbound NIDs="<<missing.size()<<"\n";
-        for(const auto& [name,count]:counts)std::cout<<name<<" unbound="<<count<<"\n";
+        for(const auto& [name,nids]:names)std::cout<<name<<" unbound="<<nids.size()/9<<nids<<"\n";
         if(start){
             // Isolated diagnostic thread, using the same options as Kernel::boot.
             const auto count=std::stoul(std::filesystem::path(argv[2]).string());
@@ -946,9 +951,9 @@ int main(int argc,char** argv){
                 // prepare-prx: the game's library registers as a main module over its own image, then retires.
                 const auto fields=game_fields();
                 const AotArtifact artifact{fields[0],fields[1],fields[2],fields[3],static_cast<unsigned>(std::stoul(fields[4],nullptr,0))};
-                psprecomp::Runtime runtime;
+                psprecomp::Runtime runtime(profile.ram_size,profile.edram_size);
                 const auto image=psprecomp::Elf32Image::from_file(artifact.image);
-                Kernel kernel(runtime,image,artifact.base);
+                Kernel kernel(runtime,image,artifact.base,profile);
                 const auto initial=runtime.function_count();
                 {
                     AotModules modules(kernel);

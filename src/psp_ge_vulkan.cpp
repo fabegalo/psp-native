@@ -183,6 +183,7 @@ bool GeServices::compute_batch(std::vector<RasterJob>& jobs,RasterCounters& coun
     const auto& first=draws[geometry_first_].state->registers;
     auto* color=memory.raw_pointer(framebuffer(first[0x9c],first[0x9d])|0x40000000u,width*y1*4);
     if(!color||reinterpret_cast<std::uintptr_t>(color)!=batch_layout_[0])return false;
+    if(depth&&memory.vram_size()!=0x200000)return false;  // the shader addresses depth through the 2 MiB mirrors
     if(depth&&(depth&0x1fffff)+width*y1*2>0x200000)return false;
     const U area=width*(y1-y0);
     U* data=gpu.upload.mapped;

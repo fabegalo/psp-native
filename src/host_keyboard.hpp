@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <stdexcept>
@@ -25,6 +26,9 @@ struct KeyMap {
     static constexpr std::array<std::string_view,Count> names{"Select","Start","Up","Right","Down","Left","L","R","Triangle","Circle","Cross","Square","AnalogUp","AnalogDown","AnalogLeft","AnalogRight","Home"};
     static constexpr std::array<unsigned,Square+1> buttons{0x1,0x8,0x10,0x20,0x40,0x80,0x100,0x200,0x1000,0x2000,0x4000,0x8000};
     std::array<unsigned,Count> keys{0x10,0x0D,0x26,0x27,0x28,0x25,'Q','W','S','X','Z','A','I','K','J','L',0x1B};
+    // F9 slides the screen of a console that has one, unless the player gave the key to a button.
+    static constexpr unsigned slider=0x78,slider_bit=0x20000000;
+    bool slides(const std::array<bool,256>& held) const {return held[slider]&&std::find(keys.begin(),keys.end(),slider)==keys.end();}
     static KeyMap parse(std::string_view text) {
         KeyMap map;std::array<bool,Count> seen{};
         if(!text.empty()&&text.back()==',')throw std::invalid_argument("PSP_NATIVE_KEYMAP ends with a comma");

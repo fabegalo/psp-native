@@ -259,6 +259,8 @@ int main(){try{
         path("ef0:");require(call(0x54F5FB11,{name,0x02425818,result,4,0,0})==0x80020321);
         path("fatms0:");require(call(0x54F5FB11,{name,0x0240d81e,0,0,0,0})==0);m.store32(data,7);
         require(call(0x54F5FB11,{name,0x02425823,0,0,data,4})==0&&m.load32(data)==1&&call(0x54F5FB11,{name,0x02425823,0,0,0,4})==0x80010016);
+        m.store32(data,7);
+        require(call(0x54F5FB11,{name,0x02425824,0,0,data,4})==0&&m.load32(data)==0&&call(0x54F5FB11,{name,0x02425824,0,0,0,4})==0x80010016);
         {   // 0x02415830 moves a file between directories of the volume and never replaces one.
             const auto stick=root/"ms0"/"MOVE";std::filesystem::create_directories(stick/"A");std::filesystem::create_directories(stick/"B");
             std::ofstream(stick/"A"/"one")<<"1";std::ofstream(stick/"B"/"two")<<"2";
@@ -275,6 +277,7 @@ int main(){try{
         path("msstor0:");
         const auto card=call(0x109F50BC,{name,1,0});require(card<0x80000000);
         for(unsigned at=0;at<100;at+=4)m.store32(data+at,0x55555555);
+        require(call(0x63632449,{card,0x0210D024,0,0,0,0})==0);
         require(call(0x63632449,{card,0x02125803,0,0,data,95})==0x80220183&&call(0x63632449,{card,0x02125803,0,0,data,96})==0);
         require(m.load32(data)==0&&m.load32(data+92)==0&&m.load32(data+96)==0x55555555&&call(0x810C4BC3,{card})==0);
         require(call(0x54F5FB11,{name,0x02125802,0,0,data,4})==0&&m.load32(data)==0);
@@ -394,6 +397,92 @@ int main(){try{
             return path;
         };
         const std::string game="UCUS-00000|0000000000000000|0001|G";
+        for(const auto* profile:{&pspnative::psp_3000,&pspnative::psp_go}){
+            // System Storage: a second volume beside the Memory Stick, only on the PSP Go. Its menu formats the chip,
+            // which keeps the previous files beside the new folder and leaves the Memory Stick alone.
+            const auto console=root/profile->name;const bool go=profile->internal_storage;
+            psprecomp::Runtime runtime(profile->ram_size,profile->edram_size);
+            auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel kernel(runtime,image,0x08804000,*profile);kernel.boot(0x08804000,"test");
+            pspnative::StorageServices storage(kernel,nullptr,console/"ms0");
+            require(std::filesystem::is_directory(console/"ef0")==go);
+            constexpr unsigned name=0x08900000,data=0x08901000;
+            auto call=[&](const char* library,unsigned nid,unsigned b=0,unsigned c=0){
+                auto& cpu=runtime.cpu();cpu.gpr[4]=name;cpu.gpr[5]=b;cpu.gpr[6]=c;runtime.invoke_import(library,nid,cpu);require(!runtime.stopped());return cpu.gpr[2];
+            };
+            auto path=[&](std::string_view text){for(unsigned i=0;i<=text.size();++i)runtime.memory().store8(name+i,static_cast<std::uint8_t>(i<text.size()?text[i]:0));};
+            path("ef0:/PSP");require(call("IoFileMgrForUser",0x06A70004,0777)==(go?0:0x80020321u));
+            path("ef0:/PSP/a.bin");
+            const auto file=call("IoFileMgrForUser",0x109F50BC,0x602,0777);require(go?!(file&0x80000000u):file==0x80020321);
+            if(!go){
+                require(call("IoFileMgrForUser",0xACE946E8,data)==0x80020321);
+                continue;
+            }
+            // The header of the area that keeps a paused game: empty at first, then what was last written.
+            path("eflash0a:__hibernation");
+            for(const unsigned expected:{0u,1600u}){
+                auto& cpu=runtime.cpu();const auto area=call("IoFileMgrForUser",0x109F50BC,3);require(!(area&0x80000000u));
+                runtime.memory().store32(data,0x55555555);
+                cpu.gpr[4]=area;cpu.gpr[5]=data;cpu.gpr[6]=4;runtime.invoke_import("IoFileMgrForUser",0x6A638D83,cpu);
+                require(cpu.gpr[2]==4&&runtime.memory().load32(data)==expected);
+                cpu.gpr[4]=area;cpu.gpr[6]=0;cpu.gpr[7]=0;cpu.gpr[8]=0;runtime.invoke_import("IoFileMgrForUser",0x27EB27B8,cpu);
+                runtime.memory().store32(data,1600);
+                cpu.gpr[4]=area;cpu.gpr[5]=data;cpu.gpr[6]=4;runtime.invoke_import("IoFileMgrForUser",0x42EC03AC,cpu);require(cpu.gpr[2]==4);
+                cpu.gpr[4]=area;runtime.invoke_import("IoFileMgrForUser",0x810C4BC3,cpu);require(cpu.gpr[2]==0);
+            }
+            path("ef0:/PSP/a.bin");
+            {std::ofstream(console/"ms0/kept.bin")<<"kept";}
+            runtime.cpu().gpr[4]=file;runtime.invoke_import("IoFileMgrForUser",0x810C4BC3,runtime.cpu());require(runtime.cpu().gpr[2]==0);
+            require(std::filesystem::is_regular_file(console/"ef0/PSP/a.bin")&&call("IoFileMgrForUser",0xACE946E8,data)==0);
+            for(const auto nid:{0x3991C1A9u,0x5DEB8124u,0xC8537E11u})require(call("sceFatfs_driver",nid)==0);
+            for(const auto nid:{0x8411F4EDu,0x9065E889u,0x8FB8591Du,0x966AB475u})require(call("sceEFlash_driver",nid)==0);
+            require(call("IoFileMgrForUser",0xACE946E8,data)==0x80010002&&std::filesystem::is_empty(console/"ef0"));
+            require(std::filesystem::is_regular_file(console/"ef0.before-format-1/PSP/a.bin")&&std::filesystem::is_regular_file(console/"ms0/kept.bin"));
+        }
+        {
+            // The repair of corrupted settings: with its volumes detached, a new file system on the partition of flash1
+            // empties it and keeps the previous files beside it. The other partitions hold nothing.
+            const auto console=root/"repair";
+            std::filesystem::create_directories(console/"F1/registry");std::filesystem::create_directories(console/"flash1");
+            {std::ofstream(console/"F1/registry/system.dreg")<<"broken";}
+            psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
+            runtime.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel kernel(runtime,image,0x08804000);kernel.boot(0x08804000,"test");
+            pspnative::StorageServices storage(kernel,nullptr,console/"ms0");storage.mount_flash1(console/"F1",console/"flash1");
+            constexpr unsigned name=0x08900000,data=0x08901000;auto& cpu=runtime.cpu();
+            auto call=[&](unsigned nid,std::initializer_list<unsigned> args){
+                unsigned i=4;for(const auto value:args)cpu.gpr[i++]=value;
+                runtime.invoke_import("IoFileMgrForUser",nid,cpu);require(!runtime.stopped());return cpu.gpr[2];
+            };
+            auto path=[&](std::string_view text){for(unsigned i=0;i<=text.size();++i)runtime.memory().store8(name+i,static_cast<std::uint8_t>(i<text.size()?text[i]:0));};
+            path("flash1:");require(call(0x6D08A871,{name})==0);
+            path("flash1:/registry/system.dreg");require(!(call(0x109F50BC,{name,3,0})&0x80000000u));
+            for(const unsigned partition:{2u,1u}){
+                path("lflash0:0,"+std::to_string(partition));
+                const auto device=call(0x109F50BC,{name,0x803,0});require(!(device&0x80000000u));
+                require(call(0x63632449,{device,0x0003D001,0,0,data,68})==0&&runtime.memory().load32(data+24)==1u<<runtime.memory().load32(data+28));
+                require(std::filesystem::exists(console/"flash1/registry/system.dreg"));
+                require(call(0x42EC03AC,{device,data,512})==512&&call(0x42EC03AC,{device,data,512})==512&&call(0x810C4BC3,{device})==0);
+            }
+            require(std::filesystem::is_empty(console/"flash1")&&std::filesystem::exists(console/"flash1.before-format-1/registry/system.dreg"));
+            path("flash1:");require(call(0xB2A628C1,{name,0,0,0,0,0})==0);
+            path("flash1:/registry");require(call(0x06A70004,{name,0777})==0&&std::filesystem::is_directory(console/"flash1/registry"));
+            path("lflash0:0,4");require(call(0x109F50BC,{name,0x803,0})==0x80020321);
+        }
+        for(const auto* profile:{&pspnative::psp_1000,&pspnative::psp_2000}){
+            // The XMB of a console after the PSP-1000 has a flash3 volume, without the file it looks for there.
+            psprecomp::Runtime runtime(profile->ram_size,profile->edram_size);
+            auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());runtime.register_function(0x08804000,&entry,"entry");
+            pspnative::Kernel kernel(runtime,image,0x08804000,*profile);kernel.boot(0x08804000,"test");
+            pspnative::StorageServices storage(kernel,nullptr,root/"ms0");
+            constexpr unsigned name=0x08900000;constexpr std::string_view theme="flash3:/custom_theme.dat";
+            for(unsigned i=0;i<=theme.size();++i)runtime.memory().store8(name+i,static_cast<std::uint8_t>(i<theme.size()?theme[i]:0));
+            for(const auto type:{0x100u,0x200u})for(const auto nid:{0xACE946E8u,0x109F50BCu}){
+                kernel.application_type=type;auto& cpu=runtime.cpu();cpu.gpr[4]=name;cpu.gpr[5]=nid==0x109F50BC?1:name+64;cpu.gpr[6]=0;
+                runtime.invoke_import("IoFileMgrForUser",nid,cpu);require(!runtime.stopped());
+                require(cpu.gpr[2]==(profile->model&&type==0x100?0x80010002u:0x80020321u));
+            }
+        }
         {
             pspnative::Content disc(region_disc(game,std::pair{std::uint16_t(0x0404),0x8002u}));
             require(pspnative::StorageServices::disc_region_pairs(disc)==pspnative::StorageServices::RegionPairs{{1,0x80000000u},{0xF,0x80000000u}});

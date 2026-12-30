@@ -19,10 +19,9 @@
 namespace pspnative {
 namespace {
 Kernel* active;
-unsigned user_partition_size(const psprecomp::GuestMemory& memory){return memory.size()-0x00800000u;}
 constexpr unsigned no_memory=0x80020190, bad_priority=0x80020193, bad_stack=0x80020194;
 constexpr unsigned bad_thread=0x80020198, bad_sema=0x80020199, bad_event=0x8002019a;
-constexpr unsigned bad_mbx=0x8002019b, bad_fpl=0x8002019d, dormant=0x800201a2;
+constexpr unsigned bad_mbx=0x8002019b, bad_pipe=0x8002019e, bad_fpl=0x8002019d, dormant=0x800201a2;
 constexpr unsigned terminated=0x800201ac;
 constexpr unsigned not_dormant=0x800201a4, wait_timeout=0x800201a8, deleted=0x800201b5;
 constexpr unsigned illegal=0x800200d2;
@@ -108,11 +107,45 @@ void Sha1::block(const std::uint8_t* b){
 }
 }
 
-Kernel::Kernel(psprecomp::Runtime& runtime,const psprecomp::Elf32Image& image,unsigned base)
-    : machine(runtime),memory(runtime.memory()) {
+const HardwareProfile& selected_profile(){
+    const auto* name=std::getenv("PSP_NATIVE_MODEL");
+    if(!name)return psp_1000;
+    for(const auto* profile:{&psp_1000,&psp_2000,&psp_3000,&psp_go,&psp_street})if(profile->name==name)return *profile;
+    throw psprecomp::Error("Unsupported PSP_NATIVE_MODEL: "+std::string(name));
+}
+Kernel::Partition Kernel::partition(unsigned id) const {
+    if(large_vsh){
+        if(id==1)return {1,0x08000000,0x00800000};
+        if(id==2)return {2,0x08800000,0x03000000};
+        if(id==5)return {5,0x0B800000,0x00800000};
+        return {};
+    }
+    if(id==1)return {1,0x08000000,0x00400000};
+    if(id==5)return {5,0x08400000,0x00400000};
+    if(id==2)return {2,0x08800000,0x01800000};
+    if(profile.ram_size>0x02000000){
+        if(id==9)return {9,0x0A000000,0x01800000};
+        if(id==8||id==12)return {8,0x0B800000,0x00400000};
+    }
+    return {};
+}
+unsigned Kernel::partition_at(unsigned address) const {
+    for(const auto id:{1u,5u,2u,9u,8u})if(const auto part=partition(id);address-part.base<part.size)return id;
+    return 0;
+}
+unsigned Kernel::partition_error(unsigned id) const {
+    if(id==2||(id==5&&volatile_locked))return 0;
+    const auto part=partition(id);
+    if(part.size&&id!=5&&kernel_address(machine.cpu().pc))return 0;
+    return id==3||id==4||(part.size&&id!=5)?0x800200d1u:illegal;
+}
+Kernel::Kernel(psprecomp::Runtime& runtime,const psprecomp::Elf32Image& image,unsigned base,const HardwareProfile& hardware,bool vsh)
+    : machine(runtime),memory(runtime.memory()),profile(hardware),large_vsh(vsh&&hardware.ram_size>0x02000000) {
     if(active) throw psprecomp::Error("Only one console kernel may own the session");
+    if(memory.size()!=profile.ram_size||memory.vram_bytes().size()!=profile.edram_size)
+        throw psprecomp::Error("The machine's memory differs from its hardware profile");
     trace_all_hle=std::getenv("PSP_NATIVE_TRACE_ALL_HLE")!=nullptr;
-    free_[0x08800000]=user_partition_size(memory);
+    free_[partition(2).base]=partition(2).size;
     for(std::size_t i=0;i<image.segments().size();++i) {
         const auto& segment=image.segments()[i];
         if(segment.type==1 && segment.memory_size) reserve(image.segment_runtime_address(i,base),segment.memory_size);
@@ -264,7 +297,7 @@ std::vector<std::uint8_t> Kernel::vsh_parameter_block(std::vector<std::uint8_t> 
 }
 
 unsigned Kernel::allocate(unsigned size,unsigned alignment,bool high) {
-    if(!size || alignment<4 || (alignment&(alignment-1)) || size>memory.size()-255) return 0;
+    if(!size || alignment<4 || (alignment&(alignment-1)) || size>partition(2).size) return 0;
     size=align_up(size,256);
     unsigned selected=0;
     for(const auto& [base,length]:free_) {
@@ -278,7 +311,7 @@ unsigned Kernel::allocate(unsigned size,unsigned alignment,bool high) {
 }
 void Kernel::release(unsigned address,unsigned size) {
     size=align_up(size,256);
-    if(address<0x08800000){
+    if(partition_at(address)!=2){
         for(auto it=prx_blocks_.begin();it!=prx_blocks_.end();++it){
             if(it->second!=std::pair(address,size))continue;
             memory.dcache_range(address,size,false,true);
@@ -296,10 +329,10 @@ void Kernel::release(unsigned address,unsigned size) {
     free_[address]=size;
 }
 unsigned Kernel::allocate_firmware(unsigned part,unsigned size,unsigned alignment,bool high){
-    if((part!=1&&part!=5)||!size||size>0x400000||alignment>0x400000)return 0;
+    const auto range=partition(part);
+    if(range.id==2||!size||size>range.size||alignment>range.size)return 0;
     size=align_up(size,256);
-    unsigned low=part==5?0x08400000:0x08000000;
-    unsigned top=low+0x400000;
+    unsigned low=range.base,top=low+range.size;
     while(top>=low+size){
         const auto candidate=high?((top-size)&~(alignment-1)):align_up(low,alignment);
         if(candidate<low||candidate+size>top)return 0;
@@ -340,7 +373,7 @@ std::string& Kernel::working_directory() {return threads_.at(current_).working_d
 unsigned Kernel::object_type(unsigned id) const {
     const auto timer=timers_.find(id);
     return threads_.contains(id)?1:semaphores_.contains(id)?2:events_.contains(id)?3:mailboxes_.contains(id)?4:vpls_.contains(id)?5:
-           pools_.contains(id)?6:callbacks_.contains(id)?8:timer!=timers_.end()?timer->second.alarm?10:11:
+           pools_.contains(id)?6:pipes_.contains(id)?7:callbacks_.contains(id)?8:timer!=timers_.end()?timer->second.alarm?10:11:
            mutexes_.contains(id)?12:lwmutexes_.contains(id)?13:0;
 }
 unsigned Kernel::current_priority() const {return threads_.at(current_).priority;}
@@ -391,6 +424,13 @@ std::string Kernel::thread_summary() const {
     return out;
 }
 bool Kernel::call_done(unsigned uid) const {const auto it=threads_.find(uid);return it!=threads_.end()&&it->second.state==State::Dead;}
+std::vector<std::pair<unsigned,unsigned>> Kernel::system_event_handlers(unsigned event) const {
+    const unsigned types=event<0x10000?0xff00:0xff0000;
+    std::vector<std::pair<unsigned,unsigned>> found;
+    for(const auto area:system_events_)
+        if(memory.load32(area+8)&types)found.emplace_back(memory.load32(area+12),memory.load32(area+16));
+    return found;
+}
 std::optional<int> Kernel::collect_call(unsigned uid){
     auto& t=threads_.at(uid);
     if(t.state!=State::Dead)return {};
@@ -461,6 +501,17 @@ void Kernel::update_waiters() {
         if(!address)break;
         memory.store32(best->out,address);wake(*best,0);
     }
+    // Waiters are served by the opposite call; this resumes those that ran a callback meanwhile.
+    for(auto& [id,pipe]:pipes_)for(const bool receiving:{true,false}) {
+        unsigned uid=0;
+        while(auto* t=pipe_waiter(id,pipe,receiving,&uid)) {
+            const bool whole=!(t->mode&1);
+            const auto moved=pipe_transfer(id,pipe,receiving,t->out,t->count,whole);
+            if(moved&&t->moved_to)memory.store32(t->moved_to,memory.load32(t->moved_to)+moved);
+            if(whole?t->count!=0:!moved){if(moved)pipe.started=uid;break;}
+            wake(*t,0);
+        }
+    }
     for(auto& [id,mutex]:mutexes_){
         if(mutex.owner&&(!threads_.contains(mutex.owner)||threads_.at(mutex.owner).state==State::Dead)){mutex.owner=0;mutex.count=0;}
         if(!mutex.owner)grant_mutex(mutex,id);
@@ -514,6 +565,91 @@ void Kernel::allocate_vpl(bool blocking,bool callbacks) {
     if(!blocking){result(no_memory);return;}
     if(arg(3)&&!memory.load32(arg(3))){result(wait_timeout);return;}
     wait(Wait::VarPool,arg(0),size,0,arg(2),arg(3),callbacks);
+}
+// Message pipes, threadman+0x9468 to +0xb16c. Senders queue by priority with attribute 0x100, receivers with 0x1000.
+Kernel::Thread* Kernel::pipe_waiter(unsigned id,const MessagePipe& pipe,bool receiving,unsigned* found) {
+    Thread* best=nullptr;const bool ranked=(pipe.attributes&(receiving?0x1000u:0x100u))!=0;
+    for(auto& [uid,t]:threads_)if(t.state==State::Waiting&&t.wait==Wait::MessagePipe&&t.wait_id==id&&((t.mode&2)!=0)==receiving) {
+        const bool first=uid==pipe.started;
+        if(first||!best||std::pair(ranked?t.priority:0,t.order)<std::pair(ranked?best->priority:0,best->order)){best=&t;if(found)*found=uid;}
+        if(first)break;
+    }
+    return best;
+}
+// Moves what it can between one side (advancing address and left), the waiters of the other side and the ring.
+unsigned Kernel::pipe_transfer(unsigned id,MessagePipe& pipe,bool receiving,unsigned& address,unsigned& left,bool whole) {
+    std::vector<std::uint8_t> bytes;
+    const auto copy=[&](unsigned to,unsigned from,unsigned size){
+        if(!size)return;
+        bytes.resize(size);memory.copy_out(from,bytes);memory.copy_in(to,bytes);
+    };
+    const auto store=[&](unsigned& from,unsigned& size,unsigned n){
+        const auto at=pipe.size?(pipe.read+pipe.used)%pipe.size:0,first=std::min(n,pipe.size-at);
+        copy(pipe.base+at,from,first);copy(pipe.base,from+first,n-first);
+        pipe.used+=n;from+=n;size-=n;
+    };
+    const auto moved=[&](Thread& t,unsigned n){if(n&&t.moved_to)memory.store32(t.moved_to,memory.load32(t.moved_to)+n);};
+    const auto before=left;unsigned uid=0;
+    if(!receiving) {
+        while(left)if(auto* t=pipe_waiter(id,pipe,true,&uid)) {
+            const auto n=std::min(left,t->count);
+            copy(t->out,address,n);address+=n;left-=n;t->out+=n;t->count-=n;moved(*t,n);
+            if((t->mode&1)||!t->count)wake(*t,0);else pipe.started=uid;
+        } else break;
+        const auto n=std::min(left,pipe.size-pipe.used);
+        if(whole?n==left:n!=0)store(address,left,n);
+        return before-left;
+    }
+    if(const auto n=std::min(left,pipe.used)) {
+        const auto first=std::min(n,pipe.size-pipe.read);
+        copy(address,pipe.base+pipe.read,first);copy(address+first,pipe.base,n-first);
+        pipe.read=(pipe.read+n)%pipe.size;pipe.used-=n;address+=n;left-=n;
+    }
+    // Waiting senders hand over the rest and refill the ring.
+    while(auto* t=pipe_waiter(id,pipe,false,&uid)) {
+        const auto had=t->count;const bool part=(t->mode&1)!=0;bool served=left!=0;
+        if(left){const auto n=std::min(left,t->count);copy(address,t->out,n);address+=n;left-=n;t->out+=n;t->count-=n;}
+        const auto n=std::min(t->count,pipe.size-pipe.used);
+        if((part&&n)||n==t->count){store(t->out,t->count,n);served=true;}
+        moved(*t,had-t->count);
+        if(!(part&&served)&&t->count){pipe.started=uid;break;}
+        wake(*t,0);
+    }
+    return before-left;
+}
+void Kernel::use_pipe(bool receiving,bool blocking,bool callbacks) {
+    const auto id=arg(0),size=arg(2),mode=arg(3),moved_to=arg(4),timeout=blocking?arg(5):0;
+    auto address=arg(1),left=size;
+    if((size&&!memory.contains(address,size))||(moved_to&&!memory.contains(moved_to,4))||(timeout&&!memory.contains(timeout,4))){
+        result(0x800200d3);return;
+    }
+    if(mode>1){result(0x80020195);return;}
+    if(blocking&&interrupt_thread_){result(0x80020064);return;}
+    if(blocking&&(!interrupts_enabled||!dispatch_enabled_)){result(0x800201a7);return;}
+    const auto it=pipes_.find(id);if(it==pipes_.end()){result(bad_pipe);return;}
+    auto& pipe=it->second;
+    if(pipe.size&&size>pipe.size){result(0x800201bc);return;}
+    const bool whole=!mode;
+    unsigned uid=0;const auto* ahead=pipe_waiter(id,pipe,receiving,&uid);
+    const bool ranked=(pipe.attributes&(receiving?0x1000u:0x100u))!=0;
+    const bool queued=ahead&&(!ranked||uid==pipe.started||threads_.at(current_).priority>=ahead->priority);
+    if(!blocking) {
+        const auto refused=receiving?0x800201b4u:0x800201b3u;
+        std::uint64_t ready=receiving?pipe.used:pipe.size-pipe.used;
+        for(const auto& [other,t]:threads_)
+            if(t.state==State::Waiting&&t.wait==Wait::MessagePipe&&t.wait_id==id&&((t.mode&2)!=0)!=receiving)ready+=t.count;
+        if(queued||(whole&&ready<size)){result(refused);return;}
+        const auto moved=pipe_transfer(id,pipe,receiving,address,left,whole);
+        if(moved_to)memory.store32(moved_to,moved);
+        result((whole?left!=0:!moved)?refused:0);return;
+    }
+    const bool held=queued||(callbacks&&has_pending_callback());
+    const auto moved=held?0:pipe_transfer(id,pipe,receiving,address,left,whole);
+    if(moved_to)memory.store32(moved_to,moved);
+    if(!held&&(whole?!left:moved!=0)){result(0);return;}
+    if(moved)pipe.started=current_;
+    threads_.at(current_).moved_to=moved_to;
+    wait(Wait::MessagePipe,id,left,mode|(receiving?2u:0u),address,timeout,callbacks);
 }
 bool Kernel::grant_mutex(Mutex& mutex,unsigned id) {
     Thread* best=nullptr;unsigned best_id=0;
@@ -618,6 +754,10 @@ void Kernel::schedule(bool rotate) {
         // A suspended thread is blocked, not finished: interrupts and devices may still resume it.
         if(std::none_of(threads_.begin(),threads_.end(),[](const auto& item){return item.second.state==State::Waiting||item.second.state==State::Suspended;})) {machine.stop("All PSP threads exited");return;}
         if(machine.stopped()) return;
+        // The PSP's kernel, its idle thread and interrupts share the 16 KiB data cache and push out lines the application
+        // left dirty; this one runs on the host and touches none. Write them back whenever every thread sleeps: GTA: Vice
+        // City Stories queues a GE list built three frames earlier and never written back.
+        memory.dcache_all(true,false);
         // No guest thread can execute while all are blocked; devices and timers remain live.
         // Queued host device work (GE commands) continues without yielding a host timer slice.
         if(!host_busy){
@@ -671,11 +811,13 @@ void Kernel::trampoline(psprecomp::Runtime&,psprecomp::AllegrexContext& cpu) {
         const auto result=cpu.gpr[2];auto frame=std::move(t.returns.back());t.returns.pop_back();cpu=frame.cpu;
         psprecomp::set_runtime_thread_identity(-1,"callback-return");psprecomp::set_runtime_thread_identity(active->current_,t.name);
         if(frame.finish)frame.finish(result);
-        if(frame.wait){auto& wait=*frame.wait;t.cpu=cpu;t.state=State::Waiting;t.wait=wait.type;t.wait_id=wait.id;t.count=wait.count;t.mode=wait.mode;t.out=wait.out;t.timeout=wait.timeout;t.due=wait.due;t.callbacks=wait.callbacks;t.poll=std::move(wait.poll);active->tick();}
+        if(frame.wait){auto& wait=*frame.wait;t.cpu=cpu;t.state=State::Waiting;t.wait=wait.type;t.wait_id=wait.id;t.count=wait.count;t.mode=wait.mode;t.out=wait.out;t.timeout=wait.timeout;t.due=wait.due;t.callbacks=wait.callbacks;t.poll=std::move(wait.poll);t.moved_to=wait.moved_to;active->tick();}
     } else active->exit_thread(static_cast<int>(cpu.gpr[2]));
 }
 void Kernel::dispatch_tick(psprecomp::Runtime&,psprecomp::AllegrexContext&) {
-    if(!active) return;
+    // Native frames still unwinding after a stop reach this too: the thread that asked for a module or a reboot
+    // stays current until the request is answered, or another one would receive its result.
+    if(!active||active->machine.stopped()) return;
     // Guest-only stretches observe host devices at most every 50 us; kernel calls still tick immediately.
     const auto now=std::chrono::steady_clock::now();
     if(now<active->next_observation_) return;
@@ -686,7 +828,7 @@ void Kernel::invoke(unsigned entry,unsigned a0,unsigned a1,unsigned a2,std::func
     if(!machine.has_function(entry)) {machine.stop("Unprepared callback "+psprecomp::hex32(entry));return;}
     auto& t=threads_.at(current_);std::optional<WaitState> wait;
     const bool waiting=t.state==State::Waiting;
-    if(waiting){machine.cpu()=t.cpu;wait=WaitState{t.wait,t.wait_id,t.count,t.mode,t.out,t.timeout,t.due,t.callbacks,std::move(t.poll)};t.wait=Wait::None;t.due=0;t.timeout=0;t.callbacks=false;}
+    if(waiting){machine.cpu()=t.cpu;wait=WaitState{t.wait,t.wait_id,t.count,t.mode,t.out,t.timeout,t.due,t.callbacks,std::move(t.poll),t.moved_to};t.wait=Wait::None;t.due=0;t.timeout=0;t.callbacks=false;}
     t.returns.push_back({machine.cpu(),std::move(wait),std::move(finish)});
     auto& cpu=machine.cpu();cpu.gpr[4]=a0;cpu.gpr[5]=a1;cpu.gpr[6]=a2;cpu.gpr[31]=callback_return_pc_;cpu.pc=entry;
     psprecomp::set_runtime_thread_identity(-1,"callback-entry");psprecomp::set_runtime_thread_identity(current_,t.name);
@@ -715,7 +857,7 @@ void Kernel::waiting_callback(unsigned id,Thread& t) {
     if(t.suspended)return;  // callbacks run only once the thread is dispatched again
     for(auto& [callback,cb]:callbacks_)if(cb.owner==id&&cb.count) {
         if(!machine.has_function(cb.entry)){machine.stop("Unprepared callback "+psprecomp::hex32(cb.entry));return;}
-        WaitState wait{t.wait,t.wait_id,t.count,t.mode,t.out,t.timeout,t.due,t.callbacks,std::move(t.poll)};
+        WaitState wait{t.wait,t.wait_id,t.count,t.mode,t.out,t.timeout,t.due,t.callbacks,std::move(t.poll),t.moved_to};
         t.returns.push_back({t.cpu,std::move(wait),{}});
         t.wait=Wait::None;t.due=0;t.timeout=0;t.callbacks=false;
         t.cpu.gpr[4]=cb.count;t.cpu.gpr[5]=cb.notify_arg;t.cpu.gpr[6]=cb.argument;t.cpu.gpr[31]=callback_return_pc_;t.cpu.pc=cb.entry;cb.count=0;
@@ -753,7 +895,13 @@ void Kernel::register_services() {
     sm(0xF77D77CB,"sceKernelSetCompilerVersion",[this]{compiler_version=arg(0);result(0);});
     sm(0x3FC9AE6A,"sceKernelDevkitVersion",[this]{result(0x06060110);});
     sm(0xA291F107,"sceKernelMaxFreeMemSize",[this]{unsigned maximum=0;for(auto [base,size]:free_) maximum=std::max(maximum,size);result(maximum);});
-    sm(0xACBD88CA,"sceKernelTotalMemSize",[this]{result(user_partition_size(memory));});
+    sm(0xACBD88CA,"sceKernelTotalMemSize",[this]{result(partition(2).size);});
+    // sysmem+0x43A0: any partition's size; impose places its data in partition 8 where the console has one.
+    bind("SysMemForKernel",0x53D50AC2,"SysMemForKernel_53D50AC2",[this]{
+        const auto id=arg(0);
+        if(id==1||id==3||id==4)throw psprecomp::Error("The sizes of the kernel's own partitions are not modelled");
+        const auto part=partition(id);result(part.size?part.size:0x800200d6u);
+    });
     sm(0xF919F628,"sceKernelTotalFreeMemSize",[this]{unsigned total=0;for(auto [base,size]:free_) total+=size;result(total);});
     sm(0x237DBD4F,"sceKernelAllocPartitionMemory",[this]{
         if(arg(0)!=2) {result(0x800200d6);return;}
@@ -768,7 +916,8 @@ void Kernel::register_services() {
         const auto address=arg(0),partition=arg(1),block=arg(2);
         if((address|partition|block)&0x80000000u){result(0x800200d1);return;}
         const auto pc=memory.canonical(address);
-        if(pc<0x08400000||pc-0x08000000>=memory.size()||
+        const auto part=partition_at(pc);
+        if((part!=5&&part!=2)||
            (partition&&!memory.contains(partition,4))||(block&&!memory.contains(block,4))){
             result(0x800200d3);return;
         }
@@ -779,7 +928,7 @@ void Kernel::register_services() {
             if(!id){result(0x800200cb);return;}
             memory.store32(block,id);
         }
-        if(partition)memory.store32(partition,pc<0x08800000?5:2);
+        if(partition)memory.store32(partition,part);
         result(0);
     });
     sm(0x9D9A5BA1,"sceKernelGetBlockHeadAddr",[this]{
@@ -892,7 +1041,7 @@ void Kernel::register_services() {
         auto attributes=arg(4);
         // threadman+0x12DE0: user callers lose bits 27-31; 0x00800000 asks for a plain
         // user thread, otherwise the creator's privilege level (VSH, APP, ...) is inherited.
-        if(memory.canonical(machine.cpu().pc)>=0x08800000u){
+        if(!kernel_address(machine.cpu().pc)){
             attributes&=0x07ffffffu;
             if(attributes&0x00800000u)attributes=(attributes&~0x00800000u)|0x80000000u;
             else attributes|=threads_.at(current_).attributes&0xf0000000u;
@@ -907,8 +1056,7 @@ void Kernel::register_services() {
                 part=memory.load32(option+4);if(!part)part=2;
             }
         }
-        const bool kernel_caller=memory.canonical(machine.cpu().pc)<0x08800000u;
-        if(part!=2&&!(part==5&&volatile_locked)&&!(part==1&&kernel_caller)){result(part==1||part==3||part==4?0x800200d1:illegal);return;}
+        if(const auto error=partition_error(part)){result(error);return;}
         result(new_thread(object_name(arg(0)),arg(1),arg(2),arg(3),attributes,part));
     });
     // threadman+0x152C0: runs entry(argument) on a fresh partition-1 stack and returns
@@ -917,8 +1065,8 @@ void Kernel::register_services() {
     bind("ThreadManForKernel",0xBC31C1B9,"sceKernelExtendKernelStack",[this]{
         const auto size=arg(0),entry=arg(1),argument=arg(2);
         if(interrupt_thread_){result(0x80020064);return;}
-        if(memory.canonical(machine.cpu().pc)>=0x08800000u){result(0x800200d1);return;}
-        if(memory.canonical(entry)>=0x08800000u){result(0x800200d3);return;}
+        if(!kernel_address(machine.cpu().pc)){result(0x800200d1);return;}
+        if(!kernel_address(entry)){result(0x800200d3);return;}
         if(size<0x200){result(0x80020194);return;}
         const auto bytes=align_up(size,256);
         const auto block=allocate_firmware(1,bytes,256,true);
@@ -1189,6 +1337,9 @@ void Kernel::register_services() {
     bind("Kernel_Library",0x1839852A,"sceKernelMemcpy",copy_memory);
     bind("SysclibForKernel",0xAB7592FF,"memcpy",copy_memory);
     bind("SysMemForKernel",0x181065AB,"SysMemForKernel_181065AB",copy_memory);
+    // sysclib's bcopy takes the source first; bzero has no value argument.
+    bind("SysclibForKernel",0x097049BD,"bcopy",[this,copy_memory]{std::swap(machine.cpu().gpr[4],machine.cpu().gpr[5]);copy_memory();});
+    bind("SysclibForKernel",0x86FEFCE9,"bzero",[this,fill_memory]{machine.cpu().gpr[6]=arg(1);machine.cpu().gpr[5]=0;fill_memory();});
     tm(0x17C1684E,"sceKernelReferThreadStatus",[this]{
         const auto it=threads_.find(arg(0)?arg(0):current_);
         if(it==threads_.end()){result(bad_thread);return;}
@@ -1421,12 +1572,55 @@ void Kernel::register_services() {
     tm(0xE9B3061E,"sceKernelSendMbx",[this]{auto it=mailboxes_.find(arg(0));if(it==mailboxes_.end()){result(bad_mbx);return;}it->second.messages.push_back(arg(1));result(0);});
     tm(0x18260574,"sceKernelReceiveMbx",[this]{auto it=mailboxes_.find(arg(0));if(it==mailboxes_.end()){result(bad_mbx);return;}if(it->second.messages.empty())wait(Wait::Mailbox,arg(0),0,0,arg(1),arg(2),false);else{memory.store32(arg(1),it->second.messages.front());it->second.messages.pop_front();result(0);}});
     tm(0x0D81716A,"sceKernelPollMbx",[this]{auto it=mailboxes_.find(arg(0));if(it==mailboxes_.end()){result(bad_mbx);return;}if(it->second.messages.empty()){result(0x800201b2);return;}memory.store32(arg(1),it->second.messages.front());it->second.messages.pop_front();result(0);});
+    tm(0x7C0DC2A0,"sceKernelCreateMsgPipe",[this]{
+        const auto part=arg(1),size=arg(3);
+        if(interrupt_thread_){result(0x80020064);return;}
+        if(!arg(0)){result(0x80020001);return;}
+        if(arg(2)&~0x51ffu){result(bad_attr);return;}
+        if(const auto error=partition_error(part)){result(error);return;}
+        const bool high=(arg(2)&0x4000)!=0;
+        const auto base=!size?0:part==2?allocate(size,256,high):allocate_firmware(part,size,256,high);
+        if(size&&!base){result(no_memory);return;}
+        const auto id=next_id_++;pipes_[id]={object_name(arg(0)),base,size,arg(2)};result(id);
+    });
+    tm(0xF0B7DA1C,"sceKernelDeleteMsgPipe",[this]{
+        const auto id=arg(0);auto it=pipes_.find(id);if(it==pipes_.end()){result(bad_pipe);return;}
+        if(it->second.size)release(it->second.base,it->second.size);
+        pipes_.erase(it);
+        for(auto& [uid,t]:threads_)if(t.state==State::Waiting&&t.wait==Wait::MessagePipe&&t.wait_id==id)wake(t,deleted);result(0);
+    });
+    tm(0x876DBFAD,"sceKernelSendMsgPipe",[this]{use_pipe(false,true,false);});
+    tm(0x7C41F2C2,"sceKernelSendMsgPipeCB",[this]{use_pipe(false,true,true);});
+    tm(0x884C9F90,"sceKernelTrySendMsgPipe",[this]{use_pipe(false,false,false);});
+    tm(0x74829B76,"sceKernelReceiveMsgPipe",[this]{use_pipe(true,true,false);});
+    tm(0xFBFA697D,"sceKernelReceiveMsgPipeCB",[this]{use_pipe(true,true,true);});
+    tm(0xDF52098F,"sceKernelTryReceiveMsgPipe",[this]{use_pipe(true,false,false);});
+    tm(0x349B864D,"sceKernelCancelMsgPipe",[this]{
+        const auto senders=arg(1),receivers=arg(2);
+        if((senders&&!memory.contains(senders,4))||(receivers&&!memory.contains(receivers,4))){result(0x800200d3);return;}
+        const auto it=pipes_.find(arg(0));if(it==pipes_.end()){result(bad_pipe);return;}
+        unsigned woken[2]{};
+        for(auto& [uid,t]:threads_)if(t.state==State::Waiting&&t.wait==Wait::MessagePipe&&t.wait_id==arg(0)){++woken[(t.mode&2)!=0];wake(t,wait_cancel);}
+        if(senders)memory.store32(senders,woken[0]);
+        if(receivers)memory.store32(receivers,woken[1]);
+        it->second.read=it->second.used=0;result(0);
+    });
+    tm(0x33BE4024,"sceKernelReferMsgPipeStatus",[this]{
+        const auto id=arg(0),out=arg(1);
+        if(!memory.contains(out,56)){result(0x800200d3);return;}
+        const auto it=pipes_.find(id);if(it==pipes_.end()){result(bad_pipe);return;}
+        std::array<unsigned,14> info{};const auto size=std::min<unsigned>(memory.load32(out),sizeof(info));const auto& pipe=it->second;
+        info[0]=sizeof(info);std::memcpy(info.data()+1,pipe.name.data(),std::min<std::size_t>(31,pipe.name.size()));
+        info[9]=pipe.attributes;info[10]=pipe.size;info[11]=pipe.size-pipe.used;
+        for(const auto& [uid,t]:threads_)if(t.state==State::Waiting&&t.wait==Wait::MessagePipe&&t.wait_id==id)++info[(t.mode&2)?13:12];
+        if(size)memory.copy_in(out,{reinterpret_cast<const std::uint8_t*>(info.data()),size});
+        result(0);
+    });
     tm(0x56C039B5,"sceKernelCreateVpl",[this]{
         if(!arg(0)){result(0x80020001);return;}
         const auto part=arg(1);
         // Kernel partition pools are available to callers executing in kernel memory.
-        const bool kernel_caller=memory.canonical(machine.cpu().pc)<0x08800000u;
-        if(part!=2&&!(part==5&&volatile_locked)&&!(part==1&&kernel_caller)){result(part==1||part==3||part==4?0x800200d1:illegal);return;}
+        if(const auto error=partition_error(part)){result(error);return;}
         if(arg(2)&~0x43ffu){result(bad_attr);return;}
         const auto size=static_cast<unsigned>(align_up(arg(3),8));
         if(!arg(3)||size<arg(3)){result(bad_memsize);return;}
@@ -1518,8 +1712,8 @@ void Kernel::register_services() {
     });
     tm(0xC07BB470,"sceKernelCreateFpl",[this]{
         if(!arg(0)){result(no_memory);return;}
-        const bool kernel_caller=memory.canonical(machine.cpu().pc)<0x08800000u;
-        if(arg(1)!=2&&!(arg(1)==5&&volatile_locked)&&!(arg(1)==1&&kernel_caller)){if(arg(1)==6){machine.stop("FPL partition 6 requires its original shared-memory contract");return;}result(arg(1)==1||arg(1)==3||arg(1)==4?0x800200d1:illegal);return;}
+        if(arg(1)==6){machine.stop("FPL partition 6 requires its original shared-memory contract");return;}
+        if(const auto error=partition_error(arg(1))){result(error);return;}
         if(arg(2)&~0x41ffu){result(0x80020191);return;}
         unsigned alignment=4;
         if(arg(5)) {

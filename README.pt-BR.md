@@ -13,7 +13,7 @@ Execute software do PlayStation Portable no Windows, no Linux e no macOS com rec
 
 ## Compatibilidade
 
-LEGO Batman, GTA: Vice City Stories e Chains of Olympus chegaram ao gameplay pela XMB original no perfil PSP-1000. Os jogos completos ainda aguardam validação. Esses testes foram no Windows x64; o Linux x64 já iniciou a XMB original e reproduziu o vídeo de abertura de LEGO Batman, e Windows ARM64, Linux ARM64 e macOS só passaram pelos testes automáticos. No Linux e no macOS ainda não há suporte ao diálogo original de salvamento nem aos arquivos protegidos do disco. Cada [versão](https://github.com/fabegalo/psp-native/releases) lista o que foi medido.
+LEGO Batman, GTA: Vice City Stories e Chains of Olympus chegaram ao gameplay pela XMB original no perfil PSP-1000. Os perfis PSP-2000, PSP-3000 e PSP Street abrem os menus da própria XMB e já iniciaram LEGO Batman e voltaram dele. O perfil PSP Go abre os menus da sua XMB; sem drive de UMD, não aceita disco, então nenhum jogo começa por eles; quatro jogos de disco rodaram nesse perfil só por uma inicialização de diagnóstico. Os jogos completos ainda aguardam validação. Esses testes foram no Windows x64; o Linux x64 já iniciou a XMB original e reproduziu o vídeo de abertura de LEGO Batman, e Windows ARM64, Linux ARM64 e macOS só passaram pelos testes automáticos. No Linux e no macOS ainda não há suporte ao diálogo original de salvamento nem aos arquivos protegidos do disco. Cada [versão](https://github.com/fabegalo/psp-native/releases) lista o que foi medido.
 
 ## Instalar
 
@@ -64,7 +64,7 @@ limita uma execução medida; `--ge sync`, `--lanes`, `--captures`). `scripts/pa
 monta um pacote de release fora da árvore de código e `scripts/verify_package.py` o
 verifica; veja o [processo de release](docs/testing.md#release-packages).
 
-Em **Console**, adicione a atualização oficial 6.61 do PSP-1000/2000/3000 (`EBOOT.PBP`): a primeira inicialização instala o sistema do PSP a partir dela. Não é preciso ter a flash0 extraída. Na biblioteca, use **Preparar** antes de **Inserir disco**. Selecione **Iniciar PSP** e escolha **Jogo → UMD** no menu original. Retire o disco para ligar o PSP vazio. A preparação exclusiva para início direto não libera a inserção.
+Em **Console**, adicione a atualização oficial 6.61 de todos os modelos menos o PSP Go (`EBOOT.PBP`): a primeira inicialização instala o sistema do PSP a partir dela. O PSP Go tem a sua própria atualização 6.61. Não é preciso ter a flash0 extraída. Na biblioteca, use **Preparar** antes de **Inserir disco**. Selecione **Iniciar PSP** e escolha **Jogo → UMD** no menu original. Retire o disco para ligar o PSP vazio. A preparação exclusiva para início direto não libera a inserção.
 
 Os pacotes desta revisão para Windows, Linux e macOS incluem o [NativeAchievements](https://github.com/fabegalo/native-achievements). Entre em **Configurações → RetroAchievements → Conta** para jogar no modo casual com ISOs originais compatíveis. No Linux, o serviço Secret Service do ambiente gráfico guarda o token. A XMB, os testes com tempo limitado e os comandos automatizados ficam offline. Saia da conta para desativar.
 
@@ -104,10 +104,11 @@ Use somente arquivos que você tem autorização para usar. O projeto não inclu
 | L / R | Q / W | LB / RB |
 | START / SELECT | Enter / Shift | Start / Back |
 | HOME | Esc | Pressione o analógico direito (R3) |
+| Deslizar a tela (PSP Go) | F9 | — |
 
 As teclas podem ser remapeadas em **Controles**; F8 é reservado (liga/desliga as faixas de rasterização).
 
-Os saves ficam no Memory Stick virtual do modelo (`%LOCALAPPDATA%\psp-native\state\psp-1000\ms0`).
+Os saves ficam no Memory Stick virtual do modelo (`%LOCALAPPDATA%\psp-native\state\<modelo>\ms0`).
 **Saves** lista os saves por jogo, exporta uma cópia para uma pasta e importa um save; a
 importação nunca sobrescreve em silêncio e guarda o save anterior em `save-backups`.
 **Sobre** consulta o GitHub em busca de uma release mais nova do canal escolhido e abre a

@@ -12,7 +12,7 @@
 
 namespace pspnative {
 struct HostWindow::State {
-    HWND window{};HostKeyboard keyboard;XInputHome pad_home;KeyMap keymap;unsigned scale{window_scale()};bool home{},close{},raster_toggle{};
+    std::wstring title;HWND window{};HostKeyboard keyboard;XInputHome pad_home;KeyMap keymap;unsigned scale{window_scale()};bool home{},close{},raster_toggle{};
     std::optional<HostAutomation> automation;
     std::optional<ControllerState> automated_input;
     HostAutomation::Clock::time_point next_message_poll{};
@@ -47,7 +47,8 @@ struct HostWindow::State {
         return DefWindowProcW(window,message,key,data);
     }
 };
-HostWindow::HostWindow():state_(std::make_unique<State>()) {
+HostWindow::HostWindow(std::string_view console):state_(std::make_unique<State>()) {
+    state_->title=L"psp-native | "+std::wstring(console.begin(),console.end())+L" native session";
     if(const auto* file=std::getenv("PSP_NATIVE_INPUT_FILE");file&&*file)state_->automation.emplace(std::filesystem::path(file));
     try{if(const auto* text=std::getenv("PSP_NATIVE_KEYMAP"))state_->keymap=KeyMap::parse(text);}
     catch(const std::invalid_argument& error){throw psprecomp::Error(error.what());}
@@ -60,7 +61,7 @@ void HostWindow::show() {
     const auto instance=GetModuleHandleW(nullptr);WNDCLASSW type{};type.lpfnWndProc=&State::procedure;type.hInstance=instance;type.hCursor=LoadCursor(nullptr,IDC_ARROW);type.lpszClassName=L"PspNativeFramebuffer";
     if(!RegisterClassW(&type)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)throw psprecomp::Error("Cannot register framebuffer window");
     RECT size{0,0,LONG(480*state_->scale),LONG(272*state_->scale)};AdjustWindowRect(&size,WS_OVERLAPPEDWINDOW,FALSE);
-    const auto window=CreateWindowExW(0,type.lpszClassName,L"psp-native | PSP-1000 native session",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,size.right-size.left,size.bottom-size.top,nullptr,nullptr,instance,state_.get());
+    const auto window=CreateWindowExW(0,type.lpszClassName,state_->title.c_str(),WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,size.right-size.left,size.bottom-size.top,nullptr,nullptr,instance,state_.get());
     if(!window)throw psprecomp::Error("Cannot create framebuffer window");ShowWindow(window,SW_SHOW);UpdateWindow(window);
 }
 void HostWindow::pump(){
@@ -94,6 +95,7 @@ ControllerState HostWindow::controls() const {
     const auto& map=state_->keymap.keys;
     for(unsigned i=0;i<KeyMap::buttons.size();++i)if(keys[map[i]])result.buttons|=KeyMap::buttons[i];
     if(keys[map[KeyMap::Home]])result.special|=0x10000;
+    if(state_->keymap.slides(keys))result.special|=KeyMap::slider_bit;
     if(state_->get_state){XINPUT_STATE pad{};if(state_->get_state(0,&pad)==ERROR_SUCCESS){
         if(state_->pad_home.sample(pad.Gamepad.wButtons,result))state_->home=true;
         apply_gamepad(pad.Gamepad.wButtons,pad.Gamepad.sThumbLX,pad.Gamepad.sThumbLY,result);

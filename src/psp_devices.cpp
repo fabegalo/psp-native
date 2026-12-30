@@ -3,9 +3,11 @@
 #include "psprecomp/common.hpp"
 #include <chrono>
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <cstring>
 #include <ctime>
+#include <iostream>
 #include <utility>
 #ifdef _WIN32
 #define NOMINMAX
@@ -30,12 +32,37 @@ constexpr SystemKey system_keys[]={
 }
 DriverServices::DriverServices(Kernel& kernel):kernel_(kernel){
     auto hprm=[&](unsigned nid,const char* name,std::function<void()> f){kernel.bind("sceHprm_driver",nid,name,std::move(f));};
-    // hpremote_01g+0x1760 returns the word sceHprmInit stores as the constant 0x31
-    // (state+0x1BC). Other models' variants use different layouts and values.
-    hprm(0x9BDE174B,"sceHprm_driver_9BDE174B",[this]{kernel_.result(0x31);});
+    // hpremote_01g+0x1760 returns the word sceHprmInit stores as the constant 0x31 (state+0x1BC); hpremote_02g
+    // stores 0x131 (+0x60) and adds 0x1000 (+0x7C) for a Tachyon above 0x4FFFFF, which every PSP-2000 has;
+    // hpremote_03g also sets 0x10000 (+0x90).
+    hprm(0x9BDE174B,"sceHprm_driver_9BDE174B",[this]{kernel_.result(kernel_.profile.remote_state);});
     // hpremote_01g+0x1290 reports the attached remote's identity words, or
     // 0x80000025 while no remote has been detected (state+0x1D4 is zero).
     hprm(0x0B83352B,"sceHprm_driver_0B83352B",[this]{kernel_.result(0x80000025);});
+    // hpremote_02g+0x1F88: two bits and a flag that its thread sends to an attached accessory; a negative argument
+    // keeps that part. Without one the driver only stores them and returns the previous byte; hpremote_01g and _11g return 0.
+    hprm(0x301063CC,"sceHprm_driver_301063CC",[this]{
+        if(!kernel_.profile.video_out){kernel_.result(0);return;}
+        const auto old=hprm_output_;const auto bits=kernel_.arg(0),flag=kernel_.arg(1);
+        hprm_output_=std::uint8_t((int(bits)<0?old&3u:bits)|(int(flag)<0?old&4u:flag?4u:0u));kernel_.result(old);
+    });
+    // The rest of the accessory's state while nothing is plugged in. hpremote+0x2360 takes its two pending events,
+    // +0x2340 sets the times it is polled with (hpremote_01g has neither: zeros and success), +0x22A0 names the
+    // video cable syscon reports, read only with a plug present, and +0x1D60 the keys now held on the remote.
+    hprm(0x8C728BB4,"sceHprm_driver_8C728BB4",[this]{
+        for(const auto out:{kernel_.arg(0),kernel_.arg(1)})if(out)kernel_.memory.store32(out,0);
+        kernel_.result(0);
+    });
+    hprm(0xDC895B2B,"sceHprm_driver_DC895B2B",[this]{kernel_.result(0);});
+    if(kernel.profile.model)hprm(0xB2BEADB8,"sceHprm_driver_B2BEADB8",[this]{kernel_.result(0);});
+    // hpremote_05g+0x1940: its second headphone input. The earlier drivers return 0 as well.
+    hprm(0x1C3525DD,"sceHprm_driver_1C3525DD",[this]{kernel_.result(0);});
+    for(const auto* library:{"sceHprm","sceHprm_driver"})
+        kernel.bind(library,0x1910B327,"sceHprmPeekCurrentKey",[this]{
+            const auto out=kernel_.arg(0);
+            if(kernel_.user_level()!=8&&(out&0x80000000u)){kernel_.result(0x80000023);return;}
+            kernel_.memory.store32(out,0);kernel_.result(0);
+        });
     // hpremote_01g+0x16B4 records one accessory-change handler (entry, gp, argument).
     // The host console never attaches or removes an accessory, so it never runs.
     hprm(0x8AEC8EE9,"sceHprm_driver_8AEC8EE9",[this]{kernel_.result(0);});
@@ -59,11 +86,14 @@ DriverServices::DriverServices(Kernel& kernel):kernel_(kernel){
         if(volume>30){kernel_.result(0x80000102);return;}
         codec_volume_=volume;kernel_.result(0);
     });
-    // codec_01g+0xB8C: argument 0 selects attenuation row 0 and reapplies the volume.
+    // codec_01g+0xB8C: argument 0 selects attenuation row 0 and reapplies the volume; codec_02g also takes 1, row 2.
     codec(0xE4456BC3,"sceCodec_driver_E4456BC3",[this]{
-        if(kernel_.arg(0)){kernel_.result(0x80000102);return;}
-        codec_row_=0;kernel_.result(0);
+        const auto output=kernel_.arg(0);
+        if(output>(kernel_.profile.model?1u:0u)){kernel_.result(0x80000102);return;}
+        codec_row_=2*output;kernel_.result(0);
     });
+    // codec_05g+0xE64 turns the amplifier on or off for a cradle, which is never attached; the others return 0.
+    codec(0xE61A4623,"sceCodec_driver_E61A4623",[this]{kernel_.result(kernel_.profile.bluetooth&&kernel_.arg(0)>1?0x80000102:0);});
     codec(0x856E7487,"sceCodecOutputEnable",[this]{
         codec_muted_=!(kernel_.arg(0)|kernel_.arg(1));kernel_.result(0);
     });
@@ -82,6 +112,114 @@ void DeviceServices::bind_init_callbacks(){
 }
 // A game boot (sceKernelLoadExecVSHDisc): init.prx starts the game-mode modules with the same callback lists.
 void DeviceServices::bind_game_boot(){bind_init_callbacks();}
+// bsman.prx over the controller of a console that has one, with its radio usable and nothing in range or paired: each
+// function answers what the firmware's own state gives without a device. A function that would need an answer from a
+// device, or the controller's own address, stays unbound.
+void DeviceServices::bind_bluetooth(){
+    auto host=[&](unsigned nid,const char* name,std::function<void()> f){kernel_.bind("sceUsbHost_driver",nid,name,std::move(f));};
+    host(0x433B2626,"sceUsbHost_driver_433B2626",[this]{kernel_.result(std::exchange(usb_host_,true)?0x80300001:0);});
+    host(0xF29704D3,"sceUsbHost_driver_F29704D3",[this]{kernel_.result(std::exchange(usb_host_,false)?0:0x80300002);});
+    auto radio=[&](unsigned nid,const char* name,std::function<void()> f){kernel_.bind("sceBSMan_driver",nid,name,std::move(f));};
+    radio(0xE7E88A6D,"sceBSMan_driver_E7E88A6D",[this]{bluetooth_on_=true;kernel_.result(0);});
+    radio(0xD2BB25DC,"sceBSMan_driver_D2BB25DC",[this]{bluetooth_on_=false;kernel_.result(0);});
+    // The audio devices' keys: flags of a registration, the current and answering device, and connecting to one.
+    radio(0x2C3D9F25,"sceBSMan_driver_2C3D9F25",[this]{kernel_.result(kernel_.arg(0)-1<8?0:0x802f0101);});
+    for(const auto nid:{0x2F5CA89Du,0x65E4D75Bu})radio(nid,nid==0x2F5CA89D?"sceBSMan_driver_2F5CA89D":"sceBSMan_driver_65E4D75B",[this]{kernel_.result(0);});
+    radio(0x877713AC,"sceBSMan_driver_877713AC",[this]{kernel_.result(0x802f0174);});
+    // Connecting to and leaving a named device: only the check of its number, since none can be registered.
+    for(const auto nid:{0x26C3CAE7u,0x9C5CBF22u})radio(nid,nid==0x26C3CAE7?"sceBSMan_driver_26C3CAE7":"sceBSMan_driver_9C5CBF22",[this]{
+        if(kernel_.arg(0)-1<8)throw psprecomp::Error("Bluetooth device connection is not implemented");
+        kernel_.result(0x802f0101);
+    });
+    radio(0xB1C185C9,"sceBSMan_driver_B1C185C9",[this]{kernel_.result(0x802f0172);});
+    radio(0xBAC31FE5,"sceBSMan_driver_BAC31FE5",[this]{kernel_.result(0x802f0172);});
+    radio(0xE2B6E3F6,"sceBSMan_driver_E2B6E3F6",[this]{kernel_.result(0x802f0172);});
+    radio(0x6C41AF9C,"sceBSMan_driver_6C41AF9C",[this]{
+        if(kernel_.arg(0)>30){kernel_.result(0x802f0101);return;}
+        bluetooth_volume_=kernel_.arg(0);kernel_.result(0);
+    });
+    radio(0xD7DFF53A,"sceBSMan_driver_D7DFF53A",[this]{
+        const auto device=kernel_.arg(0)-1,setting=kernel_.arg(1);
+        if(device>=8||setting>3){kernel_.result(0x802f0101);return;}
+        bluetooth_settings_[device]=setting;kernel_.result(0);
+    });
+    auto user=[&](unsigned nid,const char* name,std::function<void()> f){kernel_.bind("sceBSMan",nid,name,std::move(f));};
+    // The controller is attached while its power is on, and ready (1, otherwise 2) once it answered bsman's setup.
+    user(0x93274AD7,"sceBSMan_93274AD7",[this]{kernel_.result(usb_host_&&bluetooth_on_?1:0);});
+    user(0xED295515,"sceBSMan_ED295515",[this]{kernel_.result(usb_host_&&bluetooth_on_?1:2);});
+    user(0x46ACDAE3,"sceBSMan_46ACDAE3",[this]{kernel_.result(0x802f011b);});
+    user(0x23E3A9B6,"sceBSMan_23E3A9B6",[this]{kernel_.result(0);});
+    // The Bluetooth menus with no device around. Their searches run for the inquiry time the Bluetooth access profile
+    // recommends and end without a result; bsman reports the end through the waiting reader (error 0x183 without a
+    // search) and a cancelled search ends the same way. Whatever needs a registered or found device stops.
+    static constexpr std::uint64_t inquiry_us=10'240'000;
+    auto ready=[this]{const bool on=usb_host_&&bluetooth_on_;if(!on)kernel_.result(0x802f0203);return on;};
+    auto pointer=[this](unsigned at,unsigned size,bool optional=false){
+        const bool ok=(optional&&!at)||(kernel_.memory.contains(at,size)&&(kernel_.user_level()==8||!(at&0x80000000u)));
+        if(!ok)kernel_.result(0x802f0103);
+        return ok;
+    };
+    auto registered=[this](unsigned device){
+        if(device-1<8)throw psprecomp::Error("A registered Bluetooth device is not implemented");
+        kernel_.result(0x802f0101);
+    };
+    auto searching=[this]{return bluetooth_search_end_&&kernel_.now()<bluetooth_search_end_;};
+    user(0x0D22C74D,"sceBSMan_0D22C74D",[this,ready]{if(ready())kernel_.result(0);});  // registered devices
+    user(0x1722CC21,"sceBSMan_1722CC21",[this,ready,registered]{if(ready())registered(kernel_.arg(0));});
+    // bsman+0x4480: the registration in a slot, all zeros after its size for an empty one, as all eight are.
+    user(0xCBD232D1,"sceBSMan_CBD232D1",[this,ready,pointer]{
+        if(!ready())return;
+        if(kernel_.arg(0)-1>=8){kernel_.result(0x802f0101);return;}
+        if(!pointer(kernel_.arg(1),80))return;
+        kernel_.memory.zero(kernel_.arg(1)+4,76);kernel_.result(0);
+    });
+    for(const auto nid:{0x1238F36Eu,0x0F3FDE3Bu,0x68327A27u,0xF188A405u})
+        user(nid,"sceBSMan_device",[this,registered]{registered(kernel_.arg(0));});
+    user(0xCCED8471,"sceBSMan_CCED8471",[this]{kernel_.result(kernel_.arg(0)-1<8?0:0x802f0101);});
+    user(0x249C7FCB,"sceBSMan_249C7FCB",[this]{const auto device=kernel_.arg(0)-1;kernel_.result(device<8?bluetooth_settings_[device]:0);});
+    user(0x340EA58E,"sceBSMan_340EA58E",[this]{
+        const auto device=kernel_.arg(0)-1,setting=kernel_.arg(1);
+        if(device>=8||setting>3){kernel_.result(0x802f0101);return;}
+        bluetooth_settings_[device]=setting;kernel_.result(0);
+    });
+    user(0xB26CE1A5,"sceBSMan_B26CE1A5",[this,ready,pointer,searching]{
+        if(!ready())return;
+        if(kernel_.arg(1)>8){kernel_.result(0x802f0101);return;}
+        if(!pointer(kernel_.arg(0),3))return;
+        if(searching()){kernel_.result(0x802f0182);return;}
+        bluetooth_search_end_=kernel_.now()+inquiry_us;kernel_.result(0);
+    });
+    user(0x399B322D,"sceBSMan_399B322D",[this,ready]{if(!ready())return;bluetooth_search_end_=0;kernel_.result(0);});
+    user(0xB49DE610,"sceBSMan_B49DE610",[this,pointer,searching]{
+        const auto devices=kernel_.arg(0),count=kernel_.arg(1),timeout=kernel_.arg(2);
+        if(!devices){kernel_.result(0x802f0101);return;}
+        if(!pointer(devices,count*84)||!pointer(timeout,4,true))return;
+        if(!searching()){kernel_.result(0x802f0183);return;}
+        const auto due=timeout?kernel_.now()+kernel_.memory.load32(timeout):0;
+        kernel_.wait_device([this,searching,due]()->std::optional<unsigned>{
+            if(!searching())return 0;
+            if(due&&kernel_.now()>=due)return 0x800201a8;
+            return {};
+        });
+    });
+    // Two callers' event flags, chosen by the lowest of six bits, are told when a device connects or leaves.
+    auto listener=[this](bool add){
+        const auto mask=kernel_.arg(0)&0x3f,event=kernel_.arg(1);
+        if(!mask||!kernel_.has_event_flag(event)){kernel_.result(0x802f0101);return;}
+        auto& slot=bluetooth_listeners_[std::countr_zero(mask)];
+        if(add?slot!=0:slot!=event){kernel_.result(add?0x802f0104:0x802f0101);return;}
+        slot=add?event:0;kernel_.result(0);
+    };
+    user(0xC87D668C,"sceBSMan_C87D668C",[listener]{listener(true);});
+    user(0xA1668C86,"sceBSMan_A1668C86",[listener]{listener(false);});
+    user(0xF747FC88,"sceBSMan_F747FC88",[this]{kernel_.result(0);});
+    // Restoring the default settings resets the controller, which is off for two seconds.
+    user(0x5A5BF52F,"sceBSMan_5A5BF52F",[this]{
+        if(!usb_host_||!bluetooth_on_){kernel_.result(0x802f0102);return;}
+        bluetooth_search_end_=0;
+        kernel_.wait_device([this,due=kernel_.now()+2'000'000]()->std::optional<unsigned>{if(kernel_.now()<due)return {};return 0;});
+    });
+}
 void DeviceServices::bind_vsh_boot(){
     // Direct flash startup, independent of the game and homebrew probes.
     // A disc in the drive stays inactive until the VSH activates it through sceUmdActivate.
@@ -92,7 +230,7 @@ void DeviceServices::bind_vsh_boot(){
     bind_init_callbacks();
     // mesg_led_01g sceResmgr_9DC14891(buffer, size, &plain_size) (+0x2C74, used by vshmain for
     // flash0:/vsh/etc/index_<model>.dat): a user caller's kernel pointers fail with -0x6E; the decryptor
-    // (+0xE0, tag 0x0B2B90F0) rejects a null buffer or size pointer (-0xC9), size < 0x160 (-0xCA), a buffer
+    // (+0xE0, with the profile's own tag) rejects a null buffer or size pointer (-0xC9), size < 0x160 (-0xCA), a buffer
     // not 64-byte aligned (-0xCB) or outside main RAM (-0xCC) and a header whose tag at +0xD0 differs
     // (-0x12D); it stores the plaintext size from +0xB0 (-0xCE when the container cannot hold it), decrypts
     // in place with KIRK command 1 and returns 0, clearing the bytes from the plaintext end to 0x150. That
@@ -107,7 +245,7 @@ void DeviceServices::bind_vsh_boot(){
         if(size<0x160){kernel_.result(0xFFFFFF36);return;}
         if(buffer&0x3f){kernel_.result(0xFFFFFF35);return;}
         if(!((0x00220202u>>(buffer>>27))&1)){kernel_.result(0xFFFFFF34);return;}  // main RAM in any segment
-        if(memory.load32(buffer+0xD0)!=0x0B2B90F0){kernel_.result(0xFFFFFED3);return;}
+        if(memory.load32(buffer+0xD0)!=kernel_.profile.index_tag){kernel_.result(0xFFFFFED3);return;}
         const auto bytes=memory.load32(buffer+0xB0);memory.store32(plain,bytes);
         if(size-0x150<bytes){kernel_.result(0xFFFFFF32);return;}
         std::vector<std::uint8_t> data(size);
@@ -117,7 +255,7 @@ void DeviceServices::bind_vsh_boot(){
             for(unsigned i=0;i<0x150||i<bytes;++i)memory.store8(buffer+i,i<bytes?text[i]:0);
             kernel_.result(0);return;
         }
-        throw psprecomp::Error("Resource decryption (mesg_led tag 0x0B2B90F0, KIRK command 1) needs console key material; import the decrypted index");
+        throw psprecomp::Error("Resource decryption (mesg_led index tag, KIRK command 1) needs console key material; import the decrypted index");
     });
 }
 void DeviceServices::add_decrypted_resource(std::vector<std::uint8_t> container,std::vector<std::uint8_t> plaintext){
@@ -381,7 +519,49 @@ std::uint64_t DeviceServices::rtc_tick(){
     constexpr auto offset=duration_cast<microseconds>(sys_days{}-sys_days{year{1}/January/1});
     return std::uint64_t((duration_cast<microseconds>(system_clock::now().time_since_epoch())+offset).count());
 }
+// power+0x1BF4 (power_05g): the system events the power thread sends around a sleep, in its order. No device
+// loses power, so the game's own power callbacks are not told. impose closes the HOME menu at 0x400E and takes its
+// buttons back at 0x100000.
+void DeviceServices::advance_sleep(){
+    static constexpr unsigned events[]{0x100,0x102,0x210,0x20f,0x20e,0x20d,0x20c,0x20b,0x20a,0x209,0x208,0x207,0x206,0x205,0x204,
+        0x203,0x202,0x201,0x200,0x400,0x402,0x1000,0x400f,0x400e,0x400d,0x400c,0x400b,0x400a,0x4009,0x4008,0x4007,0x4006,0x4005,
+        0x4004,0x4003,0x4002,0x4001,0x4000,0x10000,0x10001,0x10002,0x10003,0x10004,0x10005,0x10006,0x10007,0x10008,0x10009,0x1000a,
+        0x1000b,0x1000c,0x1000d,0x1000e,0x1000f,0x40000,0x100000,0x100001,0x100002,0x400000};
+    auto& s=*sleep_;auto& m=kernel_.memory;
+    if(s.call){
+        if(!kernel_.call_done(s.call))return;
+        // A device still busy at 0x402 or 0x100002 is asked again.
+        s.busy|=*kernel_.collect_call(s.call)<0;s.call=0;
+        if(!s.handlers.empty())s.handlers.erase(s.handlers.begin());
+        if(s.handlers.empty()){
+            const auto event=events[s.step];
+            if(s.busy&&(event==0x402||event==0x100002)&&++s.tries<100)s.next=kernel_.now()+10000;
+            else{++s.step;s.tries=0;}
+        }
+    }
+    if(kernel_.now()<s.next)return;
+    while(s.handlers.empty()){
+        if(s.step==std::size(events)){sleep_.reset();return;}
+        s.handlers=kernel_.system_event_handlers(events[s.step]);s.busy=false;
+        if(s.handlers.empty())++s.step;
+    }
+    if(!sleep_block_){
+        sleep_block_=kernel_.allocate_kernel(0x140);
+        if(!sleep_block_)throw psprecomp::Error("No kernel memory for a sleep's parameters");
+    }
+    // power+0x1C80 and +0x2388: the parameters of the two halves; word 1 of the wake half points to the wake factors.
+    const auto p=sleep_block_,event=events[s.step];
+    if(event==0x100){
+        m.zero(p,0x140);
+        m.store32(p,64);m.store32(p+4,1);m.store32(p+16,p+0x80);m.store32(p+20,p+0xa0);
+        m.store32(p+0x40,56);m.store32(p+0x44,p+0x120);m.store32(p+0xa0,128);m.store32(p+0xa4,0x06060110);
+    }
+    const auto [entry,gp]=s.handlers.front();
+    if(!kernel_.machine.has_function(entry))throw psprecomp::Error("Unprepared system event handler");
+    s.call=kernel_.start_call("ScePowerMain",entry,gp,event,0,event<0x10000?p:p+0x40,16,0x1000,1);
+}
 void DeviceServices::pump(){
+    if(sleep_)advance_sleep();
     // The syscon alarm interrupt: rtc notifies its callback with the alarm state.
     if(rtc_alarm_&&!rtc_alarmed_&&rtc_tick()>=rtc_alarm_){
         rtc_alarmed_=true;
@@ -679,8 +859,13 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         const auto year=static_cast<int>(kernel_.arg(0));
         kernel_.result(year<=0?0x800001ff:std::chrono::year{year}.is_leap());
     });
-    // rtc+0x16F8: sceRtcTickAddMinutes(local, utc, time zone + daylight saving minutes from sceRtcSetConf).
-    kernel.bind("sceRtc",0x34885E0D,"sceRtcConvertUtcToLocalTime",[this,rtc_pointers,load_tick]{
+    // rtc+0x2500 and +0x1660: ticks per second, and a clock that setting the date does not move.
+    kernel.bind("sceRtc",0xC41C2853,"sceRtcGetTickResolution",[this]{kernel_.result(1000000);});
+    kernel.bind("sceRtc",0x011F03C1,"sceRtcGetAccumulativeTime",[this]{kernel_.result(kernel_.now());});
+    // rtc+0x16F8: sceRtcTickAddMinutes(local, utc, time zone + daylight saving minutes from sceRtcSetConf);
+    // +0x1734 subtracts them.
+    for(const bool to_utc:{false,true})
+    kernel.bind("sceRtc",to_utc?0x779242A2u:0x34885E0Du,to_utc?"sceRtcConvertLocalTimeToUTC":"sceRtcConvertUtcToLocalTime",[this,rtc_pointers,load_tick,to_utc]{
         const auto utc=kernel_.arg(0),local=kernel_.arg(1);
         if(!rtc_pointers({local,utc}))return;
         const auto value=load_tick(utc);
@@ -701,11 +886,10 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
             if(!ok)throw psprecomp::Error("Unsupported RTC calendar range");
             minutes=(local_seconds-utc_seconds)/60;
         }
-        const auto result=value+std::uint64_t(minutes*60000000);
+        const auto result=value+std::uint64_t((to_utc?-minutes:minutes)*60000000);
         kernel_.memory.store32(local,unsigned(result));kernel_.memory.store32(local+4,unsigned(result>>32));
         kernel_.result(0);
     });
-    // Only the retail PSP-1000 profile is executable.
     // sysmem+0x8F44 (vshbridge+0xAC0 passes it on): strncpy of the disc id (13 bytes to +0x44), a1 to +0x54,
     // a2 (10 bytes to +0xB4), a3 (7 bytes to +0xC4), t0/t1 to +0xD4/+0xD8 and t2 (7 bytes to +0x58), each
     // terminated, an empty string for a null pointer; flag bit 8 (+0x04) is set unless all are absent.
@@ -725,9 +909,14 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         m.store32(info+4,(!disc&&!value&&!(a2|a3|t2))?flags&~0x100u:flags|0x100u);
         kernel_.result(0);
     });
+    // sysmem+0x9794: the UMD Cache setting, which the browser offers on a console with 64 MiB, for the game's start.
+    // The firmware's umdcache.prx only shortens reads of the disc, which this runtime already serves from a file.
+    kernel.bind("SysMemForKernel",0x1404C1AA,"SysMemForKernel_1404C1AA",[this]{
+        auto& m=kernel_.memory;const auto info=kernel_.game_info();
+        m.store32(info+0x60,kernel_.arg(0));m.store32(info+4,m.load32(info+4)|0x200u);kernel_.result(0);
+    });
     kernel.bind("SysMemForKernel",0x07C586A1,"sceKernelGetModel",[this]{
-        if(kernel_.memory.size()!=0x02000000)throw psprecomp::Error("Unknown PSP hardware model");
-        kernel_.result(0);
+        kernel_.result(kernel_.profile.model);
     });
     kernel.bind("KDebugForKernel",0x47570AC5,"sceKernelIsToolMode",[this]{kernel_.result(0);});
     // sysmem+0xFCBC/+0xFCE4: DVD mode needs a development-tool DIP switch (low word bit 28 or 30) and the
@@ -787,8 +976,12 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     kernel.bind("InitForKernel",0xA18A4A8B,"sceKernelInitDiscImage",[this]{kernel_.result(0);});
     // No headphone, remote or microphone accessory is attached to the host console.
     for(const auto [nid,name]:{std::pair{0x71B5FB67u,"sceHprmGetHpDetect"},{0x7E69EDA4u,"sceHprmIsHeadphoneExist"},
-                               {0x208DB1BDu,"sceHprmIsRemoteExist"},{0x219C58F1u,"sceHprmIsMicrophoneExist"}})
+                               {0x208DB1BDu,"sceHprmIsRemoteExist"}})
         kernel.bind("sceHprm",nid,name,[this]{kernel_.result(0);});
+    // hpremote_03g+0x1C7C answers user callers 1 for the built-in microphone; kernel callers, and everyone on the
+    // earlier models, get whether an accessory brought one.
+    for(const auto& [library,nid]:{std::pair{"sceHprm",0x219C58F1u},{"sceHprm_driver",0xAD158331u}})
+        kernel.bind(library,nid,"sceHprmIsMicrophoneExist",[this]{kernel_.result(kernel_.profile.microphone&&kernel_.user_level()!=8?1:0);});
     if(disc_present){
         kernel.application_type=0x200;
         kernel.bind("InitForKernel",0x7233B5BC,"sceKernelApplicationType",[this]{kernel_.result(kernel_.application_type);});
@@ -892,8 +1085,12 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         if(left_out){kernel_.memory.store32(left_out,static_cast<unsigned>(left));kernel_.memory.store32(left_out+4,static_cast<unsigned>(left>>32));}
         kernel_.result(static_cast<unsigned>(elapsed));
     });
-    // power_01g+0x52C8: whether the console charges over USB, set from its model (power_01g+0x158); a PSP-1000 cannot.
-    kernel.bind("scePower_driver",0x5F5006D2,"scePower_driver_5F5006D2",[this]{kernel_.result(0);});
+    // power+0x52C8: whether the console charges over USB. A PSP-1000 cannot; for the board revisions of a PSP-2000
+    // power+0x15C takes bit 1 of byte 53 of its IdStorage key 4, which reads as zero without that key.
+    kernel.bind("scePower_driver",0x5F5006D2,"scePower_driver_5F5006D2",[this]{
+        const auto leaf=idstorage_.find(4);
+        kernel_.result(kernel_.profile.model&&leaf!=idstorage_.end()&&(leaf->second[53]&2)?1:0);
+    });
     supply(0x2085D15D,"scePowerGetBatteryLifePercent",[this]{return power_flags_&0x7f;});
     // power_01g: level 4 on AC, 3 on battery; the per-unit limit applies only while WLAN is active.
     supply(0x442BFBAC,"scePowerGetBacklightMaximum",[this]{return (power_flags_&0x1000)?4u:3u;});
@@ -914,6 +1111,15 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     kernel.bind("scePower",0xDB62C9CF,"scePowerCancelRequest",[this]{kernel_.result(std::exchange(power_request_,0u));});
     kernel.bind("scePower",0x7FA406DD,"scePowerIsRequest",[this]{kernel_.result(power_request_);});
     kernel.bind("scePower_driver",0xBA566CD0,"scePower_driver_BA566CD0",[this]{power_suspend_word_=kernel_.arg(0);kernel_.result(0);});
+    // power+0x3080: asks the power thread to pause the game (impose's Pause Game) and answers 0 at once. This host
+    // cannot store a paused game, so the console wakes as soon as its drivers are ready to sleep.
+    kernel.bind("scePower_driver",0xD79B0122,"scePower_driver_D79B0122",[this]{
+        if(!sleep_){
+            std::cout<<"Pausing a game is not supported: the console wakes at once and the game goes on"<<std::endl;
+            sleep_=Sleep{};
+        }
+        kernel_.result(0);
+    });
     kernel.bind("scePower_driver",0x1BA2FCAE,"scePowerSetIdleCallback",[this]{
         const auto slot=kernel_.arg(0);
         if(slot>=idle_.size()){kernel_.result(0x80000102);return;}
@@ -943,15 +1149,16 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     power(0x3E0271D3,"sceKernelVolatileMemLock",[this]{
         if(kernel_.arg(0)){kernel_.result(0x800200d2);return;}
         const auto address=kernel_.arg(1),size=kernel_.arg(2);
-        kernel_.wait_device([this,address,size]()->std::optional<unsigned>{if(kernel_.volatile_locked)return {};kernel_.volatile_locked=true;if(address)kernel_.memory.store32(address,0x08400000);if(size)kernel_.memory.store32(size,0x00400000);return 0;});
+        kernel_.wait_device([this,address,size]()->std::optional<unsigned>{if(kernel_.volatile_locked)return {};kernel_.volatile_locked=true;const auto part=kernel_.partition(5);if(address)kernel_.memory.store32(address,part.base);if(size)kernel_.memory.store32(size,part.size);return 0;});
     });
     // The non-blocking form reports a held area instead of waiting for it.
     power(0xA14F40B2,"sceKernelVolatileMemTryLock",[this]{
         if(kernel_.arg(0)){kernel_.result(0x800200d2);return;}
         if(kernel_.volatile_locked){kernel_.result(0x802b0200);return;}
         kernel_.volatile_locked=true;
-        if(kernel_.arg(1))kernel_.memory.store32(kernel_.arg(1),0x08400000);
-        if(kernel_.arg(2))kernel_.memory.store32(kernel_.arg(2),0x00400000);
+        const auto part=kernel_.partition(5);
+        if(kernel_.arg(1))kernel_.memory.store32(kernel_.arg(1),part.base);
+        if(kernel_.arg(2))kernel_.memory.store32(kernel_.arg(2),part.size);
         kernel_.result(0);
     });
     power(0xA569E425,"sceKernelVolatileMemUnlock",[this]{if(kernel_.arg(0)||!kernel_.volatile_locked){kernel_.result(0x800200d2);return;}kernel_.volatile_locked=false;kernel_.result(0);});
@@ -999,6 +1206,7 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
         });
     };
     // usb.prx+0x8224/+0x8364: a class driver joins with its name, interface and start and stop functions.
+    if(kernel.profile.bluetooth)bind_bluetooth();
     kernel.bind("sceUsbBus_driver",0xB1644BE7,"sceUsbbdRegister",[this]{
         const auto driver=kernel_.arg(0);auto& mem=kernel_.memory;
         const auto name=driver&&mem.contains(driver,68)?mem.load32(driver):0;
@@ -1071,7 +1279,7 @@ DeviceServices::DeviceServices(Kernel& kernel,bool disc_present):kernel_(kernel)
     kernel.bind("sceUsb",0x586DB82C,"sceUsbActivate",[usb_activate]{usb_activate(true);});
     kernel.bind("sceUsb",0xE20B23A6,"sceUsbActivateWithCharging",[this,usb_activate]{
         if(kernel_.arg(1)>1){kernel_.result(0x80243002);return;}
-        usb_activate(true);  // this model cannot charge over USB, so the option changes nothing
+        usb_activate(true);  // the battery is always full, so the charging option changes nothing
     });
     kernel.bind("sceUsb",0xC572A9C8,"sceUsbDeactivate",[usb_activate]{usb_activate(false);});
     kernel.bind("sceUsb",0xC21645A4,"sceUsbGetState",[this]{kernel_.result(usb_state());});

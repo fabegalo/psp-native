@@ -96,6 +96,7 @@ struct AudioServices::State {
     std::array<Buffer,8> buffers;  // the Windows waveOut path sustains 44.1 kHz only with ~2048 queued frames
 #endif
     std::array<Channel,8> channels;
+    AudioInput input;  // the machine thread's alone
     mutable std::mutex mutex;
 #ifdef _WIN32
     HWAVEOUT device{};
@@ -298,6 +299,7 @@ AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_un
         if(index>=8){kernel_.result(0x80260003);return;}auto& channel=state_->channels[index];
         if(!channel.reserved){kernel_.result(0x80260008);return;}if(!channel.waiter.expired()){kernel_.result(0x80260002);return;}channel.reserved=false;kernel_.result(0);
     });
+    bind_input();
     // sceAudioOutput2* (audio+0x1324/+0x1344/+0x1360) are the SRC channel at 44100 Hz stereo, the mixer rate:
     // SRCChReserve(samples,44100,2), SRCOutputBlocking and SRCChRelease.
     bind(0x01562BA3,"sceAudioOutput2Reserve",[this]{
@@ -482,7 +484,61 @@ AudioServices::AudioServices(Kernel& kernel):kernel_(kernel),state_(std::make_un
 }
 AudioServices::~AudioServices()=default;
 AudioServices::Statistics AudioServices::statistics() const {std::lock_guard lock(state_->mutex);return state_->stats;}
+// No host device feeds the microphone or an accessory's line, so a recording takes its real time and holds silence.
+void AudioServices::pump_input(){
+    state_->input.advance(kernel_.now(),[this](unsigned address,unsigned samples){kernel_.memory.zero(address,samples*2);});
+}
+void AudioServices::bind_input(){
+    auto bind=[&](unsigned nid,const char* name,std::function<void()> function){
+        kernel_.bind("sceAudio",nid,name,[this,function=std::move(function)]{pump_input();function();});
+    };
+    // audio+0x2C98: the gains it clamps and hands to the codec do not change silence. The codec refuses a source
+    // other than its two (codec+0x818); impose selects one for the accessory in use (audio+0x2920).
+    auto init=[this]{
+        auto& input=state_->input;
+        if(input.source>1){kernel_.result(0x80000102);return;}
+        if(!input.ready)std::cout<<"Audio input opened: no host microphone is connected, so it records silence\n";
+        input.ready=true;kernel_.result(0);
+    };
+    bind(0x7DE61688,"sceAudioInputInit",init);
+    bind(0xE926D3FB,"sceAudioInputInitEx",[this,init]{
+        const auto parameters=kernel_.arg(0);
+        if(kernel_.user_level()!=8&&((parameters|(parameters+24))&0x80000000u)){kernel_.result(0x80260004);return;}
+        if(!kernel_.memory.contains(parameters,24))throw psprecomp::Error("sceAudioInputInitEx parameters outside guest memory");
+        init();
+    });
+    kernel_.bind("sceAudio_driver",0x5182B550,"sceAudio_driver_5182B550",[this]{state_->input.source=kernel_.arg(0);kernel_.result(0);});
+    auto start=[this](unsigned count,unsigned rate,unsigned buffer,bool user)->unsigned{
+        auto& input=state_->input;
+        if(const auto error=input.check(count,rate))return error;
+        if(buffer&&user&&((buffer|(buffer+count*2))&0x80000000u))return 0x80260004;
+        if(buffer&&((buffer&1)||!kernel_.memory.contains(buffer,count*2)))throw psprecomp::Error("sceAudioInput buffer outside guest memory");
+        return input.start(kernel_.now(),count,rate,buffer);
+    };
+    // audio+0x26F8 waits for the request in progress, one thread at a time.
+    using Finish=std::function<unsigned(unsigned)>;
+    auto wait=[this](Finish finish){
+        auto& input=state_->input;
+        if(!input.length){kernel_.result(finish(0x80260001));return;}
+        if(!input.waiter.expired()){kernel_.result(finish(0x80260010));return;}
+        if(!input.left){kernel_.result(finish(0));return;}
+        auto slot=std::make_shared<int>();input.waiter=slot;
+        kernel_.wait_device([this,finish,slot]()->std::optional<unsigned>{
+            pump_input();if(state_->input.left)return {};
+            state_->input.waiter.reset();return finish(0);
+        },false,state_->event,1u<<8);
+    };
+    bind(0x87B2E651,"sceAudioWaitInputEnd",[wait]{wait([](unsigned result){return result;});});
+    bind(0x6D4BEC68,"sceAudioInput",[this,start]{kernel_.result(start(kernel_.arg(0),kernel_.arg(1),kernel_.arg(2),kernel_.user_level()!=8));});
+    // audio+0x285C: that wait, whatever it returns, and then the request, whose samples arrive after the call.
+    bind(0x086E5895,"sceAudioInputBlocking",[this,start,wait]{
+        wait([start,count=kernel_.arg(0),rate=kernel_.arg(1),buffer=kernel_.arg(2),user=kernel_.user_level()!=8](unsigned){return start(count,rate,buffer,user);});
+    });
+    bind(0xA708C6A6,"sceAudioGetInputLength",[this]{const auto& input=state_->input;kernel_.result(input.length?input.length-input.left:0x80260001);});
+    bind(0xA633048E,"sceAudioPollInputEnd",[this]{const auto& input=state_->input;kernel_.result(!input.ready?0x80000001:input.length&&input.left?1:0);});
+}
 void AudioServices::pump(){
+    pump_input();
     auto& s=*state_;
     if(!s.dma)return;
     const auto now=kernel_.now();

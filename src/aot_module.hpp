@@ -14,7 +14,7 @@ std::vector<FirmwareExport> firmware_exports(const psprecomp::Elf32Image& image)
 // shared service when the original module exports the same code offset under
 // both NIDs, and binds still-unbound functions whose original code returns a
 // constant to that value. Exports of AOT-loaded modules take precedence at link.
-// model_suffix selects the profile's variants, e.g. "_01g" for PSP-1000.
+// model_suffix selects the profile's variants, e.g. "_01g" for PSP-1000 and "_02g" for PSP-2000.
 struct FirmwareBindings {unsigned aliases{},constants{};};
 FirmwareBindings bind_firmware_aliases(Kernel& kernel,const std::filesystem::path& flash,std::string_view model_suffix);
 struct AotArtifact {

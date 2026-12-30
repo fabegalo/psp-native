@@ -56,9 +56,8 @@ ICON_LIMIT = 1024 * 1024
 DEFAULT_LOAD_BASE = 0x08804000
 # Floating-point model of prepared modules (CMakeLists.txt); libraries built under another are never reused.
 FP_MODEL = 'strict'
-# Hardware profiles of docs/architecture.md. Only qualified profiles start sessions; the
-# others are listed so their absence is explicit, never substituted by another model.
-MODELS = {'psp-1000': True, 'psp-2000': False, 'psp-3000': False, 'psp-go': False, 'psp-street': False}
+# The hardware profiles of docs/architecture.md and the generation suffix of each one's firmware variants.
+MODELS = {'psp-1000': '01g', 'psp-2000': '02g', 'psp-3000': '03g', 'psp-go': '05g', 'psp-street': '11g'}
 UMD_EXECUTABLE = 'PSP_GAME/SYSDIR/EBOOT.BIN'
 DIRECT_EXECUTABLE = 'PSP_GAME/SYSDIR/BOOT.BIN'
 # Separate GPLv3 CLI, never linked or redistributed: the first preparation that needs it installs the
@@ -415,13 +414,11 @@ def identify(path):
                   entry_count=len(entries), sfo=sfo, module=None, kind='game', status='ready', reason=None,
                   icon=dict(offset=icon['offset'], size=icon['size']) if icon and icon['size'] <= ICON_LIMIT else None)
     if record['container'] == 'pbp' and 'DATA.PSAR' in by_path:
-        # A system update package. The 6.61 one for disc models (BOOTABLE 1; the PSP Go's has 2) installs the
-        # flash0 the PSP-1000 boots; every other release or model is only identified.
+        # A system update package. The 6.61 one for disc models (BOOTABLE 1) and the PSP Go's (2) install the
+        # flash0 their models boot; every other release is only identified.
         record['kind'] = 'firmware'
         if sfo.get('UPDATER_VER') != VSH_RELEASE:
             record.update(status='unsupported', reason='firmware-not-bootable')
-        elif sfo.get('BOOTABLE') != 1:
-            record.update(status='unsupported', reason='firmware-other-model')
         return record
     # The container determines which entry can start. In particular, a plain
     # BOOT.BIN cannot make a disc ready when VSH requests EBOOT.BIN.
@@ -1057,7 +1054,7 @@ def registered_tool(env, variable, registration_name, prefix, executable):
 def session_environment(args):
     """Use the same host controls across direct boot and VSH LoadExec generations."""
     env = dict(os.environ, PSP_NATIVE_GE_EXECUTION=args.ge, PSP_NATIVE_RASTER_THREADS=lanes(args.lanes),
-               PSP_NATIVE_RASTER_MEMORY=args.raster_memory)
+               PSP_NATIVE_RASTER_MEMORY=args.raster_memory, PSP_NATIVE_MODEL=args.model)
     if os.name == 'nt':
         authenticated_reader(env)
         savedata_reference(env)
@@ -1078,8 +1075,6 @@ def session_environment(args):
 
 
 def play(args):
-    if not MODELS[args.model]:
-        raise ValueError(f'The {args.model} hardware profile is not implemented yet; use psp-1000')
     record, library, session = prepare(args)
     if sha_file(library / 'module.elf') != record['module']['sha256']:
         raise ValueError('Prepared module changed before launch')
@@ -1259,7 +1254,29 @@ VSH_661_01G = (
     (0x08813200, 'vsh/module/premo_plugin.prx'), (0x09E37300, 'vsh/module/msvideo_main_plugin.prx'),
     (0x0896A700, 'vsh/module/mcore.prx'),
 )
+# What only the PSP Go's XMB opens: the clock and calendar of the closed console and the Bluetooth settings.
+VSH_661_05G = (
+    (0x0A267300, 'vsh/module/slide_plugin.prx'),
+    (0x08805000, 'vsh/module/bluetooth_plugin.prx'),
+    # The slide plugin and the larger Bluetooth connection list move what comes after them.
+    (0x0A720C00, 'kd/pspnet_upnp.prx'), (0x082CF900, 'kd/usbstoreflash.prx'),
+)
 VSH_BOOT_COUNT = 1 + [path for _, path in VSH_661_01G].index('vsh/module/vshmain.prx')
+
+
+def vsh_modules(model='psp-1000'):
+    """The direct-startup modules of a console: the _NNg variants and, with more memory, the bases differ."""
+    if model == 'psp-1000':
+        return VSH_661_01G
+    # With 64 MiB the XMB's volatile partition moves from 0x08400000 to 0x0B800000 and its user partition ends
+    # there instead of at 0x0A000000 (sysmem+0x119a8), so what loads at the high end moves with it.
+    def placed(base):
+        return base + (0x03400000 if 0x08400000 <= base < 0x08800000 else 0x01800000 if base >= 0x09000000 else 0)
+    modules = tuple((placed(base), path.replace('_01g.', f'_{MODELS[model]}.')) for base, path in VSH_661_01G)
+    if model != 'psp-go':
+        return modules
+    # The PSP Go's update has the same files except its _05g drivers and what follows from its hardware.
+    return tuple((base, path.replace('netconf_plugin.', 'netconf_bt_plugin.')) for base, path in modules) + VSH_661_05G
 
 
 # Modules the original utility.prx loads itself during a game's savedata request (A12/A16). It locks the
@@ -1277,13 +1294,14 @@ GAME_SAVEDATA_661_01G = (
 
 
 # vshmain reads flash0:/vsh/etc/index_<model>.dat through mesg_led's sceResmgr_9DC14891: a container
-# (tag 0x0B2B90F0 at +0xD0, plaintext size at +0xB0) whose KIRK decryption needs console key material.
+# (tag at +0xD0, plaintext size at +0xB0) whose KIRK decryption needs console key material.
 # A plaintext the user decrypted elsewhere is imported against it (the container stays untouched) and
 # takes priority. Maintainer decision (2026-12-14): otherwise the same installation's version.txt is the
 # provisional plaintext, on historical evidence that index.dat encrypts version.txt (uOFW psp_doc p. 196),
 # when tag, model, release, the declared size and the line structure agree; byte equality for 6.61 is not
 # certified until a pin in INDEX_VERSION_TXT records it.
-VSH_MODEL, VSH_RELEASE, INDEX_TAG = '01g', '6.61', 0x0B2B90F0
+VSH_RELEASE, INDEX_TAGS = '6.61', {'01g': 0x0B2B90F0, '02g': 0x0B2B91F0, '03g': 0x0B2B92F0, '05g': 0x0B2B93F0,
+                           '11g': 0x0B2B92F0}  # mesg_led_11g is mesg_led_03g
 INDEX_VERSION_TXT = {}  # (model, container sha256) -> sha256 of the plaintext proven equal to version.txt
 INDEX_FIELDS = ('release', 'build', 'system', 'vsh', 'target')
 
@@ -1294,16 +1312,25 @@ def flash_files(root):
             for partition in ('F0', 'F1') for path in sorted((root / partition).rglob('*'))}
 
 
+def flash_models(flash):
+    """The implemented models a flash0 starts: the PSP Go has its own update package, the others share one."""
+    return [model for model, generation in MODELS.items()
+            if (flash / f'vsh/etc/index_{generation}.dat').is_file()]
+
+
 def check_flash(flash):
-    """The files a PSP-1000 boot and its savedata dialog map, in the release the runtime implements."""
-    for relative in sorted({path for _, path in VSH_661_01G + GAME_SAVEDATA_661_01G}):
+    """The files the boot of each model of the package and its savedata dialog map, in the release the runtime implements."""
+    models = flash_models(flash)
+    if not models:
+        raise ValueError('The system software belongs to no implemented model')
+    for relative in sorted({path for model in models for _, path in vsh_modules(model) + GAME_SAVEDATA_661_01G}):
         path = flash / relative
         if not path.is_file():
             raise ValueError(f'The system software has no {relative}')
         with path.open('rb') as stream:
             if stream.read(4) != b'\x7fELF':
                 raise ValueError(f'{relative} was not prepared')
-    if vsh_index(flash) is None:
+    if any(vsh_index(flash, model) is None for model in models):
         raise ValueError('The system index does not match version.txt')
 
 
@@ -1314,9 +1341,7 @@ def install_firmware(package):
     if record['kind'] != 'firmware':
         raise ValueError('Expected the PSP 6.61 update file (EBOOT.PBP)')
     if record['status'] != 'ready':
-        raise ValueError('This update is for the PSP Go: use the 6.61 update for PSP-1000/2000/3000'
-                         if record['reason'] == 'firmware-other-model' else
-                         f"PSP update {record['sfo'].get('UPDATER_VER', '?')} is not supported: use the 6.61 update")
+        raise ValueError(f"PSP update {record['sfo'].get('UPDATER_VER', '?')} is not supported: use the 6.61 update")
     root = LOCAL / 'firmware'
     target = root / record['sha256']
     receipt = target / 'firmware.json'
@@ -1344,7 +1369,7 @@ def install_firmware(package):
         for name in ('F0', 'F1'):
             replace(work / 'out' / name, ready / name)
         write_json(ready / 'firmware.json', dict(
-            schema_version=1, release=VSH_RELEASE, model=VSH_MODEL, source_sha256=record['sha256'],
+            schema_version=1, release=VSH_RELEASE, source_sha256=record['sha256'],
             tool='John-K/pspdecrypt 1.0', tool_sha256=sha_file(tool), files=flash_files(ready)))
         if target.exists():
             # Never overwrite an altered or manually supplied folder; keep it beside the new installation.
@@ -1359,10 +1384,10 @@ def system_flash(source):
     return install_firmware(source) if source.is_file() else source
 
 
-def index_container(flash):
-    path = flash / 'vsh/etc' / f'index_{VSH_MODEL}.dat'
+def index_container(flash, model='psp-1000'):
+    path = flash / 'vsh/etc' / f'index_{MODELS[model]}.dat'
     data = path.read_bytes()
-    if len(data) < 0x160 or int.from_bytes(data[0xD0:0xD4], 'little') != INDEX_TAG:
+    if len(data) < 0x160 or int.from_bytes(data[0xD0:0xD4], 'little') != INDEX_TAGS[MODELS[model]]:
         raise ValueError(f'{path.name} is not the mesg_led index container')
     size = int.from_bytes(data[0xB0:0xB4], 'little')
     if not 0 < size <= len(data) - 0x150:
@@ -1386,10 +1411,10 @@ def index_fields(text):
     return fields
 
 
-def import_index(flash, source):
-    container, digest, size = index_container(flash)
+def import_index(flash, source, model='psp-1000'):
+    container, digest, size = index_container(flash, model)
     if source.name.lower() != container.name.lower():
-        raise ValueError(f'Decrypted index must be {container.name} for model {VSH_MODEL}')
+        raise ValueError(f'Decrypted index must be {container.name} for {model}')
     text, version = source.read_bytes(), (flash / 'vsh/etc/version.txt').read_bytes()
     if len(text) != size:
         raise ValueError(f'Decrypted index has {len(text)} bytes; the container declares {size}')
@@ -1402,24 +1427,25 @@ def import_index(flash, source):
     replace(pending, root / container.name)
     equal = text == version
     write_json(root / 'receipt.json', dict(
-        model=VSH_MODEL, release=VSH_RELEASE, container=container.name, container_sha256=digest, tag=f'0x{INDEX_TAG:08X}',
+        model=MODELS[model], release=VSH_RELEASE, container=container.name, container_sha256=digest,
+        tag=f'0x{INDEX_TAGS[MODELS[model]]:08X}',
         plaintext_size=size, plaintext_sha256=hashlib.sha256(text).hexdigest(),
         version_txt_sha256=hashlib.sha256(version).hexdigest(), version_txt_equal=equal))
     print(f'Imported decrypted {container.name}: {size} bytes, sha256 {hashlib.sha256(text).hexdigest()}', flush=True)
     print('version.txt is byte-identical' if equal else 'version.txt differs from the decrypted index', flush=True)
 
 
-def vsh_index(flash):
+def vsh_index(flash, model='psp-1000'):
     """The (container, plaintext, basis) triple for the runtime's sceResmgr, or None."""
-    container, digest, size = index_container(flash)
+    container, digest, size = index_container(flash, model)
     root = LOCAL / 'firmware-index' / digest
     if (root / 'receipt.json').is_file():
         receipt, text = read_json(root / 'receipt.json'), root / container.name
-        if (receipt.get('model'), receipt.get('release'), receipt.get('container_sha256')) != (VSH_MODEL, VSH_RELEASE, digest) \
+        if (receipt.get('model'), receipt.get('release'), receipt.get('container_sha256')) != (MODELS[model], VSH_RELEASE, digest) \
                 or receipt.get('plaintext_size') != size or sha_file(text) != receipt.get('plaintext_sha256'):
             raise ValueError('Imported index does not match its receipt')
         return container, text, 'imported'
-    version, proven = flash / 'vsh/etc/version.txt', INDEX_VERSION_TXT.get((VSH_MODEL, digest))
+    version, proven = flash / 'vsh/etc/version.txt', INDEX_VERSION_TXT.get((MODELS[model], digest))
     if not version.is_file() or version.stat().st_size != size:
         return None
     if proven:
@@ -1439,7 +1465,7 @@ IDSTORAGE_LEAF, IDSTORAGE_INDEX, IDSTORAGE_REGION_TABLE = 0x200, 0x200, 0xB0
 # A logical console without an original IdStorage is created with a region (chkreg's UMD region table
 # only, built by the runtime; see DeviceServices::configure_region). The region belongs to the console,
 # never to the inserted disc, and stays fixed like a retail console's.
-CONSOLE_REGIONS = {'us': 'PSP-1000 (01g) North America', 'none': 'no IdStorage'}
+CONSOLE_REGIONS = {'us': 'North America', 'none': 'no IdStorage'}
 IDSTORAGE_NAME = re.compile(r'(?:0x)?([0-9a-fA-F]{1,4})(?:\.bin)?')
 
 
@@ -1494,16 +1520,16 @@ def console_idstorage(console):
     return root
 
 
-def console_settings(console, region):
+def console_settings(console, region, model='psp-1000'):
     """The logical console's persistent settings; a region is chosen once, when the console is created."""
     path = console / 'console.json'
     settings = read_json(path) if path.exists() else None
     if settings is None:
-        settings = dict(model='01g', region=region or 'us')
+        settings = dict(model=MODELS[model], region=region or 'us')
         if settings['region'] not in CONSOLE_REGIONS:
             raise ValueError(f'Unknown console region: {settings["region"]}')
         write_json(path, settings)
-    elif settings.get('model') != '01g' or settings.get('region') not in CONSOLE_REGIONS:
+    elif settings.get('model') != MODELS[model] or settings.get('region') not in CONSOLE_REGIONS:
         raise ValueError('Invalid console settings')
     elif region and region != settings['region']:
         raise ValueError(f'This logical console was created with region {settings["region"]}; use another console state')
@@ -1558,20 +1584,23 @@ def umd_game(iso, *, prepare=False):
 
 class MissingPrx(ValueError):
     """Only a cache miss, never a running session failure, may trigger a build."""
+    variant = False  # the missing module is the selected model's own _NNg driver
 
 
 def start_prepared_vsh(args):
     from copy import copy
     try:
         prepare_prxs(args)
-    except MissingPrx:
-        if args.umd:
+    except MissingPrx as missing:
+        # A disc prepared under another model only lacks the firmware modules that differ between them.
+        if args.umd and not missing.variant:
             raise MissingPrx('Prepare the disc before inserting it') from None
         print('Stage: Preparing PSP', flush=True)
         prepare = copy(args)
         prepare.command = 'prepare-prx'
         prepare.start_vsh = False
         prepare.console_state = False
+        prepare.umd = None
         prepare_prxs(prepare)
         print('Stage: Verifying XMB modules', flush=True)
         prepare_prxs(args)
@@ -1635,7 +1664,7 @@ def prepare_prxs(args):
     if game:
         sources.append((GAME_LOAD_BASE, game[0]))
     for base, source in sources:
-        if base & 255 or not 0x08000000 <= base < 0x0A000000:
+        if base & 255 or not 0x08000000 <= base < (0x0A000000 if args.model == 'psp-1000' else 0x0C000000):
             raise ValueError('Invalid PRX base')
         with source.open('rb') as f:
             header = f.read(18)
@@ -1673,7 +1702,9 @@ def prepare_prxs(args):
         identity = dict(common, source=source_sha, base=base, optimization=modes[-1])
         requests.append((source.resolve(), identity))
         if checking:
-            raise MissingPrx(f'Missing or stale PRX cache for {source}, run prepare-prx offline')
+            error = MissingPrx(f'Missing or stale PRX cache for {source}, run prepare-prx offline')
+            error.variant = re.search(r'_\d\dg$', source.stem) is not None
+            raise error
         target = 'prx_' + identity['source'] + '_' + base
         missing[target] = (identity, source.resolve(), target, BUILD / (prefix + target + extension))
     pending = generate_prx_inputs(generator, list(missing.values()), args.jobs) if missing else []
@@ -1749,7 +1780,7 @@ def prepare_prxs(args):
         with temporary_folder(dir=LOCAL) as stick:
             command.insert(stick_index, stick)
             if args.savedata_roundtrip:
-                env = dict(os.environ, PSP_NATIVE_PROBE_STICK=str(Path(stick).resolve()))
+                env = dict(os.environ, PSP_NATIVE_MODEL=args.model, PSP_NATIVE_PROBE_STICK=str(Path(stick).resolve()))
                 for operation in ('--list-save', '--list-load'):
                     run_modules([command[0], operation, *command[2:]], modules, env=env)
                     slot = Path(stick) / 'PSP' / 'SAVEDATA' / (sfo['DISC_ID'] + '00')
@@ -1768,7 +1799,7 @@ def prepare_prxs(args):
                     else:
                         print('Savedata roundtrip verified in a fresh process', flush=True)
             else:
-                run_modules(command, modules)
+                run_modules(command, modules, env=dict(os.environ, PSP_NATIVE_MODEL=args.model))
     elif args.start_vsh:
         print('Stage: Starting PSP', flush=True)
         # A game started from the XMB renders like a direct session: same GE execution, raster lanes and memory.
@@ -1778,7 +1809,7 @@ def prepare_prxs(args):
         env.pop('PSP_NATIVE_VSH_SAVEDATA', None)
         env.pop('PSP_NATIVE_VSH_UMD', None)
         env.update(game_env)
-        if getattr(args, 'vsh_flash', None) and (index := vsh_index(args.vsh_flash)):
+        if getattr(args, 'vsh_flash', None) and (index := vsh_index(args.vsh_flash, args.model)):
             env.update(PSP_NATIVE_VSH_INDEX_CONTAINER=str(index[0].resolve()), PSP_NATIVE_VSH_INDEX_TEXT=str(index[1].resolve()))
             print(f'VSH index plaintext ({index[2]}):', index[1], flush=True)
         disc = args.umd
@@ -1787,11 +1818,11 @@ def prepare_prxs(args):
             print('UMD inserted:', disc.name, flush=True)
         if args.console_state:
             # One console keeps its flash1 (registry, themes), memory stick and IdStorage across boots.
-            console = LOCAL / 'state' / 'console'
+            console = LOCAL / 'state' / ('console' if args.model == 'psp-1000' else 'console-' + args.model)
             console.mkdir(parents=True, exist_ok=True)
             if args.import_idstorage:
                 import_idstorage(console, args.import_idstorage)
-            settings = console_settings(console, args.console_region)
+            settings = console_settings(console, args.console_region, args.model)
             if idstorage := console_idstorage(console):
                 # The user's own factory IdStorage replaces the regional configuration; they never mix.
                 env.update(PSP_NATIVE_IDSTORAGE=str(idstorage.resolve()))
@@ -1816,11 +1847,14 @@ def prepare_prxs(args):
                 with session_stop():
                     run_modules(command, modules, env=env)
     else:
-        run_modules(command, modules, env=dict(os.environ, **game_env))
+        run_modules(command, modules, env=dict(os.environ, PSP_NATIVE_MODEL=args.model, **game_env))
     # Publish only after the host accepts the ABI, mappings and registration.
     for identity, _, _ in pending:
         root = prx_cache(identity)
         write_json(root / 'receipt.json', dict(identity=identity, artifact_sha256=candidates[root][1]))
+
+
+NO_DRIVE = 'The PSP Go has no UMD drive; choose another model for a disc'
 
 
 def route_disc(args):
@@ -1832,6 +1866,8 @@ def route_disc(args):
         return
     if args.umd or args.vsh_set or args.prx or args.guest or args.start_vsh or args.prepare_missing:
         raise ValueError('Use one ISO and the original menu for disc sessions')
+    if args.model == 'psp-go':
+        raise ValueError(NO_DRIVE)
     launcher = LOCAL / 'launcher'
     settings = launcher / 'settings.json'
     configured = read_json(settings).get('xmbFlash') if settings.is_file() else None
@@ -1844,7 +1880,7 @@ def route_disc(args):
                    and e.get('headerTitle') == '6.61' and re.fullmatch('[0-9a-f]{64}', e.get('sha256', ''))}
         profiles = {LOCAL, *(p.parent.parent for p in LOCAL.glob('*/build/prx-abi.txt'))}
         candidates = {p / 'firmware' / h / 'F0' for h in updates for p in profiles}
-        matches = [p for p in candidates if p.is_dir() and p.resolve() == p and
+        matches = [p for p in candidates if p.is_dir() and p.resolve() == p and args.model in flash_models(p) and
                    (p/'vsh/module/vshmain.prx').is_file() and (p/'kd/registry.prx').is_file() and (p.parent/'F1').is_dir()]
         packages = [Path(e['path']) for e in entries if e.get('sha256') in updates and e.get('status') == 'ready'
                     and Path(e.get('path', '')).is_file()]
@@ -1909,7 +1945,7 @@ def main():
     parser.add_argument('--load-base', type=lambda v: int(v, 0), default=DEFAULT_LOAD_BASE)
     parser.add_argument('--jobs', type=int, default=None,
                         help='parallel compiler processes (default: one per logical CPU within free memory)')
-    parser.add_argument('--model', choices=list(MODELS), default='psp-1000')
+    parser.add_argument('--model', choices=list(MODELS), default='psp-1000', help='console hardware profile')
     parser.add_argument('--ge', choices=['thread', 'sync'], default='thread', help='GE beside the guest (A6) or synchronous (diagnosis)')
     parser.add_argument('--lanes', default='auto', help='software raster lanes 1-8, or auto')
     parser.add_argument('--raster-memory', choices=['direct', 'checked'], default='direct')
@@ -1938,15 +1974,19 @@ def main():
         if args.command not in ('prepare-prx', 'check-prx') or args.prx or not args.content.exists():
             raise ValueError('--vsh-set needs prepare-prx or check-prx with the 6.61 update or a flash0 directory and no --prx')
         flash = args.vsh_flash = system_flash(args.content)
+        if (models := flash_models(flash)) and args.model not in models:
+            raise ValueError(f"This system software is for {', '.join(models)}, not {args.model}: "
+                             'the PSP Go has its own 6.61 update')
         if args.decrypted_index:
             if args.command != 'prepare-prx':
                 raise ValueError('--decrypted-index needs prepare-prx')
-            import_index(flash, args.decrypted_index)
-        args.load_base, args.content = VSH_661_01G[0][0], flash / VSH_661_01G[0][1]
-        args.prx = [(hex(b), str(flash / path)) for b, path in VSH_661_01G[1:]]
+            import_index(flash, args.decrypted_index, args.model)
+        (args.load_base, first), *others = vsh_modules(args.model)
+        args.content = flash / first
+        args.prx = [(hex(b), str(flash / path)) for b, path in others]
     base = args.load_base
-    minimum = 0x08000000 if args.command in ('prepare-prx', 'check-prx') else 0x08800000
-    if base & 3 or not minimum <= base < 0x0A000000:
+    minimum, limit = (0x08000000, 0x0C000000) if args.command in ('prepare-prx', 'check-prx') else (0x08800000, 0x0A000000)
+    if base & 3 or not minimum <= base < limit:
         raise ValueError('Invalid user-module load base')
     if args.jobs is None:
         args.jobs = default_jobs(memory=available_memory())
@@ -1972,6 +2012,8 @@ def main():
         raise ValueError('--import-idstorage requires --start-vsh --console-state')
     if args.console_region and not args.start_vsh:
         raise ValueError('--console-region requires --start-vsh')
+    if args.umd and args.model == 'psp-go':
+        raise ValueError(NO_DRIVE)
     if args.umd and not ((args.start_vsh or (args.command == 'prepare-prx' and args.vsh_set))
                          and args.umd.is_file() and args.umd.suffix.lower() == '.iso'):
         raise ValueError('--umd requires --start-vsh (or prepare-prx --vsh-set) and an ISO file')

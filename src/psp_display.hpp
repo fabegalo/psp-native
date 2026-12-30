@@ -31,12 +31,17 @@ private:
     std::vector<std::uint32_t> pixels_=std::vector<std::uint32_t>(480*272);
     bool mode_set_{},lcd_on_{true},has_color_{};
     unsigned hold_mode_{};
+    std::int8_t color_space_{},adaptive_backlight_{};  // display_03g state+0x6D and +0x6F
     std::map<unsigned,Interrupt> handlers_;
     std::uint64_t blank_{};
     std::uint64_t vcount_{};
     // LCD backlight: display_01g selection index and brightness percent. Without an
     // IdStorage LCD calibration key its selection table is {0,24,40,72,100}.
     unsigned backlight_sel_{1},brightness_{24};
+    // display_02g's video encoder (sceDve_driver, state+0x80), which a PSP-1000 lacks. No cable is ever attached,
+    // so these are the settings the firmware may still make for one.
+    void bind_video_encoder();
+    struct VideoEncoder {unsigned output{},interlace{},hold{},position{15};std::array<unsigned,3> picture{};} encoder_;
     void present();
 };
 }

@@ -148,6 +148,22 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
         out.x=static_cast<std::int64_t>(x*16);out.y=static_cast<std::int64_t>(y*16);
         if(!through){out.x-=r[0x4c]&0xffff;out.y-=r[0x4d]&0xffff;}return out;
     };
+    // One screen triangle; `last` gives the flat color, and a sprite has no facing to cull.
+    auto emit=[&](const Screen& a,Screen b,Screen d,const Transformed& last,bool faced){
+        auto area=edge(a,b,d.x,d.y);if(!area)return;
+        if(c.live&&!triangle_count)std::cout<<"GE first triangle: xy16="<<a.x<<','<<a.y<<' '<<b.x<<','<<b.y<<' '<<d.x<<','<<d.y<<" area="<<area<<" rgba="<<a.color[0]<<','<<a.color[1]<<','<<a.color[2]<<','<<a.color[3]<<" uv="<<a.u<<','<<a.v<<" z="<<a.z<<" near="<<r[0xd6]<<" far="<<r[0xd7]<<'\n';
+        ++triangle_count;
+        // sceGuFrontFace inverts the public order; screen Y also increases downward.
+        if(faced&&!(r[0xd3]&1)&&(r[0x1d]&1)&&((area>0)!=(bool(r[0x9b]&1)))){++culled;return;}
+        if(area<0){std::swap(b,d);area=-area;}
+        // Pairwise min/max: MSVC sends initializer lists through its vectorized dispatcher, per triangle.
+        const int x0=std::max(min_x,int(std::ceil((std::min(a.x,std::min(b.x,d.x))-8)/16.0))),y0=std::max(min_y,int(std::ceil((std::min(a.y,std::min(b.y,d.y))-8)/16.0)));
+        const int x1=std::min(max_x,int(std::ceil((std::max(a.x,std::max(b.x,d.x))-8)/16.0))),y1=std::min(max_y,int(std::ceil((std::max(a.y,std::max(b.y,d.y))-8)/16.0)));
+        const auto filter=r[0xc6];if(textured&&!supported_filter(filter))fail(c,"GE triangle texture filter is undefined");
+        if(x0>=x1||y0>=y1)return;
+        out.push_back({a,b,d,area,{x0,y0,x1,y1},last.color,last.secondary});if(rows)rows->push_back(packed_rows(y0,y1));bounds.work+=std::uint64_t(x1-x0)*(y1-y0);
+        bounds.x0=std::min(bounds.x0,x0);bounds.y0=std::min(bounds.y0,y0);bounds.x1=std::max(bounds.x1,x1);bounds.y1=std::max(bounds.y1,y1);
+    };
     auto raster=[&](const Transformed& v0,const Transformed& v1,const Transformed& v2){
         if((v0.outside|v1.outside|v2.outside)&Transformed::invalid_position)return;
         // A triangle clipped against one plane has at most four vertices.
@@ -189,22 +205,7 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
             }
         }
         if(invalid_screen)return;
-        const auto& root=projected[0];
-        for(std::size_t i=1;i+1<polygon_size;++i) {
-            Screen a=root,b=projected[i],d=projected[i+1];auto area=edge(a,b,d.x,d.y);if(!area)continue;
-            if(c.live&&!triangle_count)std::cout<<"GE first triangle: xy16="<<a.x<<','<<a.y<<' '<<b.x<<','<<b.y<<' '<<d.x<<','<<d.y<<" area="<<area<<" rgba="<<a.color[0]<<','<<a.color[1]<<','<<a.color[2]<<','<<a.color[3]<<" uv="<<a.u<<','<<a.v<<" z="<<a.z<<" near="<<r[0xd6]<<" far="<<r[0xd7]<<'\n';
-            ++triangle_count;
-            // sceGuFrontFace inverts the public order; screen Y also increases downward.
-            if(!(r[0xd3]&1)&&(r[0x1d]&1)&&((area>0)!=(bool(r[0x9b]&1)))){++culled;continue;}
-            if(area<0){std::swap(b,d);area=-area;}
-            // Pairwise min/max: MSVC sends initializer lists through its vectorized dispatcher, per triangle.
-            const int x0=std::max(min_x,int(std::ceil((std::min(a.x,std::min(b.x,d.x))-8)/16.0))),y0=std::max(min_y,int(std::ceil((std::min(a.y,std::min(b.y,d.y))-8)/16.0)));
-            const int x1=std::min(max_x,int(std::ceil((std::max(a.x,std::max(b.x,d.x))-8)/16.0))),y1=std::min(max_y,int(std::ceil((std::max(a.y,std::max(b.y,d.y))-8)/16.0)));
-            const auto filter=r[0xc6];if(textured&&!supported_filter(filter))fail(c,"GE triangle texture filter is undefined");
-            if(x0>=x1||y0>=y1)continue;
-            out.push_back({a,b,d,area,{x0,y0,x1,y1},v2.color,v2.secondary});if(rows)rows->push_back(packed_rows(y0,y1));bounds.work+=std::uint64_t(x1-x0)*(y1-y0);
-            bounds.x0=std::min(bounds.x0,x0);bounds.y0=std::min(bounds.y0,y0);bounds.x1=std::max(bounds.x1,x1);bounds.y1=std::max(bounds.y1,y1);
-        }
+        for(std::size_t i=1;i+1<polygon_size;++i)emit(projected[0],projected[i],projected[i+1],v2,true);
     };
     if(type<3){
         // Lines clip only at the near plane and are dropped whole when either end leaves the screen range.
@@ -229,6 +230,21 @@ GeServices::Bounds GeServices::build(const DrawContext& c,Carry& carry,unsigned 
         };
         if(type==1)for(unsigned i=0;i+1<count;i+=2)segment(at(i),at(i+1));
         else for(unsigned i=1;i<count;++i)segment(at(i-1),at(i));
+        return bounds;
+    }
+    // A transformed sprite is the upright rectangle between its two projected corners, one inside the near plane at
+    // least by each: the second gives its depth, color and fog, and the texture runs across it without perspective.
+    if(type==6){
+        for(unsigned i=0;i+1<count;i+=2){
+            const auto& v0=at(i);const auto& v1=at(i+1);
+            if((v0.outside|v1.outside)&Transformed::invalid_position||v0.outside&v1.outside)continue;
+            if(!through&&(v0.position[3]<=0||v1.position[3]<=0||(clipping&&(v0.position[3]+v0.position[2]<0||v1.position[3]+v1.position[2]<0))))continue;
+            invalid_screen=false;auto a=screen(v0),b=screen(v1);if(invalid_screen)continue;
+            for(auto* corner:{&a,&b}){const auto q=corner->q;corner->u/=q;corner->v/=q;corner->q=1;}
+            a.z=b.z;a.color=b.color;a.secondary=b.secondary;a.fog=b.fog;a.invw=b.invw;
+            auto right=b,below=b;right.y=a.y;right.v=a.v;below.x=a.x;below.u=a.u;
+            emit(a,right,b,v1,false);emit(a,b,below,v1,false);
+        }
         return bounds;
     }
     if(type==3)for(unsigned i=0;i+2<count;i+=3)raster(at(i),at(i+1),at(i+2));

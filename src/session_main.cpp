@@ -99,7 +99,8 @@ int main(int argc, char** argv) {
 #else
         setenv("PSPRECOMP_CHAIN_DEPTH","1",0);
 #endif
-        psprecomp::Runtime machine;
+        const auto& profile=pspnative::selected_profile();
+        psprecomp::Runtime machine(profile.ram_size,profile.edram_size);
         auto image = psprecomp::Elf32Image::from_file(input);
         auto relocations = image.load_and_relocate(machine.memory(), pspnative::module_load_base);
         if (relocations.invalid || relocations.unsupported) throw psprecomp::Error("Unsupported relocation");
@@ -113,14 +114,14 @@ int main(int argc, char** argv) {
         const std::string argument="disc0:/PSP_GAME/SYSDIR/EBOOT.BIN";
         psprecomp::register_generated_functions(machine);
         psprecomp::set_runtime_heartbeat_hook(&heartbeat,1024);
-        pspnative::Kernel kernel(machine,image,pspnative::module_load_base);
+        pspnative::Kernel kernel(machine,image,pspnative::module_load_base,profile);
         pspnative::UtilityModules modules(kernel);
         pspnative::MediaServices media(kernel,modules);
         pspnative::SasServices sas(kernel,modules);
         pspnative::MpegServices mpeg(kernel,modules);
         pspnative::AudioServices audio(kernel);
         pspnative::DeviceServices devices(kernel,argc==3);
-        pspnative::HostWindow window;
+        pspnative::HostWindow window(profile.title);
         pspnative::ControllerServices controller(kernel,window);
         bool direct_raster_memory=false;unsigned raster_threads=1;
         if(const auto* text=std::getenv("PSP_NATIVE_RASTER_MEMORY")){

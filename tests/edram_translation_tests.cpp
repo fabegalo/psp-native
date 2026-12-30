@@ -89,6 +89,27 @@ int main(){try{
     std::thread controller([&]{while(!done.load()){memory.set_vram_translation_width(0x400);memory.set_vram_translation_width(0x800);}});
     bool coherent=true;for(unsigned i=0;i<10000;++i){const auto value=memory.device_load32(address);coherent&=value==a||value==b;}
     done=true;controller.join();require(coherent);
+    {
+        // 4 MiB of eDRAM starts with 2 MiB mapped as above; mapped whole it is linear, without mirrors.
+        psprecomp::GuestMemory large(0x04000000,0x00400000);
+        require(large.vram_size()==0x00200000&&large.vram_bytes().size()==0x00400000);
+        large.set_vram_translation_width(0x800);
+        large.device_store32(0x04000000,0x12345678);require(large.device_load32(0x04400000)==0x12345678);
+        large.set_vram_size(0x00400000);
+        require(large.vram_size()==0x00400000&&large.device_load32(0x04000000)==0x12345678);
+        std::vector<std::uint8_t> image(0x00400000),back(image.size());
+        for(unsigned i=0;i<image.size();++i)image[i]=std::uint8_t(i*31+(i>>11));
+        large.device_copy_in(0x04000000,image);large.device_copy_out(0x04000000,back);
+        require(back==image&&std::equal(image.begin(),image.end(),large.vram_bytes().begin()));
+        require(large.raw_pointer(0x44200000,0x200000)==large.vram_bytes().data()+0x200000&&!large.raw_pointer(0x44200001,0x200000));
+        require(large.device_load32(0x041ffffe)==(image[0x1ffffe]|image[0x1fffff]<<8|image[0x200000]<<16|unsigned(image[0x200001])<<24));
+        require(large.contains(0x043ffffc,4)&&!large.contains(0x043ffffd,4)&&!large.contains(0x04400000,4));
+        rejected=false;try{large.load32(0x04400000);}catch(const std::exception&){rejected=true;}require(rejected);
+        large.enable_data_cache();large.store32(0x04300010,77);require(large.load32(0x44300010)!=77);
+        large.dcache_all(true,true);require(large.load32(0x44300010)==77);
+        large.set_vram_size(0x00200000);require(large.contains(0x047ffffc,4));
+        rejected=false;try{memory.set_vram_size(0x00400000);}catch(const std::exception&){rejected=true;}require(rejected);
+    }
     std::cout<<"PASS: eDRAM layouts, aliases, AOT, bulk access and cache coherence\n";
     return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}
