@@ -1,5 +1,21 @@
 cmake_minimum_required(VERSION 3.24)
 project(psp_native LANGUAGES CXX)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_GENERATOR MATCHES "^Ninja")
+    # Ninja matches /showIncludes as raw bytes. CMake can decode the localized
+    # prefix with the wrong code page, silently leaving stale kernel layouts.
+    set(probe_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/psp-includes")
+    file(MAKE_DIRECTORY "${probe_dir}")
+    file(WRITE "${probe_dir}/probe.hpp" "// Dependency probe\n")
+    file(WRITE "${probe_dir}/probe.cpp" "#include \"probe.hpp\"\n")
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /nologo /Zs /showIncludes probe.cpp
+        WORKING_DIRECTORY "${probe_dir}" OUTPUT_VARIABLE includes ENCODING NONE
+        COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT includes MATCHES "([^\r\n]+: +)[A-Za-z]:[^\r\n]*probe[.]hpp")
+        message(FATAL_ERROR "MSVC did not report the dependency probe header")
+    endif()
+    set(CMAKE_CL_SHOWINCLUDES_PREFIX "${CMAKE_MATCH_1}")
+endif()
+
 # The version of the launcher, CLI, runtime, manifests, packages and tags comes from Conventional
 # Commits (scripts/compute_version.py). CI and packages write VERSION, which a package's
 # preparations read without looking for Python; a development tree computes it and marks it -dev.
@@ -285,6 +301,13 @@ set_tests_properties(psp_fixed_pool_waits psp_kernel_events PROPERTIES TIMEOUT 1
 add_executable(runtime_services_tests tests/runtime_services_tests.cpp)
 target_link_libraries(runtime_services_tests PRIVATE psp_runtime)
 add_test(NAME psp_media_services COMMAND runtime_services_tests)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_GENERATOR MATCHES "^Ninja")
+    # Check the recorded edge, not just the prefix written by CMake.
+    set(sas_object "$<FILTER:$<TARGET_OBJECTS:psp_runtime>,INCLUDE,/psp_sas[.]cpp[.]obj>")
+    add_test(NAME psp_sas_header_tracking COMMAND "${CMAKE_MAKE_PROGRAM}" -t deps
+        "$<PATH:RELATIVE_PATH,${sas_object},${CMAKE_CURRENT_BINARY_DIR}>")
+    set_tests_properties(psp_sas_header_tracking PROPERTIES PASS_REGULAR_EXPRESSION "psp_kernel[.]hpp")
+endif()
 add_executable(ge_tests tests/ge_tests.cpp)
 target_link_libraries(ge_tests PRIVATE psp_runtime)
 add_test(NAME psp_ge_memory COMMAND ge_tests)
