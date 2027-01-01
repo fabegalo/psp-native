@@ -5,6 +5,8 @@
 #include "psp_sas.hpp"
 #include "psp_devices.hpp"
 #include "psp_audio.hpp"
+#include "mp3_decoder.hpp"
+#include <array>
 #include "psp_ge.hpp"
 #include <initializer_list>
 #include <vector>
@@ -246,8 +248,27 @@ static void kirk_entropy(pspnative::DeviceServices::EntropySource source,const c
     }
     require(memory.load32(address-4)==0x12345678&&memory.load32(address+20)==0x76543210);
 }
+static void mp3_mode_extension() {
+    // MPEG-1 Layer III mono, 32 kbps at 44.1 kHz. Each granule codes one
+    // positive spectral line (table 1). Mode extension only applies to joint stereo.
+    std::array<std::uint8_t,104> frame{
+        0xff,0xfb,0x10,0xc0,0x00,0x00,0x00,0x0c,0x03,0x90,0x00,
+        0x80,0x00,0x00,0x01,0x80,0x72,0x00,0x10,0x00,0x00,0x48};
+    auto decode=[&] {
+        pspnative::Mp3Decoder decoder;
+        std::array<std::int16_t,2304> pcm{};
+        const auto result=decoder.decode(frame,pcm);
+        require(result.bytes==frame.size()&&result.samples==1152);
+        return pcm;
+    };
+    const auto mono=decode();
+    require(std::any_of(mono.begin(),mono.end(),[](auto sample){return sample!=0;}));
+    frame[3]|=0x10;
+    require(decode()==mono);
+}
 int main(int argc,char** argv) {
     try {
+        mp3_mode_extension();
         {
             std::array<std::uint8_t,20> a{},b{};
             require(pspnative::DeviceServices::system_entropy(a.data(),a.size())&&pspnative::DeviceServices::system_entropy(b.data(),b.size())&&a!=b);

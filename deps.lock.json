@@ -782,12 +782,12 @@
     {
       "name": "minimp3",
       "url": "https://github.com/lieff/minimp3",
-      "revision": "928adbca79502dbeb4cd6dc8194c31c36228e221",
+      "revision": "e73087afd1ffbdb66ae22598d419fee8ec667163",
       "license": "CC0-1.0",
       "role": "MP3 frame decoder of the Media Engine codec service on every host; scalar code only",
       "source_root": "third_party/minimp3",
       "source_sha256": {
-        "minimp3.h": "fd0653dd2fc64a508013bf1069259a1d83dd225ebbebc2971295f1249603bd4e",
+        "minimp3.h": "7fa06966651dba06002c0f71a9adc395475b440b2b2e0e473b0c52fafeb359e6",
         "LICENSE": "6a1ee543e5282cd9061881edf462e6fdab181f328da71fc2c9a6950a80e94d01"
       },
       "host_adapter": "src/mp3_decoder.cpp (own BSD-3-Clause)"
