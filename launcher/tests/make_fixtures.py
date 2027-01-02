@@ -1,6 +1,8 @@
 """Synthetic launcher test content: a minimal ISO9660 image laid out like a UMD, an
 encrypted-looking one, a homebrew PBP and a system-update-shaped PBP. None of it is
 PSP software (the ELF is a bare header); it only exercises identification."""
+import json
+import locale
 import shutil
 import struct
 import sys
@@ -87,9 +89,17 @@ def pbp(sections):
     return b'\0PBP' + struct.pack('<I', 0x10000) + struct.pack('<8I', *offsets) + body
 
 
+# A saved language other than the system's shows whether the window applies it at start.
+def settings(root):
+    language = 'en' if (locale.getlocale()[0] or '').lower().startswith(('pt', 'portuguese')) else 'pt-BR'
+    (root / 'data').mkdir(parents=True)
+    (root / 'data/settings.json').write_text(json.dumps({'schema': 1, 'language': language}), encoding='utf-8')
+
+
 if __name__ == '__main__':
     root = Path(sys.argv[1])
     shutil.rmtree(root, ignore_errors=True)
+    settings(root)
     games, homebrew, firmware = (root / 'content' / name for name in ('games', 'homebrew', 'firmware'))
     for folder in (games, homebrew / 'Launcher Homebrew', firmware):
         folder.mkdir(parents=True)
