@@ -114,6 +114,24 @@ def check_binary(path, name, target):
             raise ValueError('Invalid Windows binary: ' + name)
 
 
+def verify_qt(root, manifest):
+    pins = json.loads((root / 'release-tools.lock.json').read_bytes())
+    lock = json.loads((root / 'scripts/qt.lock.json').read_bytes())
+    qt_version = lock['version']
+    if manifest.get('qt_version') != qt_version:
+        raise ValueError('Qt version differs from the lock')
+    target = manifest['platform']
+    kit = lock['kits']['macos' if target.startswith('macos-') else target]
+    if set(pins['qt_sources']) != set(kit) - {'icu'}:
+        raise ValueError('Qt sources differ from the kit modules')
+    sources = (root / 'licenses/Qt/SOURCES.txt').read_text(encoding='utf-8')
+    for module, entry in pins['qt_sources'].items():
+        if (not entry['url'].endswith(f'/{module}-everywhere-src-{qt_version}.tar.xz')
+                or f"{entry['url']}\n  sha256 {entry['sha256']}" not in sources
+                or not (root / 'licenses/Qt' / module / 'LGPL-3.0-only.txt').is_file()):
+            raise ValueError('missing or mismatched Qt source notice or license: ' + module)
+
+
 def verify(root):
     root = Path(root).resolve()
     manifest = json.loads((root / 'package-manifest.json').read_text(encoding='utf-8'))
@@ -149,6 +167,7 @@ def verify(root):
                 raise ValueError('package file changed: ' + name)
         check_binary(path, name, manifest['platform'])
     windows = manifest['platform'].startswith('windows-')
+    verify_qt(root, manifest)
     if windows or manifest.get('interactive_host'):
         verify_achievements(root, manifest['platform'])
     if manifest.get('interactive_host'):

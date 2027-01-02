@@ -92,36 +92,11 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install ninja
 
-      # The same pinned Qt 6.8.3 as Windows, so licenses/Qt/SOURCES.txt matches every package.
-      - name: Install Qt 6.8.3 (official archives, SHA-1 verified, Linux/macOS)
-        if: runner.os != 'Windows'
+      - name: Install Qt from the SHA-256 lock
         shell: bash
         run: |
-          set -euo pipefail
-          case "${{ matrix.platform }}" in
-            linux-x64) host=linux_x64 kit=linux_gcc_64 version=6.8.3-0-202503201345
-              suffix=Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64 icu=icu-linux-Rhel8.6-x86_64.7z ;;
-            linux-arm64) host=linux_arm64 kit=linux_gcc_arm64 version=6.8.3-0-202503201345
-              suffix=Linux-Ubuntu_24_04-GCC-Linux-Ubuntu_24_04-AARCH64 icu=icu-linux-Debian11.6-arm64.7z ;;
-            macos-*) host=mac_x64 kit=clang_64 version=6.8.3-0-202503201723
-              suffix=MacOS-MacOS_14-Clang-MacOS-MacOS_14-X86_64-ARM64 icu= ;;
-          esac
-          repo="https://download.qt.io/online/qtsdkrepository/$host/desktop/qt6_683/qt6_683"
-          prefix="$RUNNER_TEMP/qt/$kit"
-          mkdir -p "$prefix"
-          fetch() { # package, archive file name, destination
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/qt.7z" "$repo/$1/$version$2"
-            expected="$(curl -fsSL --retry 3 "$repo/$1/$version$2.sha1" | cut -d' ' -f1)"
-            [[ "$expected" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "invalid SHA-1 file for $2"; exit 1; }
-            echo "$expected  $RUNNER_TEMP/qt.7z" | shasum -a 1 -c -
-            mkdir -p "$3"
-            bsdtar -xf "$RUNNER_TEMP/qt.7z" -C "$3"
-          }
-          for module in qtbase qtdeclarative qtsvg; do fetch "qt.qt6.683.$kit" "$module-$suffix.7z" "$prefix"; done
-          fetch "qt.qt6.683.addons.qtimageformats.$kit" "qtimageformats-$suffix.7z" "$prefix"
-          # The ICU archive holds bare libraries for Qt's lib/ folder.
-          [ -z "$icu" ] || fetch "qt.qt6.683.$kit" "$icu" "$prefix/lib"
-          echo "QT_PREFIX=$prefix" >> "$GITHUB_ENV"
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" scripts/bootstrap_qt.py "${{ matrix.platform }}" --root "$RUNNER_TEMP/qt" --cache "$RUNNER_TEMP/release-cache" --github-env
 
       # SDL loads X11/Wayland/ALSA/PulseAudio/PipeWire at run time, so users need none of the -dev packages.
       - name: Build SDL 3 (pinned source, SHA-256 verified, Linux/macOS)
@@ -140,45 +115,6 @@ jobs:
           cmake --build "$RUNNER_TEMP/sdl3-build" --parallel 3
           cmake --install "$RUNNER_TEMP/sdl3-build"
           echo "SDL3_PREFIX=$RUNNER_TEMP/sdl3" >> "$GITHUB_ENV"
-
-      - name: Install Qt 6.8.3 (official archives, SHA-1 verified, Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $ProgressPreference = "SilentlyContinue"
-          $repo = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683"
-          $version = "6.8.3-0-202503201308"
-          $root = Join-Path $env:RUNNER_TEMP "qt"
-          function Get-QtPackage([string]$package, [string]$suffix, [string[]]$modules, [string]$destination) {
-            foreach ($module in $modules) {
-              $name = "$version$module-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-$suffix.7z"
-              $url = "$repo/$package/$name"
-              $file = Join-Path $env:RUNNER_TEMP "$module-$suffix.7z"
-              Invoke-WebRequest -Uri $url -OutFile $file
-              Invoke-WebRequest -Uri "$url.sha1" -OutFile "$file.sha1"
-              $expected = (Get-Content -LiteralPath "$file.sha1" -Raw).Trim().Split(" ")[0]
-              if ($expected -notmatch '^[0-9a-fA-F]{40}$') { throw "Invalid SHA-1 file for $name" }
-              if ((Get-FileHash -Algorithm SHA1 $file).Hash -ne $expected.ToUpperInvariant()) { throw "SHA-1 mismatch for $name" }
-              New-Item -ItemType Directory -Force $destination | Out-Null
-              if (Get-Command 7z -ErrorAction SilentlyContinue) { & 7z x -y -bd "-o$destination" $file | Out-Null } else { tar -xf $file -C $destination }
-              if ($LASTEXITCODE -ne 0) { throw "Cannot extract $name" }
-            }
-          }
-          $modules = @("qtbase", "qtdeclarative", "qtsvg")
-          $x64 = Join-Path $root "msvc2022_64"
-          # x64 Qt: the target on x64, the host tools (moc, qmlcachegen, windeployqt) on ARM64.
-          Get-QtPackage "qt.qt6.683.win64_msvc2022_64" "X86_64" $modules $x64
-          Get-QtPackage "qt.qt6.683.addons.qtimageformats.win64_msvc2022_64" "X86_64" @("qtimageformats") $x64
-          if ("${{ matrix.arch }}" -eq "arm64") {
-            $arm64 = Join-Path $root "msvc2022_arm64"
-            Get-QtPackage "qt.qt6.683.win64_msvc2022_arm64_cross_compiled" "ARM64" $modules $arm64
-            Get-QtPackage "qt.qt6.683.addons.qtimageformats.win64_msvc2022_arm64_cross_compiled" "ARM64" @("qtimageformats") $arm64
-            "QT_PREFIX=$arm64" >> $env:GITHUB_ENV
-            "QT_HOST=$x64" >> $env:GITHUB_ENV
-          } else {
-            "QT_PREFIX=$x64" >> $env:GITHUB_ENV
-          }
 
       # MSVC: the C++ library and SDK a user's preparation links (scripts/psp.py compiles with the pinned LLVM).
       - name: Enter the native C++ environment (Windows)
@@ -238,7 +174,7 @@ jobs:
           elif [ "$RUNNER_OS" = Linux ]; then
             extra+=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
           fi
-          [ "$RUNNER_OS" != macOS ] || extra+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0)  # Qt 6.8's minimum, not the runner's macOS
+          [ "$RUNNER_OS" != macOS ] || extra+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0)  # The launcher sets its own Qt minimum.
           "${configure[@]}" -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSP_NATIVE_LAUNCHER=ON "-DCMAKE_PREFIX_PATH=$QT_PREFIX;${SDL3_PREFIX:-}" "${extra[@]}"
 
       - name: Build the runtime, tools and launcher

@@ -21,7 +21,7 @@ Download the package for your system from [Releases](https://github.com/fabegalo
 
 - **Windows x64 and ARM64:** downloads the LLVM compiler (about 900 MB) and opens Microsoft's C++ Build Tools installer if they are missing. You accept Microsoft's license and the administrator prompt there.
 - **Linux x64 and ARM64** (Ubuntu 24.04, Debian 13 or another desktop with glibc 2.39 or later): downloads a private compiler (about 90 MB) into your user folder. The system is not changed and no password is asked.
-- **macOS 12 or later:** opens Apple's Command Line Tools installer if they are missing. The app is not notarized: before opening it the first time, run `xattr -dr com.apple.quarantine` on the extracted folder.
+- **macOS 14.4 or later:** opens Apple's Command Line Tools installer if they are missing. The app is not notarized: before opening it the first time, run `xattr -dr com.apple.quarantine` on the extracted folder.
 
 `python scripts/psp.py tools` does the same without the launcher.
 
@@ -31,7 +31,7 @@ Download the package for your system from [Releases](https://github.com/fabegalo
 <summary>Build commands</summary>
 
 Windows builds use Git, PowerShell 7, Python 3.10+, Ninja and the Windows SDK
-and C++ libraries from Visual Studio 2022 or later. The launcher needs Qt 6.8.
+and C++ libraries from Visual Studio 2022 or later. The launcher needs Qt 6.12.1.
 The first build or game preparation installs LLVM 23.1.7 in your user folder after a SHA-256
 check. Both use the same clang-cl and lld-link. A Linux or macOS checkout uses the
 system's Clang and needs SDL 3.2 or later for the window (`-DCMAKE_PREFIX_PATH="<Qt>;<SDL3>"`);
@@ -43,7 +43,8 @@ In an x64 developer shell:
 ```powershell
 ./scripts/bootstrap.ps1
 $env:PATH = "$(python scripts/cmake_tool.py);$env:PATH"
-python scripts/configure_windows.py -S . -B build/llvm -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=<Qt 6.8 msvc2022_64>"
+python scripts/bootstrap_qt.py windows-x64 --root .local/qt --cache .local/release-cache
+python scripts/configure_windows.py -S . -B build/llvm -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSP_NATIVE_LAUNCHER=ON "-DCMAKE_PREFIX_PATH=$PWD/.local/qt/windows-x64"
 cmake --build build/llvm --parallel 3
 ctest --test-dir build/llvm --output-on-failure
 python scripts/psp.py prepare content/games/your-game.iso --flash0 content/firmware/EBOOT.PBP

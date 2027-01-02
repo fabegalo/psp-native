@@ -465,7 +465,7 @@ and CLUT) and keeping the synchronous contract (about 23–25 fps estimated).
 ### Launcher, automated preparation and release packages (0.1.0-preview.1)
 
 Requested by the maintainer on 2026-12-10 for the first public preview; it adds no new
-execution, HLE or rendering choice. Boundary 1 is a Qt 6.8 Quick desktop launcher
+execution, HLE or rendering choice. Boundary 1 is a Qt 6.12.1 Quick desktop launcher
 (`launcher/`, the sibling projects' structure and visual identity) that manages the
 library, firmware slots, saves, model and session settings, controls, diagnostics and
 updates. It drives one CLI, `scripts/psp.py` (`identify`, `import`, `prepare`, `play`),

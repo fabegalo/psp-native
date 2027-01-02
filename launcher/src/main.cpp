@@ -66,6 +66,10 @@ int main(int argc, char* argv[]) {
     const QCommandLineOption window_size({QStringLiteral("window-size")}, QStringLiteral("Initial window size WxH."), QStringLiteral("size"));
     parser.addOptions({root_option, data_dir, python, automate, import_option, screenshots, expect_entries, expect_ready, job, window_size});
     parser.process(app);
+    if (parser.isSet(automate) && qstrcmp(qVersion(), QT_VERSION_STR) != 0) {
+        qCritical("automation: FAIL: loaded Qt %s, built with %s", qVersion(), QT_VERSION_STR);
+        return 1;
+    }
 
     const QString root = project_root(parser.value(root_option));
     QString data = parser.value(data_dir);

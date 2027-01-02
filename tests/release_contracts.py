@@ -182,6 +182,20 @@ def cmake_distribution():
         expect_error(lambda: package.stage_cmake(root, pin, root), 'hash mismatch')
 
 
+def qt_bootstrap():
+    with tempfile.TemporaryDirectory() as directory:
+        cache = Path(directory)
+        kit = json.loads((ROOT / 'scripts/qt.lock.json').read_bytes())['kits']['windows-x64']
+        # Keep the negative control offline on every host, including those with no extractor.
+        archive = cache / next(iter(kit.values()))['url'].rsplit('/', 1)[1]
+        archive.write_bytes(b'invalid')
+        run = subprocess.run([sys.executable, str(ROOT / 'scripts/bootstrap_qt.py'), 'windows-x64',
+                              '--root', str(cache / 'qt'), '--cache', str(cache), '--offline'],
+                             capture_output=True, text=True)
+        assert run.returncode and 'SHA-256 mismatch' in run.stderr, run
+        assert not (cache / 'qt/windows-x64').exists()
+
+
 def package_verifier():
     achievement_packages()
     with tempfile.TemporaryDirectory() as directory:
@@ -193,16 +207,35 @@ def package_verifier():
                  'licenses/ATRAC-LGPL-2.1.txt': 'LGPL', 'third_party/atrac/atrac.cpp': '',
                  'third_party/minimp3/minimp3.h': '', 'third_party/minimp3/LICENSE': 'CC0', 'third_party/aacdec/LICENSE': 'Apache',
                  'external/psprecomp/LICENSE': 'MIT', 'external/psprecomp-source.json': '{}'}
+        files['scripts/qt.lock.json'] = (ROOT / 'scripts/qt.lock.json').read_text()
+        qt_version = json.loads(files['scripts/qt.lock.json'])['version']
+        files['release-tools.lock.json'] = (ROOT / 'release-tools.lock.json').read_text(encoding='utf-8')
+        sources = json.loads(files['release-tools.lock.json'])['qt_sources']
+        files['licenses/Qt/SOURCES.txt'] = ''.join(f"{p['url']}\n  sha256 {p['sha256']}\n" for p in sources.values())
+        for module in sources:
+            files[f'licenses/Qt/{module}/LGPL-3.0-only.txt'] = 'license'
         for name, text in files.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(text, encoding='utf-8', newline='\n')
 
-        def seal(platform='linux-x64'):
-            manifest = dict(format=1, version=version, platform=platform,
+        def seal(platform='linux-x64', qt=qt_version):
+            manifest = dict(format=1, version=version, qt_version=qt, platform=platform,
                             files={p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                                    for p in root.rglob('*') if p.is_file() and p.name != 'package-manifest.json'
                                    and '__pycache__' not in p.parts})
             (root / 'package-manifest.json').write_text(json.dumps(manifest))
+        seal(qt='0.0.0')
+        expect_error(lambda: verify(root), 'Qt version differs from the lock')
+        pins = root / 'release-tools.lock.json'
+        pins.write_text('{"qt_sources": {}}')
+        seal()
+        expect_error(lambda: verify(root), 'Qt sources differ from the kit modules')
+        pins.write_text(files['release-tools.lock.json'], encoding='utf-8')
+        notice = root / 'licenses/Qt/SOURCES.txt'
+        notice.write_text('')
+        seal()
+        expect_error(lambda: verify(root), 'mismatched Qt source notice')
+        notice.write_text(files['licenses/Qt/SOURCES.txt'], encoding='utf-8')
         seal('windows-x64')
         expect_error(lambda: verify(root), 'missing RetroAchievements')
         seal()
@@ -235,5 +268,6 @@ if __name__ == '__main__':
     computed_version()
     psprecomp_cone()
     cmake_distribution()
+    qt_bootstrap()
     package_verifier()
-    print('PASS: computed version, channels, exported PSPRecomp cone and package verification')
+    print('PASS: computed version, channels, exported PSPRecomp cone, Qt lock and package verification')

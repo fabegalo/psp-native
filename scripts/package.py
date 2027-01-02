@@ -224,11 +224,13 @@ def posix_runtime(output, target, cache):
     return {name: pins[name]['version'] for name in ('python', 'cmake', 'ninja')}
 
 
-def qt_licenses(output, cache):
+def qt_licenses(output, cache, version):
     pins = json.loads((ROOT / 'release-tools.lock.json').read_text(encoding='utf-8'))['qt_sources']
-    lines = ['Qt 6.8.3 is used under the LGPL-3.0 (dynamically linked, replaceable).',
+    lines = [f'Qt {version} is used under the LGPL-3.0 (dynamically linked, replaceable).',
              'Complete corresponding sources (SHA-256 verified when this package was built):', '']
     for module, entry in pins.items():
+        if not entry['url'].endswith(f'/{module}-everywhere-src-{version}.tar.xz'):
+            raise ValueError('Qt source version differs from the kit: ' + module)
         attributions = []
         with tarfile.open(cached(entry, cache)) as archive:
             for member in archive:
@@ -258,7 +260,12 @@ def find_built(build, name):
 
 
 def deploy_qt(build, output, cache_values, target):
-    qt = Path(cache_values['Qt6_DIR']).parents[2]
+    version = json.loads((ROOT / 'scripts/qt.lock.json').read_bytes())['version']
+    qt_dir = Path(cache_values['Qt6_DIR'])
+    if not any(f'set(PACKAGE_VERSION "{version}")' in p.read_text(encoding='utf-8')
+               for p in qt_dir.glob('Qt6ConfigVersion*.cmake')):
+        raise ValueError('Qt kit differs from the lock: ' + str(qt_dir))
+    qt = qt_dir.parents[2]
     exe = '.exe' if target.startswith('windows-') else ''
     copy(find_built(build, 'psp-content' + exe), output / 'bin' / ('psp-content' + exe))
     if target.startswith('windows-'):
@@ -294,9 +301,7 @@ def deploy_qt(build, output, cache_values, target):
             subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(app)], check=True)
     else:
         deploy_qt_linux(find_built(build, LAUNCHER), output, qt)
-    found = re.findall(r'set\(PACKAGE_VERSION "([^"]+)"\)', ''.join(
-        p.read_text(encoding='utf-8') for p in Path(cache_values['Qt6_DIR']).glob('Qt6ConfigVersion*.cmake')))
-    return found[0] if found else ''
+    return version
 
 
 # X11 helpers and WebP (the launcher's own artwork; Qt for ARM64 uses the system's), which a desktop may lack.
@@ -448,7 +453,7 @@ def main():
         copy(sdk / name, output / 'tools/achievements' / name)
     if host != 'windows':
         bundle_sdl3(args.sdl3.resolve(), output)
-    qt_licenses(output, args.cache)
+    qt_licenses(output, args.cache, qt_version)
     files = {p.relative_to(output).as_posix(): sha(p) for p in sorted(output.rglob('*')) if p.is_file() and not p.is_symlink()}
     manifest = dict(format=1, name='psp-native', version=version, platform=target,
                     source_commit=git('rev-parse', 'HEAD').strip(),
