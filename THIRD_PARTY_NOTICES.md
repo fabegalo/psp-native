@@ -33,7 +33,7 @@ games, firmware, saves, captures, caches and AOT translations.
 | Clang, binutils and development files of Ubuntu 24.04 (Linux) | Not in any package. The user's computer downloads the pinned packages from Ubuntu's archive into a private folder that keeps each package's `copyright` file. |
 | X11 helper libraries (Linux packages): libxcb-cursor, -icccm, -image, -keysyms, -render-util, -util, -xkb, libxkbcommon; on ARM64 also libwebp | MIT/X11 terms, libwebp BSD-3-Clause; shared, from Ubuntu 24.04, each with its `copyright` file under `licenses/`. |
 | Python 3.15.3 (embeddable on Windows; python-build-standalone 20261215 on Linux and macOS) | PSF-2.0; `licenses/Python/LICENSE.txt`. The portable build also contains OpenSSL (Apache-2.0), expat, libffi, ncurses (MIT), zlib (Zlib), bzip2, libedit, libmpdec, libuuid, Zstandard (BSD), XZ (0BSD) and SQLite (public domain); `licenses/Python/incorporated-software.rst` holds the texts CPython publishes. |
-| CMake 3.31.12 | BSD-3-Clause; `licenses/CMake`. |
+| CMake 4.5.2 | BSD-3-Clause; `licenses/CMake`. |
 | Ninja 1.13.2 | Apache-2.0; `licenses/Ninja/LICENSE.txt`. |
 | Microsoft C/C++ runtime DLLs | Distributable code under the Visual Studio license terms; `licenses/Microsoft/Redist.txt`. The Microsoft C++ compiler itself is not redistributable and is installed by the user. |
 

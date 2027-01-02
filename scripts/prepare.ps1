@@ -11,14 +11,12 @@ $root = Split-Path $PSScriptRoot -Parent
 $source = (Resolve-Path -LiteralPath $Module).Path
 if ((Get-Item -LiteralPath $source).Length -gt 64MB) { throw 'Expected one ELF/PRX module, at most 64 MiB; extract it from its container first' }
 if (-not $CMake) {
-    $command = Get-Command cmake -ErrorAction SilentlyContinue
-    if ($command) { $CMake = $command.Source }
-    else {
-        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-        $installation = & $vswhere -latest -products '*' -property installationPath
-        $CMake = Join-Path $installation 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
-    }
+    $bin = & python (Join-Path $PSScriptRoot 'cmake_tool.py')
+    if ($LASTEXITCODE) { throw 'Cannot prepare pinned CMake' }
+    $CMake = Join-Path $bin 'cmake.exe'
 }
+$version = (Get-Content -LiteralPath (Join-Path $root 'release-tools.lock.json') -Raw | ConvertFrom-Json).'windows-x64'.cmake.version
+if ((& $CMake --version | Select-Object -First 1) -ne "cmake version $version") { throw "Expected CMake $version" }
 function Invoke-Checked([string]$Program, [string[]]$Arguments) {
     & $Program @Arguments
     if ($LASTEXITCODE) { throw "Command failed ($LASTEXITCODE): $Program" }

@@ -40,7 +40,10 @@ SOURCE_DIRS = ['src', 'scripts', 'docs', 'patches', 'third_party', 'licenses', '
 
 def sha(path):
     with open(path, 'rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+        return digest.hexdigest()
 
 
 def text_sha(path):
@@ -119,6 +122,39 @@ def project_sources(output):
             copy(ROOT / name, output / name)
 
 
+def stage_cmake(output, pin, cache, development=False):
+    """Use the same Kitware binaries and modules for a checkout, CI and a package."""
+    archive_path = cached(pin, cache)
+    windows = archive_path.suffix == '.zip'
+    suffix = '.exe' if windows else ''
+    binaries = {'cmake' + suffix, 'cmcldeps.exe'}
+    if development:
+        binaries.add('ctest' + suffix)
+    share = 'cmake-' + pin['version'].rpartition('.')[0]
+    folder = output / 'tools/cmake'
+    with (zipfile.ZipFile(archive_path) if windows else tarfile.open(archive_path)) as archive:
+        for entry in archive.infolist() if windows else archive:
+            if (windows and entry.is_dir()) or (not windows and not entry.isfile()):
+                continue
+            parts = safe_member(entry.filename if windows else entry.name).parts[1:]
+            path = PurePosixPath(*(parts[2:] if parts[:2] == ('CMake.app', 'Contents') else parts))
+            if ((path.parent.as_posix() == 'bin' and path.name in binaries) or
+                    (path.parts[:2] == ('share', share) and path.parts[2:3] != ('Help',))):
+                dest = folder / path
+            elif (path.parts[:1] == ('doc',) and 'html' not in path.parts and
+                  path.name.lower().startswith(('copying', 'copyright', 'license', 'notice'))):
+                dest = output / 'licenses/CMake' / PurePosixPath(*path.parts[2:])
+            else:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with (archive.open(entry) if windows else archive.extractfile(entry)) as source, dest.open('wb') as target:
+                shutil.copyfileobj(source, target)
+            if not windows and entry.mode & 0o111:
+                dest.chmod(0o755)
+    if not (folder / 'bin' / ('cmake' + suffix)).is_file() or not (folder / 'share' / share / 'Modules/CMake.cmake').is_file():
+        raise ValueError('incomplete CMake archive: ' + archive_path.name)
+
+
 def windows_runtime(output, architecture, cache):
     """Pinned Python/CMake/Ninja under tools/, and the Microsoft C++ runtime next to the launcher."""
     pins = json.loads((ROOT / 'release-tools.lock.json').read_text(encoding='utf-8'))['windows-' + architecture]
@@ -133,20 +169,7 @@ def windows_runtime(output, architecture, cache):
     pth = next((tools / 'python').glob('python3*._pth'))
     pth.write_text(pth.read_text(encoding='utf-8').rstrip('\n') + '\n../../scripts\n', encoding='utf-8')
     copy(tools / 'python/LICENSE.txt', licenses / 'Python/LICENSE.txt')
-    with zipfile.ZipFile(cached(pins['cmake'], cache)) as archive:
-        for item in archive.infolist():
-            relative = PurePosixPath(*safe_member(item.filename).parts[1:])
-            if item.is_dir() or not relative.parts:
-                continue
-            # cmake.exe and its modules; the HTML/manual documentation is not needed to build.
-            if relative.as_posix() == 'bin/cmake.exe' or (relative.parts[:2] == ('share', 'cmake-3.31') and relative.parts[2:3] != ('Help',)):
-                target = tools / 'cmake' / relative
-            elif relative.parts[0] == 'doc' and 'html' not in relative.parts and relative.name.lower().startswith(('copying', 'copyright', 'license')):
-                target = licenses / 'CMake' / PurePosixPath(*relative.parts[2:])
-            else:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(archive.read(item))
+    stage_cmake(output, pins['cmake'], cache)
     with zipfile.ZipFile(cached(pins['ninja'], cache)) as archive:
         (tools / 'ninja.exe').write_bytes(archive.read('ninja.exe'))
     vswhere = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -194,16 +217,7 @@ def posix_runtime(output, target, cache):
     # The modules the CLI, the updater and the tool installer import.
     subprocess.run([str(tools / 'python/bin/python3'), '-B', '-c', 'import compression.zstd, ctypes, hashlib, json, lzma, ssl, tarfile, urllib.request, zipfile'],
                    check=True)
-    with tarfile.open(cached(pins['cmake'], cache)) as archive:
-        for member in archive:
-            parts = safe_member(member.name).parts[1:]
-            relative = PurePosixPath(*(parts[2:] if parts[:2] == ('CMake.app', 'Contents') else parts))
-            if not member.isfile() or not relative.parts:
-                continue
-            if relative.as_posix() == 'bin/cmake' or relative.parts[:2] == ('share', 'cmake-3.31') and relative.parts[2:3] != ('Help',):
-                place(archive, member, tools / 'cmake' / relative)
-            elif relative.parts[0] == 'doc' and 'html' not in relative.parts and relative.name.lower().startswith(('copying', 'copyright', 'license')):
-                place(archive, member, licenses / 'CMake' / PurePosixPath(*relative.parts[2:]))
+    stage_cmake(output, pins['cmake'], cache)
     with zipfile.ZipFile(cached(pins['ninja'], cache)) as archive:
         (tools / 'ninja').write_bytes(archive.read('ninja'))
         (tools / 'ninja').chmod(0o755)

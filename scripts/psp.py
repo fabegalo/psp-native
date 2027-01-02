@@ -24,6 +24,7 @@ import tempfile
 import time
 import uuid
 
+from cmake_tool import ensure_cmake
 from compute_version import current as current_version  # VERSION in packages and CI, else computed -dev
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -555,9 +556,9 @@ def install_microsoft_tools():
 
 def prepare_tools():
     """Everything a preparation needs, installed now: the launcher's "Install tools"."""
-    missing = [name for name in ('cmake', 'ninja') if not shutil.which(name)]
-    if missing:
-        raise ValueError('Missing ' + ' and '.join(missing) + ': the release package brings them; a source checkout uses this system\'s')
+    ensure_cmake()
+    if not shutil.which('ninja'):
+        raise ValueError('Missing Ninja: a release package includes it, a source checkout needs it on PATH')
     if os.name == 'nt':
         if not microsoft_tools():
             install_microsoft_tools()
@@ -575,7 +576,7 @@ def require_tools():
     # Windows preparation compiles with the pinned LLVM (llvm_toolchain); MSVC supplies the C++ library, CRT and SDK.
     # A Linux package uses its pinned private Clang and macOS Apple's.
     linux_toolset()
-    missing = [name for name in ('cmake', 'ninja', 'cl' if os.name == 'nt' else 'clang++') if not shutil.which(name)]
+    missing = [name for name in ('ninja', 'cl' if os.name == 'nt' else 'clang++') if not shutil.which(name)]
     if sys.platform == 'darwin' and not apple_tools():
         missing.append("Apple's Command Line Tools")
     if missing:
@@ -587,7 +588,7 @@ def require_tools():
     if os.name == 'nt' and os.environ.get('VSCMD_ARG_TGT_ARCH', machine) != machine:
         # Its LIB and INCLUDE paths are the C++ library and SDK that prepared code links.
         raise ValueError(f'The {machine} Microsoft C++ environment is required (use the {machine} developer environment)')
-    return shutil.which('cmake')
+    return ensure_cmake()
 
 
 # Windows preparation uses x360-native's compiler: the official LLVM release pinned in release-tools.lock.json,
@@ -1647,10 +1648,7 @@ def run_modules(command, modules, **kw):
 
 def prepare_prxs(args):
     """Prepare relocatable images by source and base, independently of any game."""
-    cmake = shutil.which('cmake')
     checking = args.command == 'check-prx'
-    if not checking and (not cmake or not shutil.which('ninja')):
-        raise ValueError('PRX preparation needs CMake and Ninja')
     sources = [(args.load_base, args.content)] + [(int(base, 0), Path(path)) for base, path in args.prx]
     # Only XMB plugins that never coexist may share a base; the boot images and explicit --prx mappings may not.
     exclusive = sources[:VSH_BOOT_COUNT] if args.vsh_set else sources
@@ -1670,12 +1668,11 @@ def prepare_prxs(args):
             header = f.read(18)
             if header[:4] != b'\x7fELF' or header[16:] != b'\xa0\xff' or source.stat().st_size > MODULE_LIMIT:
                 raise ValueError('Expected an offline ELF PRX image')
-    config = [cmake, '-S', ROOT, '-B', BUILD, *package_achievement_args(), '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
-              '-DPSP_NATIVE_LAUNCHER=OFF', '-DPSP_NATIVE_SHARED_AOT=ON', '-DPSP_NATIVE_AOT_DIR=',
-              '-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=OFF']
     if not checking:
-        require_tools()
-        config += compiler_args()
+        cmake = require_tools()
+        config = [cmake, '-S', ROOT, '-B', BUILD, *package_achievement_args(), '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+                  '-DPSP_NATIVE_LAUNCHER=OFF', '-DPSP_NATIVE_SHARED_AOT=ON', '-DPSP_NATIVE_AOT_DIR=',
+                  '-DPSP_NATIVE_REUSE_PREPARED_LIBRARY=OFF', *compiler_args()]
         leave_older_package()
         run(config + ['-DPSP_NATIVE_PRX_DIRS='])
         build(cmake, args.jobs, 'psp_recomp', 'psp-aot-check')

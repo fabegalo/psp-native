@@ -7,9 +7,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
+import package  # noqa: E402
 import update  # noqa: E402
 from verify_package import verify, verify_psprecomp_export, verify_achievements, achievement_files  # noqa: E402
 
@@ -159,6 +161,27 @@ def achievement_packages():
             expect_error(lambda: verify_achievements(root, target), 'missing RetroAchievements component')
 
 
+def cmake_distribution():
+    lock = json.loads((ROOT / 'release-tools.lock.json').read_text(encoding='utf-8'))
+    pins = [lock[target]['cmake'] for target in package.PLATFORMS]
+    assert len({pin['version'] for pin in pins}) == 1
+    assert all('/v' + pin['version'] + '/cmake-' + pin['version'] + '-' in pin['url'] for pin in pins)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        archive = root / 'cmake.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('cmake/bin/cmake.exe', b'fixture')
+            z.writestr('cmake/bin/ctest.exe', b'fixture')
+            z.writestr('cmake/share/cmake-4.5/Modules/CMake.cmake', b'fixture')
+        pin = dict(version='4.5.2', url='https://example.invalid/cmake.zip', sha256=package.sha(archive))
+        package.stage_cmake(root, pin, root)
+        assert (root / 'tools/cmake/share/cmake-4.5/Modules/CMake.cmake').read_bytes() == b'fixture'
+        assert not (root / 'tools/cmake/bin/ctest.exe').exists()
+        expect_error(lambda: package.stage_cmake(root / 'bad', dict(pin, version='4.6.0'), root), 'incomplete CMake')
+        archive.write_bytes(b'corrupt')
+        expect_error(lambda: package.stage_cmake(root, pin, root), 'hash mismatch')
+
+
 def package_verifier():
     achievement_packages()
     with tempfile.TemporaryDirectory() as directory:
@@ -211,5 +234,6 @@ if __name__ == '__main__':
     versions()
     computed_version()
     psprecomp_cone()
+    cmake_distribution()
     package_verifier()
     print('PASS: computed version, channels, exported PSPRecomp cone and package verification')

@@ -30,16 +30,19 @@ Download the package for your system from [Releases](https://github.com/fabegalo
 <details>
 <summary>Build commands</summary>
 
-Windows builds use Git, PowerShell 7, Python 3.10+, CMake 3.24+, Ninja and the Windows SDK
+Windows builds use Git, PowerShell 7, Python 3.10+, Ninja and the Windows SDK
 and C++ libraries from Visual Studio 2022 or later. The launcher needs Qt 6.8.
 The first build or game preparation installs LLVM 23.1.7 in your user folder after a SHA-256
 check. Both use the same clang-cl and lld-link. A Linux or macOS checkout uses the
 system's Clang and needs SDL 3.2 or later for the window (`-DCMAKE_PREFIX_PATH="<Qt>;<SDL3>"`);
 on Linux also `libavcodec-dev`, `libssl-dev` and `zlib1g-dev`.
+Run `python scripts/cmake_tool.py` to provision the verified CMake 4.5.2 and CTest in
+the checkout and print their bin directory. Release packages already include CMake.
 In an x64 developer shell:
 
 ```powershell
 ./scripts/bootstrap.ps1
+$env:PATH = "$(python scripts/cmake_tool.py);$env:PATH"
 python scripts/configure_windows.py -S . -B build/llvm -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=<Qt 6.8 msvc2022_64>"
 cmake --build build/llvm --parallel 3
 ctest --test-dir build/llvm --output-on-failure

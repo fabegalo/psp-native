@@ -16,7 +16,7 @@ def main():
     banner = subprocess.check_output([compiler, '--version'], text=True)
     if not banner.startswith(f'clang version {version} '):
         raise SystemExit(f'Expected LLVM {version} at {compiler}')
-    subprocess.run(['cmake', *sys.argv[1:], f'-DCMAKE_C_COMPILER={compiler.as_posix()}', *options], check=True)
+    subprocess.run([psp.ensure_cmake(), *sys.argv[1:], f'-DCMAKE_C_COMPILER={compiler.as_posix()}', *options], check=True)
 
 
 if __name__ == '__main__':

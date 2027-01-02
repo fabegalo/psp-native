@@ -70,6 +70,12 @@ jobs:
         shell: pwsh
         run: ./scripts/bootstrap.ps1
 
+      - name: Prepare pinned CMake and CTest
+        shell: bash
+        run: |
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" scripts/cmake_tool.py --github-path --cache "$RUNNER_TEMP/release-cache"
+
       - name: Install Clang and Ninja (Ubuntu packages)
         if: runner.os == 'Linux'
         run: |

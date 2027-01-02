@@ -151,6 +151,16 @@ def verify(root):
     windows = manifest['platform'].startswith('windows-')
     if windows or manifest.get('interactive_host'):
         verify_achievements(root, manifest['platform'])
+    if manifest.get('interactive_host'):
+        version = manifest['bundled_tools']['cmake']
+        required = {'scripts/cmake_tool.py', 'release-tools.lock.json',
+                    'tools/cmake/bin/cmake' + ('.exe' if windows else ''),
+                    'tools/cmake/share/cmake-' + version.rpartition('.')[0] + '/Modules/CMake.cmake'}
+        if not required <= expected:
+            raise ValueError('missing the bundled CMake executable or modules')
+        pins = json.loads((root / 'release-tools.lock.json').read_text(encoding='utf-8'))
+        if version != pins[manifest['platform']]['cmake']['version']:
+            raise ValueError('bundled CMake version differs from release-tools.lock.json')
     if not windows and manifest.get('interactive_host') and not {'tools/python/bin/python3', 'tools/cmake/bin/cmake', 'tools/ninja', 'scripts/toolset.py'} <= expected:
         raise ValueError('missing the bundled Python, CMake or Ninja')
     if not windows and manifest.get('interactive_host') and not {'sdl3/include/SDL3/SDL.h', 'sdl3/lib/cmake/SDL3/SDL3Config.cmake',

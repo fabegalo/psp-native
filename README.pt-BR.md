@@ -30,17 +30,19 @@ Baixe o pacote do seu sistema em [Releases](https://github.com/fabegalo/psp-nati
 <details>
 <summary>Comandos de compilação</summary>
 
-Para compilar no Windows, use Git, PowerShell 7, Python 3.10+, CMake 3.24+, Ninja, o Windows SDK
+Para compilar no Windows, use Git, PowerShell 7, Python 3.10+, Ninja, o Windows SDK
 e as bibliotecas C++ do Visual Studio 2022 ou posterior. O launcher usa Qt 6.8.
 A primeira compilação ou preparação de jogo instala o LLVM 23.1.7 na pasta do usuário após
 verificar o SHA-256. Ambas usam o mesmo clang-cl e lld-link. No Linux e no macOS, o
 código-fonte usa o Clang do sistema e precisa do SDL 3.2 ou posterior para a janela
 (`-DCMAKE_PREFIX_PATH="<Qt>;<SDL3>"`); no Linux, também de `libavcodec-dev`, `libssl-dev`
-e `zlib1g-dev`. Em um terminal de
-desenvolvimento x64:
+e `zlib1g-dev`. Execute `python scripts/cmake_tool.py` para obter o CMake 4.5.2 e o CTest
+verificados no projeto e exibir a pasta dos executáveis. O pacote distribuído já inclui o CMake.
+Em um terminal de desenvolvimento x64:
 
 ```powershell
 ./scripts/bootstrap.ps1
+$env:PATH = "$(python scripts/cmake_tool.py);$env:PATH"
 python scripts/configure_windows.py -S . -B build/llvm -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=<Qt 6.8 msvc2022_64>"
 cmake --build build/llvm --parallel 3
 ctest --test-dir build/llvm --output-on-failure
