@@ -290,6 +290,7 @@ void cancelled_waits() {
 struct PipePeer {unsigned nid;std::array<unsigned,6> args;std::optional<unsigned> value;};
 std::map<unsigned,PipePeer> pipe_peers;
 std::vector<std::function<void()>> pipe_steps;
+unsigned pipe_barrier{},pipe_join{};
 void pipe_peer(psprecomp::Runtime& runtime,psprecomp::AllegrexContext& cpu) {
     const auto& peer=pipe_peers.at(psprecomp::runtime_thread_uid());
     for(unsigned i=0;i<6;++i)cpu.gpr[4+i]=peer.args[i];
@@ -302,12 +303,30 @@ void pipe_peer_done(psprecomp::Runtime& runtime,psprecomp::AllegrexContext& cpu)
 void pipe_step(psprecomp::Runtime& runtime,psprecomp::AllegrexContext& cpu) {
     if(pipe_steps.empty()){runtime.stop("pipes done");return;}
     const auto step=std::move(pipe_steps.front());pipe_steps.erase(pipe_steps.begin());step();
-    cpu.pc=cpu.gpr[31]=0x08804000;cpu.gpr[4]=5000;runtime.invoke_import("ThreadManForUser",0xCEADEB47,cpu);
+    // A thread less urgent than every peer runs only after all ready peers have blocked or exited.
+    // Join a timed receiver directly. With a fixed driver delay both deadlines may expire at once
+    // and the higher-priority driver can run before the receiver records its timeout.
+    if(!pipe_join) {
+        cpu.gpr[4]=pipe_barrier;cpu.gpr[5]=cpu.gpr[6]=0;
+        runtime.invoke_import("ThreadManForUser",0xF475845D,cpu);require(cpu.gpr[2]==0);
+    }
+    constexpr unsigned watchdog=0x08904084;
+    runtime.memory().store32(watchdog,1'000'000);
+    cpu.pc=cpu.gpr[31]=0x08804004;cpu.gpr[4]=pipe_join?pipe_join:pipe_barrier;cpu.gpr[5]=watchdog;
+    pipe_join=0;
+    runtime.invoke_import("ThreadManForUser",0x278C0DF5,cpu); // sceKernelWaitThreadEnd
 }
 void message_pipes() {
     psprecomp::Runtime runtime;auto image=psprecomp::Elf32Image::from_bytes(fixture_elf());image.load_into(runtime.memory());
     runtime.register_function(0x08804000,&pipe_step,"step");runtime.register_function(0x08804010,&pipe_peer,"peer");
     runtime.register_function(0x08804018,&pipe_peer_done,"peer done");
+    runtime.register_function(0x08804004,[](psprecomp::Runtime& rt,psprecomp::AllegrexContext& ctx){
+        require(ctx.gpr[2]==0); // Joined successfully, not via the watchdog.
+        pipe_step(rt,ctx);
+    },"pipe resume");
+    runtime.register_function(0x0880401c,[](psprecomp::Runtime& rt,psprecomp::AllegrexContext& ctx){
+        ctx.gpr[4]=0;rt.invoke_import("ThreadManForUser",0xAA73C935,ctx);
+    },"pipe barrier");
     pspnative::Kernel owner(runtime,image,0x08804000);kernel=&owner;owner.boot(0x08804000,"pipes");
     auto& cpu=runtime.cpu();auto& mem=runtime.memory();
     auto call=[&](unsigned nid,std::initializer_list<unsigned> args){
@@ -340,6 +359,7 @@ void message_pipes() {
     require(call(try_receive,{pipe,target,5,0,count})==0&&shows(target,"abcde")&&call(try_receive,{pipe,target,4,0,count})==empty);
     require(call(try_receive,{pipe,target,8,1,count})==0&&mem.load32(count)==3&&shows(target,"fgh")&&call(try_receive,{pipe,target,1,1,0})==empty);
     unsigned a=0,b=0,c=0,ranked=0;pipe_peers.clear();
+    pipe_barrier=call(0x446D8DE6,{name,0x0880401c,0x60,0x1000,0x80000000,0});require(pipe_barrier<0x80000000);
     // A receiver of six bytes takes four, then two; the rest of the second message stays in the ring, wrapped.
     pipe_steps.push_back([&]{mem.store32(count+16,~0u);a=peer(0x58,receive,{pipe,target+64,6,0,count+16,0});});
     pipe_steps.push_back([&]{
@@ -368,10 +388,13 @@ void message_pipes() {
     pipe_steps.push_back([&]{
         require(refer(ranked,0,2,0)&&call(try_receive,{ranked,target,4,0,0})==0&&shows(target,"ABCD")&&refer(ranked,0,1,0));
         require(call(try_receive,{ranked,target,4,0,0})==0&&shows(target,"EFGH")&&refer(ranked,0,0,0));
-        mem.store32(info+128,1000);a=peer(0x58,receive,{pipe,target,1,1,0,info+128});
+        mem.store32(info+128,1000);a=peer(0x58,receive,{pipe,target,1,1,0,info+128});pipe_join=a;
     });
     // Timeout, cancellation (which also empties the ring) and deletion each answer the waiters.
-    pipe_steps.push_back([&]{require(value(a)==0x800201a8);a=peer(0x58,receive,{pipe,target,1,1,0,0});b=peer(0x58,send,{ranked,source,2,0,0,0});});
+    pipe_steps.push_back([&]{
+        require(value(a)==0x800201a8);require(mem.load32(info+128)==0);
+        a=peer(0x58,receive,{pipe,target,1,1,0,0});b=peer(0x58,send,{ranked,source,2,0,0,0});
+    });
     pipe_steps.push_back([&]{
         require(call(cancel,{pipe,count,count+4})==0&&mem.load32(count)==0&&mem.load32(count+4)==1);
         require(call(cancel,{ranked,count,count+4})==0&&mem.load32(count)==1&&mem.load32(count+4)==0&&refer(ranked,4,0,0));
